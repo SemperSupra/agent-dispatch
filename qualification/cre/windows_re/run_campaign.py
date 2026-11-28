@@ -104,6 +104,21 @@ def win_path(p: Path, lane: str) -> str:
     return "Z:" + str(absolute).replace("/", "\\") if lane == "wine" else str(absolute)
 
 
+def process_io_quality(io: dict, before: dict, after: dict, streams: dict) -> str:
+    if io.get("available") is not True or io.get("error") != 0:
+        return "api_unavailable"
+    counters = [io.get(field) for field in (
+        "read_operations", "write_operations", "other_operations",
+        "read_bytes", "write_bytes", "other_bytes",
+    )]
+    if not all(isinstance(value, str) and value.isdecimal() for value in counters):
+        return "invalid_counter_receipt"
+    observed_effect = before != after or any(streams.values())
+    if observed_effect and all(int(value) == 0 for value in counters):
+        return "unqualified_zero_counters_despite_observed_effects"
+    return "reported_not_independently_attributed"
+
+
 def run_one(case: dict, subject: str, target: Path, observer: Path, work_root: Path,
             output: Path, lane: str, mode: str = "run", timeout_ms: int = 5000) -> dict:
     label = f"{subject}-{case['id']}-{mode}"
@@ -198,10 +213,7 @@ def run_one(case: dict, subject: str, target: Path, observer: Path, work_root: P
     target_exit = receipt.get("target_exit", {})
     status = target_exit.get("code") if target_exit.get("available") else None
     io = receipt.get("metrics", {}).get("io", {})
-    io_quality = "api_unavailable" if io.get("available") is not True else "reported_not_independently_attributed"
-    changed_files = any(v.get("kind") == "file" and v != before.get(k) for k, v in after.items())
-    if changed_files and io.get("available") is True and all(io.get(k) == "0" for k in ("read_operations", "write_operations", "other_operations", "read_bytes", "write_bytes", "other_bytes")):
-        io_quality = "unqualified_zero_counters_despite_file_effects"
+    io_quality = process_io_quality(io, before, after, streams)
     obs = {"executable_sha256": launched_sha256, "observer_sha256": observer_sha256,
            "capture_complete": capture_complete, "deadline_exceeded": bool(deadline),
            "debug_available": receipt.get("created") is True and receipt.get("image", {}).get("available") is True and receipt.get("debug", {}).get("create_event_seen") is True,
