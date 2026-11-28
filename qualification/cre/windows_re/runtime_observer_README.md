@@ -85,3 +85,20 @@ The campaign should accept ordinary capture only when both streams have EOF, no 
 - [GetProcessIoCounters](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters)
 
 Runtime qualification must be established by the campaign's retained native Windows and Wine results. Static source review is not substituted for either execution result.
+
+## Focused Wine permission-call diagnosis
+
+In a disposable Wine 10.0 prefix, the released dos2unix 7.5.7 x64 PE called
+`msvcrt._chmod` at return address `0x14000673a` in both the frozen
+`v12-unicode-paths` case and a control that replaced only its parent directory
+with an ASCII name. A Wine relay filter for `msvcrt._chmod;msvcrt._wchmod`
+captured the narrow argument and return value. The Unicode parent used byte
+sequence `70 72 c3 bc 66 75 6e 67 65 6e` before the slash. The call returned
+`-1` and the program reported “No such file or directory,” invoked wide
+`_wunlink` with U+00FC in the temporary path, and exited 2 without the
+destination. With the ASCII parent, the same callsite and mode `0x81b6`
+returned 0 and conversion succeeded. Both inputs kept the same Unicode
+basenames. These results narrow the failure to the narrow permission call
+for this Wine build. Native Windows call arguments and the exact CRT decoding
+step were outside this capture. The ASCII control is outside the frozen
+matrix and changes no strict verdict.

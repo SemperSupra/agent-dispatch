@@ -791,7 +791,7 @@ def sensor_coverage(reports):
 
 
 def write_json(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_bytes((json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def main(argv=None):
@@ -900,7 +900,7 @@ def main(argv=None):
               "missing cases, digest mismatches, timeouts and incomplete capture do not pass full qualification.", "",
               "The JSON reports retain per-case classifications, raw diagnostics, byte mismatch locations, "
               "persistent effects and evidence gaps. No upstream implementation source is used by this comparator.", ""]
-    (args.outputdir / "validation-summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (args.outputdir / "validation-summary.md").write_bytes("\n".join(lines).encode("utf-8"))
     print(json.dumps({"accepted": accepted, "classification": result["classification"],
                       "case_count": len(cases), "negative_controls_passed": controls["accepted"],
                       "output": str(args.outputdir / "validation-report.json")}))
