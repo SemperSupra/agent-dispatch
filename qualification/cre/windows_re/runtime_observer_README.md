@@ -102,3 +102,32 @@ basenames. These results narrow the failure to the narrow permission call
 for this Wine build. Native Windows call arguments and the exact CRT decoding
 step were outside this capture. The ASCII control is outside the frozen
 matrix and changes no strict verdict.
+
+## Wine host descriptor I/O probe
+
+Run the following in a disposable Linux Wine guest with Python 3, Wine and
+`strace`. Use the pinned reference executable from the campaign package and
+a fresh, guest-local Wine prefix. Warm the prefix before tracing so Wine
+startup traffic stays outside the measurement.
+
+```sh
+export WINEPREFIX="$PWD/wine-io-prefix"
+export WINEDEBUG=-all
+timeout 30 wineboot -u
+wineserver -p360
+timeout 25 wine cmd /c exit
+python3 wine_host_io.py --reference /path/to/dos2unix.exe --outputdir host-io-evidence
+wineserver -k
+```
+
+The separate receipt checks completed host `read` and `write` returns by
+descriptor path against a fixed CRLF-to-LF fixture and independent file bytes.
+The invalid-option control must leave the input intact and the destination
+absent with no matching completed transfers. The runner rejects a missing
+trace, a 30-second timeout and a trace at the 4 MiB retention cap. The raw
+trace and its digest remain available for review.
+
+The observation covers the traced Wine launch and its followed tasks. It
+does not attribute all I/O to a Win32 process, observe every Wine server
+operation or establish destination rename ordering. Qualification of this
+bounded probe is separate from Win32 counters and the frozen strict matrix.
