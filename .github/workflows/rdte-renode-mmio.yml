@@ -99,7 +99,8 @@ jobs:
               Execute Command    sysbus WriteDoubleWord 0x0a000070 1
               Execute Command    sysbus WriteDoubleWord 0x0a000030 0
               ${max}=    Execute Command    sysbus ReadDoubleWord 0x0a000034
-              Should Be True    int('${max}'.strip(), 0) > 0
+              ${max_int}=    Convert To Integer    ${max}
+              Should Be True    $max_int > 0
               Execute Command    sysbus WriteDoubleWord 0x0a000044 1
               Read Register Should Equal    0x0a000070    1
               Read Register Should Equal    0x0a000044    1
@@ -108,7 +109,7 @@ jobs:
               Read Register Should Equal    0x0a000070    0
               Read Register Should Equal    0x0a000044    0
               ${observed}=    Execute Command    sysbus ReadDoubleWord 0x0a000044
-              Run Keyword And Expect Error    *    Should Be Equal As Integers    ${observed}    1
+              Run Keyword And Expect Error    0 != 1    Should Be Equal As Integers    ${observed}    1
           Absent Queue Ready Write Does Not Change Queue Zero
               Create Bare Block
               Execute Command    sysbus WriteDoubleWord 0x0a000030 0
@@ -136,7 +137,6 @@ jobs:
           set -e
           printf '%s\n' "$rc" > "$out/probe.exit"
           cat "$out/probe.log"
-          test "$rc" = 0
           python - "$out" <<'PY'
           import json, pathlib, sys, xml.etree.ElementTree as ET
           out = pathlib.Path(sys.argv[1])
@@ -150,6 +150,7 @@ jobs:
           if len(rows) != len(expected) or {name for name, status in rows} != expected or any(status != 'PASS' for name, status in rows):
               raise SystemExit(f'not qualified: {rows!r}')
           PY
+          test "$rc" = 0
       - name: Hash receipts
         if: always()
         shell: bash
