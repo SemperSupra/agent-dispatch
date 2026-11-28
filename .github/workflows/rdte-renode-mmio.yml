@@ -1,0 +1,175 @@
+name: RDTE Renode MMIO block semantics
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/rdte-renode-mmio.yml'
+permissions:
+  contents: read
+jobs:
+  native-mmio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GIT_TERMINAL_PROMPT: '0'
+      RENODE_PIN: '7999bc117576831e1aa1ba2399fc634dff83e218'
+      INFRA_PIN: 'cc809363c43f7009116a4325d9a76b0e461d37b8'
+      RESOURCES_PIN: '9d7824771f3db67663950cae06f5bb7f89fbf33b'
+    steps:
+      - name: Exact public source and runner preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/renode-mmio-evidence"
+          src="$RUNNER_TEMP/renode-mmio-source"
+          mkdir -p "$out" "$src"
+          printf '%s\n' "$RENODE_PIN" "$INFRA_PIN" "$RESOURCES_PIN" > "$out/expected-pins.txt"
+          dotnet --list-sdks | tee "$out/dotnet-sdks.txt"
+          grep -q '^10\.' "$out/dotnet-sdks.txt"
+          git init --initial-branch=rdte "$src"
+          git -C "$src" remote add origin https://github.com/renode/renode.git
+          timeout 120 git -C "$src" fetch --depth=1 origin "$RENODE_PIN"
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$RENODE_PIN"
+          git -C "$src" ls-tree HEAD src/Infrastructure | tee "$out/infrastructure-gitlink.txt"
+          test "$(git -C "$src" ls-tree HEAD src/Infrastructure | awk '{print $3}')" = "$INFRA_PIN"
+          timeout 300 git -C "$src" submodule update --init --recursive --depth 1
+          test "$(git -C "$src/src/Infrastructure" rev-parse HEAD)" = "$INFRA_PIN"
+          git -C "$src" submodule status --recursive | tee "$out/submodules.txt"
+          test -s "$out/submodules.txt"
+          if grep -Eq '^[-+U]' "$out/submodules.txt"; then exit 1; fi
+          mkdir -p "$src/lib/resources"
+          git init --initial-branch=rdte "$src/lib/resources"
+          git -C "$src/lib/resources" remote add origin https://github.com/renode/renode-resources.git
+          timeout 120 git -C "$src/lib/resources" fetch --depth=1 origin "$RESOURCES_PIN"
+          git -C "$src/lib/resources" checkout --detach FETCH_HEAD
+          test "$(git -C "$src/lib/resources" rev-parse HEAD)" = "$RESOURCES_PIN"
+          printf 'parent=%s\ninfrastructure=%s\nresources=%s\n' "$(git -C "$src" rev-parse HEAD)" "$(git -C "$src/src/Infrastructure" rev-parse HEAD)" "$(git -C "$src/lib/resources" rev-parse HEAD)" > "$out/observed-pins.txt"
+      - name: Public build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 180 sudo apt-get update
+          timeout 240 sudo apt-get install -y --no-install-recommends git automake cmake autoconf libtool g++ coreutils policykit-1 libgtk-3-dev uml-utilities gtk-sharp3 python3 python3-pip python3-venv python3-dev
+          python3 -m venv "$RUNNER_TEMP/renode-mmio-venv"
+          source "$RUNNER_TEMP/renode-mmio-venv/bin/activate"
+          timeout 180 python -m pip install -r "$RUNNER_TEMP/renode-mmio-source/tests/requirements.txt"
+          python -m pip freeze > "$RUNNER_TEMP/renode-mmio-evidence/python-dependencies.txt"
+      - name: Build pinned native Renode headless
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/renode-mmio-evidence"
+          cd "$RUNNER_TEMP/renode-mmio-source"
+          set +e
+          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$out/build.time" timeout 840 ./build.sh --no-gui --skip-fetch > "$RUNNER_TEMP/renode-mmio-build.log" 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$out/build.exit"
+          sha256sum "$RUNNER_TEMP/renode-mmio-build.log" | awk '{print $1}' > "$out/full-build-log.sha256"
+          wc -c < "$RUNNER_TEMP/renode-mmio-build.log" > "$out/full-build-log.bytes"
+          tail -c 8388608 "$RUNNER_TEMP/renode-mmio-build.log" > "$out/build.tail.log"
+          test "$rc" = 0
+          test -f output/bin/Release/Renode.dll
+          sha256sum output/bin/Release/Renode.dll > "$out/renode-dll.sha256"
+          timeout 30 ./renode --version > "$out/version.txt" 2>&1
+      - name: Execute bounded synthetic MMIO device observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/renode-mmio-evidence"
+          cd "$RUNNER_TEMP/renode-mmio-source"
+          source "$RUNNER_TEMP/renode-mmio-venv/bin/activate"
+          cat > tests/unit-tests/rdte-mmio-block.robot <<'ROBOT'
+          *** Keywords ***
+          Create Bare Block
+              Execute Command    mach create
+              Execute Command    machine LoadPlatformDescriptionFromString "virtio0: Storage.VirtIOBlockDevice @ sysbus 0x0a000000"
+              Read Register Should Equal    0x0a000000    0x74726976
+              Read Register Should Equal    0x0a000004    2
+              Read Register Should Equal    0x0a000008    2
+          Read Register Should Equal
+              [Arguments]    ${address}    ${expected}
+              ${value}=    Execute Command    sysbus ReadDoubleWord ${address}
+              Should Be Equal As Integers    ${value}    ${expected}
+          *** Test Cases ***
+          Device Reset Clears Status And Queue Ready
+              Create Bare Block
+              Execute Command    sysbus WriteDoubleWord 0x0a000070 1
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              ${max}=    Execute Command    sysbus ReadDoubleWord 0x0a000034
+              Should Be True    int('${max}'.strip(), 0) > 0
+              Execute Command    sysbus WriteDoubleWord 0x0a000044 1
+              Read Register Should Equal    0x0a000070    1
+              Read Register Should Equal    0x0a000044    1
+              Execute Command    sysbus WriteDoubleWord 0x0a000070 0
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              Read Register Should Equal    0x0a000070    0
+              Read Register Should Equal    0x0a000044    0
+              ${observed}=    Execute Command    sysbus ReadDoubleWord 0x0a000044
+              Run Keyword And Expect Error    *    Should Be Equal As Integers    ${observed}    1
+          Absent Queue Ready Write Does Not Change Queue Zero
+              Create Bare Block
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              Execute Command    sysbus WriteDoubleWord 0x0a000044 1
+              Read Register Should Equal    0x0a000044    1
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 1
+              Read Register Should Equal    0x0a000044    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000044 1
+              Read Register Should Equal    0x0a000044    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              Read Register Should Equal    0x0a000044    1
+          Absent Queue Max Read Sets Failed Until Reset
+              Create Bare Block
+              Read Register Should Equal    0x0a000070    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 1
+              Read Register Should Equal    0x0a000034    0
+              Read Register Should Equal    0x0a000070    0x80
+              Execute Command    sysbus WriteDoubleWord 0x0a000070 0
+              Read Register Should Equal    0x0a000070    0
+          ROBOT
+          cp tests/unit-tests/rdte-mmio-block.robot "$out/fixture.robot"
+          set +e
+          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$out/probe.time" timeout 240 ./renode-test -r "$out/robot" --keep-renode-output tests/unit-tests/rdte-mmio-block.robot > "$out/probe.log" 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$out/probe.exit"
+          cat "$out/probe.log"
+          test "$rc" = 0
+          python - "$out" <<'PY'
+          import json, pathlib, sys, xml.etree.ElementTree as ET
+          out = pathlib.Path(sys.argv[1])
+          paths = list((out / 'robot').rglob('robot_output.xml'))
+          if len(paths) != 1:
+              raise SystemExit(f'expected one aggregate Robot result, found {len(paths)}')
+          root = ET.parse(paths[0]).getroot()
+          rows = [(t.attrib.get('name'), t.find('status').attrib.get('status')) for t in root.iter('test')]
+          expected = {'Device Reset Clears Status And Queue Ready', 'Absent Queue Ready Write Does Not Change Queue Zero', 'Absent Queue Max Read Sets Failed Until Reset'}
+          (out / 'cases.json').write_text(json.dumps(rows, indent=2) + '\n')
+          if len(rows) != len(expected) or {name for name, status in rows} != expected or any(status != 'PASS' for name, status in rows):
+              raise SystemExit(f'not qualified: {rows!r}')
+          PY
+      - name: Hash receipts
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/renode-mmio-evidence"
+          cd "$out"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          test -s SHA256SUMS
+      - name: Preserve bounded public evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: renode-mmio-block
+          path: ${{ runner.temp }}/renode-mmio-evidence
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove disposable source and build
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/renode-mmio-source" "$RUNNER_TEMP/renode-mmio-venv" "$RUNNER_TEMP/renode-mmio-build.log"
