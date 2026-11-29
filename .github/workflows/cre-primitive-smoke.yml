@@ -1,0 +1,39 @@
+name: CRE public Linux primitive smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-primitive-smoke.yml'
+      - 'qualification/cre/primitive_smoke/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-primitive-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision ordinary distribution tools
+        run: |
+          timeout 180 sudo apt-get update -qq
+          timeout 180 sudo apt-get install -y --no-install-recommends gcc bubblewrap
+      - name: Observe fixed non-root controls and lifecycle
+        run: |
+          timeout 120 python3 qualification/cre/primitive_smoke/smoke.py \
+            --outputdir evidence --builddir "$RUNNER_TEMP/cre-primitive-smoke-build"
+      - name: Preserve ordinary observations including blocked controls
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-public-primitive-smoke
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
