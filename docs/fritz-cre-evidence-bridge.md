@@ -1,6 +1,6 @@
 # FRITZ M1 to CRE consumer evidence — R02
 
-Owner: private FRITZ DLE #106; generic CRE runtime owner: mark-e-deyoung/ghidra-tools#4.
+Ownership and review decisions remain with the existing private FRITZ project authority and the CRE component's own DLE. This public document intentionally contains no private project coordinates.
 
 This narrowly projects an already-existing FRITZ observability-only firmware-overlay execution receipt into a *public-safe*, explicitly bounded CRE consumer envelope. It neither modifies extracted proprietary bytes nor launches a new live CRE runtime. The existing M1 experiment is the producer; this is only an independently testable evidence *projection*.
 
