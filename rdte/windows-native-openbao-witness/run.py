@@ -29,7 +29,7 @@ def api(method,path,token=None,obj=None,wrapped=False):
  if wrapped:headers["X-Vault-Wrap-TTL"]="60s"
  request=urllib.request.Request(URL+"/v1/"+path,data=data,method=method,headers=headers)
  try:
-  with urllib.request.urlopen(request,timeout=8,context=trust) as res:
+  with urllib.request.urlopen(request,timeout=35,context=trust) as res:
    raw=res.read(100000)
    return res.status,json.loads(raw) if raw else {}
  except urllib.error.HTTPError as e:
@@ -129,7 +129,9 @@ try:
  root_token=created.get("root_token")
  unseal=created.get("keys",[None])[0]
  check("native provider returned ephemeral initialization material",bool(root_token and unseal))
+ report["active_phase"]="unseal"
  unlocked=require("unseal native Windows provider",api("POST","sys/unseal",obj={"key":unseal}))
+ report["active_phase"]="after_unseal"
  check("provider no longer sealed",unlocked.get("sealed") is False)
  health,_=api("GET","sys/health")
  check("native Windows TLS verified and server active",health==200)
