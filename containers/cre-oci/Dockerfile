@@ -20,8 +20,12 @@ CMD ["describe"]
 
 FROM ubuntu:24.04 AS qemu-builder
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends \
+# Ubuntu's default container APT URLs use HTTP port 80; the public runner
+# egress path refuses that transport. Use authenticated HTTPS with a deadline.
+RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/ubuntu.sources && \
+    apt-get -o Acquire::Retries=0 -o Acquire::https::Timeout=25 update -qq && \
+    apt-get -o Acquire::Retries=0 -o Acquire::https::Timeout=25 \
+      install -y --no-install-recommends \
       qemu-user-static binutils-mips-linux-gnu && \
     rm -rf /var/lib/apt/lists/*
 COPY containers/cre-oci/fixtures/mips-o32-r2.S /src/fixture.S
