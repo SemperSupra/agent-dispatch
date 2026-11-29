@@ -43,3 +43,27 @@ jobs:
           path: rdte/truenas-stock-preflight/results/preflight.json
           if-no-files-found: error
           retention-days: 7
+
+  root-kvm-readonly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Checkout only public capability probe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/truenas-stock-preflight
+      - name: Verify KVM API through default hosted sudo without policy changes
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n python3 -B root_kvm.py
+      - name: Archive root KVM capability receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-hosted-root-kvm-ioctl
+          path: rdte/truenas-stock-preflight/results/root-kvm.json
+          if-no-files-found: error
+          retention-days: 7
