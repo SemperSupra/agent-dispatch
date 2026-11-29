@@ -42,11 +42,15 @@ jobs:
           out="${RUNNER_TEMP}/cre-shipped-receipt"
           mkdir -p "$out"
           source="$(git rev-parse HEAD)"
+          # Match the nonroot extraction owner; preserve archive file modes.
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -ne 0
           rc=3
           if python3 "$script" prepare "$work" > /dev/null 2>&1; then
             set +e
             timeout 120s docker run --rm --network none --read-only --cap-drop ALL \
-              --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 \
+              --security-opt no-new-privileges --user "$uid:$gid" --pids-limit 64 \
               --memory 512m --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
               --mount "type=bind,source=$work/stock,target=/stock,readonly" \
               --mount "type=bind,source=$work/fixture,target=/fixture,readonly" \
