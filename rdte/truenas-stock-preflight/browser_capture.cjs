@@ -29,7 +29,6 @@ const receipt = {
       args: [
         '--no-sandbox', '--disable-dev-shm-usage',
         '--disable-background-networking', '--no-proxy-server',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
       ],
     });
     const context = await browser.newContext({
@@ -49,7 +48,12 @@ const receipt = {
         await route.continue();
       }
     });
-    page.on('requestfailed', () => { receipt.request_failed_count++; });
+    page.on('requestfailed', request => {
+      receipt.request_failed_count++;
+      const failure = request.failure() || '';
+      const code = failure.match(/net::ERR_[A-Z_]+/);
+      if (code) receipt.last_request_failure_code = code[0];
+    });
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     receipt.response_status = response ? response.status() : null;
     await page.waitForTimeout(10000);
@@ -69,6 +73,11 @@ const receipt = {
     await context.close();
   } catch (err) {
     receipt.error_class = err?.constructor?.name || 'UnknownError';
+    // Error classification only; never serialize original error messages,
+    // URLs, headers, body or potentially credential-bearing request data.
+    const code = String(err?.message || '').match(/net::ERR_[A-Z_]+/);
+    if (code) receipt.network_error_code = code[0];
+    else if (/Timeout/i.test(String(err?.message || ''))) receipt.network_error_code = 'NAVIGATION_TIMEOUT';
     receipt.browser_capture = false;
   } finally {
     if (browser) await browser.close().catch(() => {});
