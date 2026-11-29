@@ -35,11 +35,23 @@ try {
  $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
  Check 'same Windows user can restore native DPAPI protected bytes' ([System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($plain,$secret))
  [Array]::Clear($plain,0,$plain.Length)
- $mutated=[byte[]]$cipher.Clone();$mutated[10]=$mutated[10] -bxor 1
+ # Windows DPAPI header bytes are not all integrity-protected. Preserve
+ # that observed behavior, then flip the final encrypted/authenticated portion
+ # for a meaningful tamper-rejection assertion.
+ $headerMutated=[byte[]]$cipher.Clone()
+ $headerMutated[10]=$headerMutated[10] -bxor 1
+ $report.header_mutation_accepted=$false
+ try{
+  $v=[Security.Cryptography.ProtectedData]::Unprotect($headerMutated,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  [Array]::Clear($v,0,$v.Length)
+  $report.header_mutation_accepted=$true
+ }catch [System.Security.Cryptography.CryptographicException] {}
+ $mutated=[byte[]]$cipher.Clone()
+ $mutated[$mutated.Length-1]=$mutated[$mutated.Length-1] -bxor 1
  $tamperDenied=$false
  try{ $v=[Security.Cryptography.ProtectedData]::Unprotect($mutated,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Array]::Clear($v,0,$v.Length) }
  catch [System.Security.Cryptography.CryptographicException]{$tamperDenied=$true}
- Check 'same-user tampered ciphertext rejected' $tamperDenied
+ Check 'tampered protected payload is rejected by native DPAPI' $tamperDenied
  $wrongEntropyDenied=$false
  try{ $v=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$wrong,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Array]::Clear($v,0,$v.Length)}
  catch [System.Security.Cryptography.CryptographicException]{$wrongEntropyDenied=$true}
