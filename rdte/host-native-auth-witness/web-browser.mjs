@@ -27,7 +27,7 @@ try{
  await page.locator('#username').fill(args.user);
  await page.locator('#password').fill(args.password);
  await page.locator('#verify').click();
- await page.waitForFunction(()=>document.getElementById('result').classList.contains('allowed'),{timeout:15000});
+ await page.locator('#result.status.allowed').waitFor({state:'visible',timeout:15000});
  check('real PAM-authenticated browser request allowed',await page.locator('#result').textContent().then(s=>s.includes('Access allowed')));
  check('protected workload rendered after second OS check',await page.locator('#protected').isVisible());
  check('password erased before screenshot',await page.locator('#password').inputValue()==='');
@@ -41,7 +41,7 @@ try{
  await page.emulateMedia({colorScheme:'light'});
  await page.locator('#password').fill('invalid-synthetic-password');
  await page.locator('#verify').click();
- await page.waitForFunction(()=>document.getElementById('result').classList.contains('denied'),{timeout:15000});
+ await page.locator('#result.status.denied').waitFor({state:'visible',timeout:15000});
  check('native PAM denied wrong browser password',await page.locator('#result').textContent().then(s=>s.includes('Access denied')));
  check('protected view hidden after denial',!(await page.locator('#protected').isVisible()));
  check('no browser credential persistence',await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0&&document.cookie===''));
