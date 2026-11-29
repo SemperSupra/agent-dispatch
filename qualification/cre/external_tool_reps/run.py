@@ -149,8 +149,8 @@ def dex(out):
     artifact = digest(package / "classes.dex")
     output = out / "jadx"
     run(os.environ["JADX"], "--no-res", "-d", str(output), str(package / "classes.dex"), timeout=100)
-    decompiled = output / "sources/Fixture.java"
-    assert "int credit(int " in decompiled.read_text()
+    decompiled = list((output / "sources").rglob("Fixture.java"))
+    assert len(decompiled) == 1 and "int credit(int " in decompiled[0].read_text(), decompiled
     dump = run(str(tools / "dexdump"), str(package / "classes.dex"))
     assert "LFixture;" in dump and "'credit'" in dump and "'(I)I'" in dump
     def observe():

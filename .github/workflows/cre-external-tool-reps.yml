@@ -32,9 +32,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openjdk-21-jdk-headless gdb unzip
           test -x /usr/lib/jvm/java-21-openjdk-amd64/bin/java
           echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
-          command -v gdb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gdb; }
           curl -fsSL --retry 2 --max-time 150 \
             https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip \
             -o "$RUNNER_TEMP/ghidra.zip"
@@ -47,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/cre-angr"
-          "$RUNNER_TEMP/cre-angr/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: angr==9.2.213
+          "$RUNNER_TEMP/cre-angr/bin/python" -m pip install --disable-pip-version-check --only-binary=angr angr==9.2.213
           "$RUNNER_TEMP/cre-angr/bin/python" -m pip freeze > "$RUNNER_TEMP/cre-reps/angr-environment.txt"
           echo "$RUNNER_TEMP/cre-angr/bin" >> "$GITHUB_PATH"
       - name: Prepare pinned JADX
