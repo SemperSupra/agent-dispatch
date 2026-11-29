@@ -31,10 +31,20 @@ SAFE_REASONS = frozenset((
     "OracleMismatch", "Other",
 ))
 
+SOURCE_CLASSES = frozenset(("UNDECLARED", "THIRD_PARTY_ARCHIVE_CANDIDATE"))
+
+
+def source_status(source_class):
+    if source_class not in SOURCE_CLASSES:
+        raise AdmissionError("invalid source class")
+    return {"sourceClass": source_class, "vendorSourceProvenance": "NOT_ESTABLISHED",
+            "sourceAcceptedForProduct": False}
+
+
 class AdmissionError(ValueError):
     pass
 
-def project(r, source_sha):
+def project(r, source_sha, source_class="UNDECLARED"):
     if not isinstance(r, dict):
         raise AdmissionError("receipt must be an object")
     if not isinstance(source_sha, str) or len(source_sha) != 40 or any(c not in "0123456789abcdef" for c in source_sha):
@@ -77,6 +87,7 @@ def project(r, source_sha):
         "subject": {"kind": "extracted-fritz-userspace", "model": "FRITZ!Box 7590",
                     "fritzOs": "8.25", "firmwareSha256": EXACT_SHA},
         "sourceCommit": source_sha,
+        "sourceAcquisition": source_status(source_class),
         "experiment": "fritz-instrumented-overlay-m1/v1",
         "operationId": hashlib.sha256(identity.encode("ascii")).hexdigest(),
         "observer": {"producer": "fritz-m1-harness", "class": "environment-observed",
@@ -89,7 +100,7 @@ def project(r, source_sha):
                        "stockServiceExecution": "NOT_ESTABLISHED"},
     }
 
-def project_failure(r, source_sha):
+def project_failure(r, source_sha, source_class="UNDECLARED"):
     """Publish a fixed-schema negative receipt; do not copy untrusted fields."""
     if not isinstance(source_sha, str) or len(source_sha) != 40 or any(
         c not in "0123456789abcdef" for c in source_sha
@@ -120,6 +131,7 @@ def project_failure(r, source_sha):
     return {
         "schema": "fritz.cre.consumer-evidence/1",
         "sourceCommit": source_sha,
+        "sourceAcquisition": source_status(source_class),
         "subject": {"kind": "pinned-firmware-target", "model": "FRITZ!Box 7590",
                     "fritzOs": "8.25", "expectedFirmwareSha256": EXACT_SHA},
         "experiment": "fritz-instrumented-overlay-m1/v1",
@@ -139,6 +151,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--producer-rc", required=True, type=int)
+    parser.add_argument("--source-class", required=True, choices=sorted(SOURCE_CLASSES))
     args = parser.parse_args()
     if args.producer_rc < 0 or args.producer_rc > 255:
         parser.error("invalid producer exit code")
@@ -147,10 +160,10 @@ def main():
         parser.error("receipt exceeds 1 MiB")
     raw = json.loads(inp.read_text(encoding="utf-8"))
     if args.producer_rc == 0 and raw.get("oracleSatisfied") is True:
-        receipt = project(raw, args.source_sha)
+        receipt = project(raw, args.source_sha, args.source_class)
         result, rc = "PASS", 0
     else:
-        receipt = project_failure(raw, args.source_sha)
+        receipt = project_failure(raw, args.source_sha, args.source_class)
         result, rc = "FAIL", 2
     Path(args.output).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"schema": receipt["schema"], "result": result}))

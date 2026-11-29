@@ -119,5 +119,18 @@ class ConsumerContract(unittest.TestCase):
             bridge.project_failure(r, SOURCE)
 
 
+    def test_mirror_byte_identity_never_infers_vendor_authenticity(self):
+        success = bridge.project(valid(), SOURCE, "THIRD_PARTY_ARCHIVE_CANDIDATE")
+        self.assertFalse(success["sourceAcquisition"]["sourceAcceptedForProduct"])
+        self.assertEqual(success["sourceAcquisition"]["vendorSourceProvenance"], "NOT_ESTABLISHED")
+        r = valid()
+        r["classification"], r["oracleSatisfied"] = "HARNESS_FAILURE", False
+        r["failure"] = {"stage": "download", "reason": "RuntimeError"}
+        failed = bridge.project_failure(r, SOURCE, "THIRD_PARTY_ARCHIVE_CANDIDATE")
+        self.assertEqual(failed["sourceAcquisition"], success["sourceAcquisition"])
+        with self.assertRaises(bridge.AdmissionError):
+            bridge.project(valid(), SOURCE, "OFFICIAL_BY_ASSERTION")
+
+
 if __name__ == "__main__":
     unittest.main()

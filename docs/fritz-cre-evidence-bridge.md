@@ -18,3 +18,7 @@ Next sequential milestone is an actual qualified Observatory/QEMU adapter produc
 ## R03 bounded negative outcome
 
 On failure the M1 producer now records only a fixed stage and exception category; arbitrary exception strings are discarded. The consumer accepts only typed stage/category and explicit safety assertions, then projects the failing status, the exact checked-out commit, and an *expected* firmware identity. It never treats failed acquisition as proven observed bytes. The workflow uploads only sanitized `cre.json` for both success and failure. It never publishes the raw `m1.json`, executable output, proprietary firmware, or extracted root.
+
+## R04 experimental archive-source acquisition
+
+The public 8.25 vendor URL was removed after 8.51 was published. The historical archive candidate passed a separate exact-byte proof (public GHA run 46230329199, same SHA-256 and 42,393,600-byte length, no payload retained). This QEMU experiment explicitly uses that *third-party* archival source with the unchanged exact hash and byte-length check. The consumer carries `sourceClass=THIRD_PARTY_ARCHIVE_CANDIDATE`, `vendorSourceProvenance=NOT_ESTABLISHED`, and `sourceAcceptedForProduct=false` even if the guest helper executes successfully. A matching image is not evidence of authorized redistribution or independent vendor provenance. No release, default source change, physical device contact, or router mutation is inferred.
