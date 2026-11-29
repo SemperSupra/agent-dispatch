@@ -2,6 +2,8 @@
 """Public synthetic OpenBao non-dev operational witness; never use for live secrets."""
 from __future__ import annotations
 import hashlib
+import http.server
+import threading
 import json
 import os
 from pathlib import Path
@@ -202,6 +204,60 @@ try:
     cmd(["openssl","verify","-CAfile",str(base/"root.pem"),str(base/"client.pem")])
     text = cmd(["openssl","x509","-in",str(base/"client.pem"),"-noout","-text"]).stdout.decode()
     ok("client EKU present", "TLS Web Client Authentication" in text and "TLS Web Server Authentication" not in text)
+    # Actual relying service mTLS handshake, not just a leaf certificate check.
+    # Its server certificate is signed by the separate temporary local test CA.
+    # Client trust anchors ONLY the OpenBao PKI root for client authentication.
+    class SyntheticMTLSHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/synthetic-health":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"synthetic_mtls":true}')
+        def log_message(self, *args):
+            return
+    relying_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    relying_context.load_cert_chain(certfile=str(base/"config"/"server.pem"),
+                                    keyfile=str(base/"config"/"server.key"))
+    relying_context.load_verify_locations(cafile=str(base/"root.pem"))
+    relying_context.verify_mode=ssl.CERT_REQUIRED
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticMTLSHandler) as relying:
+        port=relying.server_address[1]
+        relying.socket=relying_context.wrap_socket(relying.socket, server_side=True)
+        thread=threading.Thread(target=relying.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url=f"https://127.0.0.1:{port}/synthetic-health"
+            base_context=ssl.create_default_context(cafile=str(base/"config"/"ca.pem"))
+            try:
+                urllib.request.urlopen(url,context=base_context,timeout=3).close()
+                no_client_denied=False
+            except (urllib.error.URLError, OSError, ssl.SSLError):
+                no_client_denied=True
+            ok("real mTLS relying service rejects missing client cert",no_client_denied)
+
+            wrong_context=ssl.create_default_context(cafile=str(base/"config"/"ca.pem"))
+            wrong_context.load_cert_chain(certfile=str(base/"config"/"server.pem"),
+                                         keyfile=str(base/"config"/"server.key"))
+            try:
+                urllib.request.urlopen(url,context=wrong_context,timeout=3).close()
+                wrong_client_denied=False
+            except (urllib.error.URLError, OSError, ssl.SSLError):
+                wrong_client_denied=True
+            ok("real mTLS relying service rejects wrong-CA serverAuth cert",wrong_client_denied)
+
+            valid_context=ssl.create_default_context(cafile=str(base/"config"/"ca.pem"))
+            valid_context.load_cert_chain(certfile=str(base/"client.pem"),
+                                          keyfile=str(base/"client.key"))
+            with urllib.request.urlopen(url,context=valid_context,timeout=5) as resp:
+                raw=resp.read(2048)
+                result=resp.status==200 and raw==b'{"synthetic_mtls":true}'
+            ok("real mTLS handshake accepts only OpenBao-issued clientAuth cert",result)
+        finally:
+            relying.shutdown()
+            thread.join(timeout=5)
     # Screenshot the actual unprivileged provider UI, not a private product.
     ui_env={**os.environ,"PROVIDER_PREVIEW_URL":URL}
     subprocess.run(["node",str(Path(__file__).parent/"ui.mjs")],input=root_token,
