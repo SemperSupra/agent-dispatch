@@ -1,0 +1,46 @@
+name: Windows standard-user native process witness
+
+on:
+  push:
+    branches: [exp/host-native-auth-witness-20261129]
+    paths:
+      - 'rdte/host-native-auth-witness/windows-standard-caller.ps1'
+      - '.github/workflows/windows-standard-caller-witness.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rdte/host-native-auth-witness/windows-standard-caller.ps1'
+      - '.github/workflows/windows-standard-caller-witness.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-windows-ordinary-caller-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local-standard-user:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check out public synthetic fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/host-native-auth-witness
+      - name: Launch actual ordinary-user Windows process
+        shell: pwsh
+        working-directory: rdte/host-native-auth-witness
+        run: |
+          $ErrorActionPreference='Stop'
+          ./windows-standard-caller.ps1
+          exit $LASTEXITCODE
+      - name: Archive sanitized Windows token proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-ordinary-caller-proof
+          path: rdte/host-native-auth-witness/results/windows-ordinary-caller.json
+          if-no-files-found: error
+          retention-days: 7
