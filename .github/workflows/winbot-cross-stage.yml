@@ -114,6 +114,11 @@ jobs:
         with:
           name: winbot-cross-staged-public-payload
           path: ${{ runner.temp }}/winbot-cross-staged
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81
+          persist-credentials: false
+          sparse-checkout: rdte/winbot-api-smoke
       - name: Verify and execute the Linux-built WinBot payload on Windows
         shell: pwsh
         run: |
@@ -121,7 +126,6 @@ jobs:
           $parent = Join-Path $env:RUNNER_TEMP 'winbot-cross-staged'
           $archive = Join-Path $parent 'winbot-api.zip'
           $drain = Join-Path $parent 'winbot-job-drain.test.exe'
-          $expanded = Join-Path $parent 'extracted'
           $receipt = Get-Content -LiteralPath (Join-Path $parent 'winbot-cross-stage-receipt.json') -Raw | ConvertFrom-Json
           if ($receipt.run_id -ne $env:GITHUB_RUN_ID -or
               $receipt.classification -ne 'PUBLIC_WINBOT_WINDOWS_PAYLOAD_CROSS_STAGE_ONLY' -or
@@ -133,25 +137,29 @@ jobs:
               (Get-FileHash -LiteralPath $drain).Hash.ToLowerInvariant() -ne $receipt.drain_sha256) {
             throw 'CROSS_STAGE_ARTIFACT_DIGEST_MISMATCH'
           }
-          if (Test-Path -LiteralPath $expanded) { throw 'PAYLOAD_PATH_COLLISION' }
           try {
-            Expand-Archive -LiteralPath $archive -DestinationPath $expanded
-            Push-Location (Join-Path $expanded 'api')
-            try {
-              $api = @(& (Join-Path $expanded 'python/python.exe') run_smoke.py)
-              if ($LASTEXITCODE -ne 0 -or
-                  $api -notcontains 'WINBOT_API_SMOKE_PASS: native Windows health, API key and control denial' -or
-                  $api -notcontains 'WINBOT_API_SERVER_STOPPED') { throw 'WINBOT_CROSS_STAGE_API_FAILED' }
-            } finally { Pop-Location }
-            Write-Output 'WINBOT_LINUX_BUILT_WINDOWS_API_PASS'
-            $testArgs = @('-test.run=^TestOwnedWindowsJobDrain$', '-test.v', '-test.count=3', '-test.timeout=60s')
-            $stop = @(& $drain @testArgs)
-            if ($LASTEXITCODE -ne 0 -or @($stop | Select-String -SimpleMatch 'WINBOT_JOB_DRAIN_PASS: kernel drain and owned child exit observed').Count -ne 3) {
-              throw 'WINBOT_CROSS_STAGE_DRAIN_FAILED'
+            if ((git rev-parse HEAD) -ne '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81') {
+              throw 'PORTABLE_HELPER_SOURCE_MISMATCH'
             }
-            Write-Output 'WINBOT_LINUX_BUILT_WINDOWS_RUNTIME_PASS'
+            $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+            $guestReceipt = Join-Path $parent 'portable-receipt.json'
+            $helper = 'rdte/winbot-api-smoke/portable_guest_receipt.py'
+            $verifier = 'rdte/winbot-api-smoke/verify_portable_guest_receipt.py'
+            & py -3.12 $helper $archive $receipt.bundle_sha256 $drain $receipt.drain_sha256 $nonce $guestReceipt
+            $probeExit = $LASTEXITCODE
+            if (Test-Path -LiteralPath $guestReceipt -PathType Leaf) {
+              Get-Content -LiteralPath $guestReceipt
+            }
+            if ($probeExit -ne 0) { throw "PORTABLE_WINBOT_RUNTIME_EXIT_$probeExit" }
+            & py -3.12 $verifier $guestReceipt $nonce $receipt.bundle_sha256 $receipt.drain_sha256
+            if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_RECEIPT_REJECTED' }
+            $otherNonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+            & py -3.12 $verifier $guestReceipt $otherNonce $receipt.bundle_sha256 $receipt.drain_sha256
+            if ($LASTEXITCODE -ne 2) { throw 'PORTABLE_RECEIPT_ACCEPTED_WRONG_NONCE' }
+            Write-Output 'WINBOT_PORTABLE_WINDOWS_RUNTIME_AND_RECEIPT_PASS'
           } finally {
             Remove-Item -LiteralPath $parent -Recurse -Force -ErrorAction Stop
             if (Test-Path -LiteralPath $parent) { throw 'WINDOWS_PAYLOAD_RESIDUE' }
             Write-Output 'WINBOT_CROSS_STAGE_RUNTIME_CLEANUP_PASS'
           }
+          exit 0
