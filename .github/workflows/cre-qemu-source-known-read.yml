@@ -21,12 +21,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-mips-linux-gnu libc6-dev-mips-cross qemu-user-static strace
       - name: Execute fixed MIPS read and denial arms
         run: |
-          python3 qualification/cre/qemu_read_fixture/observe.py --receipt "${RUNNER_TEMP}/cre-qemu-read.json"
-      - name: Retain fixed summary only
+          python3 qualification/cre/qemu_read_fixture/observe.py --receipt "${RUNNER_TEMP}/cre-qemu-read.json" --evidence "${RUNNER_TEMP}/cre-qemu-trace.json"
+      - name: Independently replay fixed trace projection and negative controls
+        if: always()
+        run: |
+          python3 qualification/cre/qemu_read_fixture/replay.py --evidence "${RUNNER_TEMP}/cre-qemu-trace.json" --expected-sha "$GITHUB_SHA" --receipt "${RUNNER_TEMP}/cre-qemu-replay.json"
+      - name: Retain fixed summaries and allowlisted synthetic trace projection
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: cre-qemu-source-known-read
-          path: ${{ runner.temp }}/cre-qemu-read.json
+          path: |
+            ${{ runner.temp }}/cre-qemu-read.json
+            ${{ runner.temp }}/cre-qemu-trace.json
+            ${{ runner.temp }}/cre-qemu-replay.json
           if-no-files-found: error
           retention-days: 7
