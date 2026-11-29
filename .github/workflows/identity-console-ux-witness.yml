@@ -1,0 +1,59 @@
+name: Synthetic identity workbench UX witness
+
+on:
+  push:
+    branches:
+      - exp/identity-console-ux-witness-20261129
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthetic-identity-console-ux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout only public synthetic fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/identity-console-ux-witness
+      - name: Inspect browser runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          python3 --version
+          command -v google-chrome || command -v chromium
+      - name: Install pinned browser harness dependency
+        working-directory: rdte/identity-console-ux-witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.54.2
+      - name: Run real browser journeys and capture screenshots
+        working-directory: rdte/identity-console-ux-witness
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x "$CHROME_BIN" ]; then
+            CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+            export CHROME_BIN
+          fi
+          node test.mjs
+      - name: Upload synthetic UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-identity-console-ux-evidence
+          path: rdte/identity-console-ux-witness/results/
+          if-no-files-found: error
+          retention-days: 7
