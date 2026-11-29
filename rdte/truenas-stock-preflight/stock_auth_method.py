@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 boot/console witness on a standard public runner.
+"""Disposable stock TrueNAS 25.10.8 bounded Web UI auth choice on a public runner.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
 disk. No host appliance, private product, public API credential or guest network.
-This intentionally does not install or configure TrueNAS automatically.
+Only the visually verified auth-method screen is advanced; no guest credential or installed OS is claimed.
 """
 from pathlib import Path
 import fcntl,hashlib,json,os,shutil,socket,struct,subprocess,tempfile,time,urllib.request,zlib,binascii
@@ -12,7 +12,7 @@ ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCAL
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-auth-method/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-webui-choice/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
  "physical_appliance_touched":False,"guest_has_network":False,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
@@ -120,7 +120,7 @@ try:
   if guest.poll() is not None:raise RuntimeError("stock QEMU exited before monitor ready")
   time.sleep(.25)
  expect("stock QEMU machine and monitor start",monitor.exists())
- for index,duration in enumerate([20,35,20,30,8,8,12],1):
+ for index,duration in enumerate([20,35,20,30,8,8,12,10,24,24],1):
   time.sleep(duration)
   if guest.poll() is not None:
    report["guest_exit_before_capture"]=True
@@ -134,7 +134,7 @@ try:
    if pp.exists() and pp.stat().st_size>1024:break
    time.sleep(.1)
   if pp.exists() and pp.stat().st_size>1024:
-   name="truenas25.10.8-stock-auth-method-%02d.png"%index
+   name="truenas25.10.8-stock-webui-choice-%02d.png"%index
    meta=make_png(pp,result_dir/name)
    report["screenshots"].append({"name":name,"elapsed_seconds":round(time.monotonic()-started,1),**meta})
   else:
@@ -176,14 +176,30 @@ try:
    report["confirmed_at_elapsed_seconds"]=round(time.monotonic()-started,1)
    report["admin_credentials_entered"]=False
    report["os_install_completed"]=False
+  if index==7:
+   # Independent source reviewer visually inspected screenshot 07 from
+   # GHA 46260349853. Stop if this auth-method screen differs in any byte.
+   expect("exact previously verified authentication-method screenshot",
+          report["screenshots"][6]["sha256"]=="bc7229c44d4b0e1189008f4576be6b7934ea26f2807db646368d3acf40096c1c")
+   # Stock installer offers one nonsecret/no-password option:
+   # "Configure using Web UI". Only advance to the next screen and capture.
+   for command in ("sendkey down","sendkey ret"):
+    reply=hmp(monitor,command)
+    if any(k in reply.lower() for k in ("error","failed","not found")):
+     raise RuntimeError("QEMU rejected bounded auth method keyboard action")
+   report["requested_auth_method"]="Configure using Web UI"
+   report["auth_choice_sent_at_seconds"]=round(time.monotonic()-started,1)
+   report["os_install_completed"]=False
 
- expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])==7)
- if len(report["screenshots"])==7:
+ expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])==10)
+ if len(report["screenshots"])==10:
   expect("screen changes after Yes on disposable virtual disk warning",
          report["screenshots"][6]["sha256"]!=report["screenshots"][5]["sha256"])
+  expect("screen changed after bounded Web UI auth choice",
+         any(f["sha256"]!=report["screenshots"][6]["sha256"] for f in report["screenshots"][7:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_AUTH_METHOD_SCREEN"
+ report["result"]="PASS_WEBUI_CHOICE_NEXT_SCREEN"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -203,4 +219,4 @@ finally:
   "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
   "guest_installed":False,"private_product_tested":False,"cleanup":report["cleanup"]}))
- if report["result"]!="PASS_AUTH_METHOD_SCREEN":raise SystemExit(1)
+ if report["result"]!="PASS_WEBUI_CHOICE_NEXT_SCREEN":raise SystemExit(1)
