@@ -1,0 +1,36 @@
+name: WRT3200 CRE public artifact qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wrt-cre-r01.yml'
+      - 'qualification/wrt_cre_r01/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wrt-cre-r01-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  public-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify public W8964 firmware without persisting bytes
+        env:
+          WRT_EVIDENCE_DIR: ${{ runner.temp }}/wrt-cre-r01-evidence
+        run: python3 qualification/wrt_cre_r01/public_preflight.py
+      - name: Publish metadata-only evidence, even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wrt-cre-r01-public-evidence
+          path: ${{ runner.temp }}/wrt-cre-r01-evidence/evidence.json
+          if-no-files-found: error
+          retention-days: 7
