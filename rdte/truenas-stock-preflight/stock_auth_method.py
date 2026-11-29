@@ -57,7 +57,7 @@ def make_png(ppm:Path,png:Path):
  if (w,h)==(800,600):
   for y in range(366,368):
    lo=(y*w+296)*3;hi=(y*w+304)*3
-   stable[lo:hi]=b"\\0"*(hi-lo)
+   stable[lo:hi]=b"\0"*(hi-lo)
  return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest(),
          "cursor_masked_rgb_sha256":hashlib.sha256(stable).hexdigest()}
 def hmp(mon:Path,command:str,deadline=20):
