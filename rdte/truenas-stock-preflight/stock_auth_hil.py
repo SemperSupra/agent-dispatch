@@ -134,7 +134,8 @@ def test_stock_host_login(port, pinned_fingerprint):
             "group": group_id,
             "groups": [],
             "smb": False,
-            "shell": "/usr/sbin/nologin",
+            # Use the stock ordinary local account shell/default; otherwise
+            # a no-login shell could confound PAM-auth vs middleware RBAC.
         })
         user_id = u.get("id") if isinstance(u, dict) else None
         if not isinstance(user_id, int):
