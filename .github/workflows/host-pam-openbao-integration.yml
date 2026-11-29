@@ -1,0 +1,63 @@
+name: Native host PAM to OpenBao credential operational witness
+
+on:
+  push:
+    branches: [exp/host-pam-openbao-integration-20261129]
+    paths:
+      - '.github/workflows/host-pam-openbao-integration.yml'
+      - 'rdte/credential-provider-operational-witness/**'
+  pull_request:
+    branches: [main, exp/identity-console-ux-witness-20261129]
+    paths:
+      - '.github/workflows/host-pam-openbao-integration.yml'
+      - 'rdte/credential-provider-operational-witness/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-host-pam-to-openbao-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integrated-native-identity-and-credential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout only synthetic public integration workcell
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/credential-provider-operational-witness
+      - name: Inspect native runtime and provider host
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          python3 --version
+          command -v openssl
+          command -v google-chrome
+          command -v sudo
+      - name: Fetch official immutable OpenBao image
+        shell: bash
+        run: docker pull ghcr.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+      - name: Install pinned public browser harness dependency
+        working-directory: rdte/credential-provider-operational-witness
+        shell: bash
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.54.2
+      - name: Run real PAM admissions and non-dev OpenBao token PKI and mTLS checks
+        working-directory: rdte/credential-provider-operational-witness
+        shell: bash
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          python3 -B operational.py
+      - name: Upload sanitized operational receipts and real upstream screens
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: real-native-PAM-and-OpenBao-integrated-evidence
+          path: rdte/credential-provider-operational-witness/results/
+          if-no-files-found: error
+          retention-days: 7
