@@ -86,6 +86,8 @@ def produce(work, source_sha, run_id):
     old = int(read_bytes(w / "older-rc.txt", 40).decode().strip())
     if not (1 <= bad <= 255) or bad in (124, 137, 143) or not 0 <= old <= 255:
         raise Refusal("missing expected unsupported CPU rejection")
+    if read_bytes(w / "owned-retirement-confirmed.txt", 5) != b"1\n":
+        raise Refusal("provider inventory did not confirm workcell retirement")
     parsed = json.loads(read_bytes(w / "images.json", 256 * 1024))
     if not isinstance(parsed, list) or len(parsed) != 2:
         raise Refusal("wrong image inventory")
@@ -111,7 +113,12 @@ def produce(work, source_sha, run_id):
         "positiveCpuProfile": "24KEc",
         "positiveMarker": "CRE_QEMU_MIPS_O32_OK",
         "unsupportedProfile": {"name": "definitely-not-a-real-cpu", "exitCode": bad, "outcome": "REJECTED"},
-        "olderCpuProbe": {"name": "4Kc", "exitCode": old, "outcome": "OBSERVED_ONLY_NO_FIDELITY_INFERENCE"},
+        "olderCpuProbe": {
+            "name": "4Kc", "exitCode": old,
+            "outcome": "TIMEOUT_OR_CLI_TERMINATION_NOT_GUEST_SIGILL_PROOF"
+            if old in (124, 137, 143) else "OBSERVED_ONLY_NO_FIDELITY_INFERENCE",
+        },
+        "ownedContainerAbsentAfterCleanup": True,
         "guestFileIdentity": {"bytes": identity["bytes"], "sha256": identity["sha256"]},
         "images": inventory,
         "physicalRouterContact": False,
@@ -148,6 +155,8 @@ def verify(data):
                  "hostKvmUsed", "physicalRouterContact"):
         if data.get(name) is not False:
             raise Refusal("unsupported scope claim")
+    if data.get("ownedContainerAbsentAfterCleanup") is not True:
+        raise Refusal("owned container absence not proven")
     if data.get("ghcrPublication") != "SEPARATE_GATE":
         raise Refusal("unverified registry publication")
     return {"schema": "cre.oci.verdict/1", "status": "PASS", "scope": data["qualifiedClaim"]}

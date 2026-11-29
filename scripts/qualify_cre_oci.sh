@@ -7,7 +7,7 @@ work="${RUNNER_TEMP}/cre-oci"
 mkdir -p "$work"
 cleanup_owned() {
   while IFS= read -r container_id; do
-    if [[ -n "$container_id" ]]; then docker rm -f "$container_id" >/dev/null 2>&1 || true; fi
+    if [[ -n "$container_id" ]]; then timeout --signal=TERM --kill-after=2s 20s docker rm -f "$container_id" >/dev/null 2>&1 || true; fi
   done < <(docker ps -aq --filter label=cre.oci.workcell=r0 2>/dev/null || true)
 }
 trap cleanup_owned EXIT
@@ -58,7 +58,7 @@ timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label c
   cre-qemu-user-r0:preview -cpu definitely-not-a-real-cpu /opt/cre/fixture-mips-o32 \
   > "$work/bad.stdout" 2> "$work/bad.stderr"
 bad_rc="$?"
-timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
+timeout --signal=TERM --kill-after=3s 14s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
   cre-qemu-user-r0:preview -cpu 4Kc /opt/cre/fixture-mips-o32 \
   > "$work/older.stdout" 2> "$work/older.stderr"
 older_rc="$?"
@@ -66,6 +66,17 @@ set -e
 test "$bad_rc" -ne 0
 printf '%s\n' "$bad_rc" > "$work/bad-rc.txt"
 printf '%s\n' "$older_rc" > "$work/older-rc.txt"
+
+# A timeout can terminate only the Docker CLI, leaving the exact owned
+# container alive. Retire that container through the provider and verify
+# absence before image export/removal; never signal foreign containers.
+cleanup_owned
+remaining="$(docker ps -aq --filter label=cre.oci.workcell=r0)"
+if [[ -n "$remaining" ]]; then
+  echo "CRE_OCI_OWNED_RETIREMENT_NOT_CONFIRMED" >&2
+  exit 1
+fi
+printf '1\n' > "$work/owned-retirement-confirmed.txt"
 
 # Images are loadable archives for external evaluation even if GHCR publishing is refused.
 docker image inspect cre-oci-core-r0:preview cre-qemu-user-r0:preview > "$work/images.json"

@@ -19,6 +19,7 @@ def valid():
         "dockerArchiveLoadReplay": "PASS",
         "unsupportedProfile": {"outcome": "REJECTED"},
         "ghcrPublication": "SEPARATE_GATE",
+        "ownedContainerAbsentAfterCleanup": True,
         "images": {
             k: {"user": "65532:65532", "dockerArchiveSha256": "b" * 64}
             for k in verifier.EXPECTED_NAMES
@@ -77,6 +78,12 @@ class SourceNeutralOCIContract(unittest.TestCase):
             verifier.verify(v)
         v = valid()
         v["images"]["cre-oci-core-r0"]["user"] = "root"
+        with self.assertRaises(verifier.Refusal):
+            verifier.verify(v)
+
+    def test_retirement_claim_must_be_verified(self):
+        v = valid()
+        v["ownedContainerAbsentAfterCleanup"] = False
         with self.assertRaises(verifier.Refusal):
             verifier.verify(v)
 
