@@ -117,10 +117,14 @@ try:
  storage_hcl=storage.as_posix()
  cert_hcl=server_cert.as_posix()
  key_hcl=server_key.as_posix()
- cfg.write_text('ui = true\nstorage "pebbledb" { path = "'+storage_hcl+
-                '" }\nlistener "tcp" { address = "127.0.0.1:18203"\n'+
+ cfg.write_text('ui = true\napi_addr = "https://127.0.0.1:18203"\n'+
+                'cluster_addr = "https://127.0.0.1:18204"\n'+
+                'storage "raft" { path = "'+storage_hcl+
+                '" node_id = "synthetic-windows-raft-1" performance_multiplier = 1 }\n'+
+                'listener "tcp" { address = "127.0.0.1:18203"\n'+
                 'tls_cert_file = "'+cert_hcl+'"\n'+
                 'tls_key_file = "'+key_hcl+'"\n}\n')
+ report["storage_backend"]="raft";report["integration_storage"]="single_node";
  process=begin_server(exe,cfg)
  first=await_server(process,"initialization")
  check("actual nondev Windows OpenBao starts sealed/uninitialized",first==501)
@@ -209,7 +213,7 @@ try:
          api("POST","sys/unseal",obj={"key":unseal}))
  retained=require("read persisted native Windows KV after restart",
                   api("GET","test-kv/data/fixture",root_token))
- check("native PebbleDB keeps KVv2 revision2 after Windows restart",
+ check("native Raft keeps KVv2 revision2 after Windows restart",
        retained.get("data",{}).get("metadata",{}).get("version")==2)
  report["result"]="PASS"
 except Exception as exc:
