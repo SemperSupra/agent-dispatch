@@ -33,6 +33,12 @@ jobs:
           sudo -n python3 -B root_kvm.py
           df -h /
           free -h
+      - name: Compile-check all stock guest Python harness files before expensive setup
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile stock_boot.py preflight.py root_kvm.py
       - name: Install disposable QEMU tools from Ubuntu repositories
         shell: bash
         run: |
