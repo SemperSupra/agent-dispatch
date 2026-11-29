@@ -1,0 +1,71 @@
+name: Host-native OS authentication witness
+
+on:
+  push:
+    branches:
+      - exp/host-native-auth-witness-20261129
+    paths:
+      - 'rdte/host-native-auth-witness/**'
+      - '.github/workflows/host-native-auth-witness.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rdte/host-native-auth-witness/**'
+      - '.github/workflows/host-native-auth-witness.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthetic-host-native-auth-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-local-sam:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check out public synthetic native fixture only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/host-native-auth-witness
+      - name: Native Windows local SAM actual lifecycle
+        shell: pwsh
+        working-directory: rdte/host-native-auth-witness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./windows-native.ps1
+          exit $LASTEXITCODE
+      - name: Archive sanitized Windows receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-sam-receipt
+          path: rdte/host-native-auth-witness/results/windows-report.json
+          retention-days: 7
+          if-no-files-found: error
+
+  linux-pam-nss:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out public synthetic native fixture only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/host-native-auth-witness
+      - name: Native Linux PAM/NSS actual lifecycle
+        shell: bash
+        working-directory: rdte/host-native-auth-witness
+        run: |
+          set -euo pipefail
+          sudo python3 -B linux-pam.py
+      - name: Archive sanitized Linux receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-linux-pam-nss-receipt
+          path: rdte/host-native-auth-witness/results/linux-report.json
+          retention-days: 7
+          if-no-files-found: error
