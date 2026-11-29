@@ -1,0 +1,83 @@
+name: Windows Sandbox hosted capability
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sandbox:
+    name: Sandbox probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Inspect and test Windows Sandbox
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $machine = Get-CimInstance Win32_ComputerSystem
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+          Write-Output "image=$env:ImageOS/$env:ImageVersion os=$($os.Caption) build=$($os.BuildNumber) architecture=$env:PROCESSOR_ARCHITECTURE hypervisor=$($machine.HypervisorPresent)"
+          $featureName = 'Containers-DisposableClientVM'
+          $feature = Get-WindowsOptionalFeature -Online |
+            Where-Object FeatureName -EQ $featureName
+          if (-not $feature) {
+            Write-Output 'RESULT=FEATURE_ABSENT'
+            return
+          }
+          Write-Output "initial_feature_state=$($feature.State)"
+          if ($feature.State -ne 'Enabled') {
+            if ($os.ProductType -ne 1 -or $feature.State -ne 'Disabled') {
+              Write-Output 'RESULT=FEATURE_NOT_READY'
+              return
+            }
+            if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+              Write-Output 'RESULT=ENABLE_REQUIRES_ADMIN'
+              return
+            }
+            $change = Enable-WindowsOptionalFeature -Online -FeatureName $featureName -All -NoRestart
+            if ($change.RestartNeeded -or $change.State -eq 'EnablePending') {
+              Write-Output 'RESULT=REBOOT_REQUIRED'
+              return
+            }
+            $feature = Get-WindowsOptionalFeature -Online -FeatureName $featureName
+            if ($feature.State -ne 'Enabled') { throw "Enablement ended in $($feature.State)" }
+          }
+          $launcher = Get-Command wsb.exe -ErrorAction SilentlyContinue
+          if (-not $launcher) {
+            Write-Output 'RESULT=CLI_UNAVAILABLE'
+            return
+          }
+
+          $id = [Guid]::NewGuid().ToString()
+          $config = '<Configuration><Networking>Disable</Networking><ClipboardRedirection>Disable</ClipboardRedirection><AudioInput>Disable</AudioInput><VideoInput>Disable</VideoInput><PrinterRedirection>Disable</PrinterRedirection></Configuration>'
+          try {
+            & $launcher.Source start --id $id --config $config
+            if ($LASTEXITCODE -ne 0) { throw "Sandbox start failed: $LASTEXITCODE" }
+            $result = & $launcher.Source --raw exec --id $id --run-as System --command 'cmd.exe /d /c ver'
+            if ($LASTEXITCODE -ne 0 -or ($result | Out-String | ConvertFrom-Json).ExitCode -ne 0) {
+              throw 'Offline guest boot witness failed'
+            }
+            Write-Output 'RESULT=OFFLINE_GUEST_BOOT'
+            Write-Output 'STANDARD_USER_LOGON=NOT_TESTED'
+          } finally {
+            $list = & $launcher.Source --raw list
+            if ($LASTEXITCODE -ne 0) { throw 'Cleanup inventory failed' }
+            if (($list | Out-String | ConvertFrom-Json).WindowsSandboxEnvironments.Id -contains $id) {
+              & $launcher.Source stop --id $id
+              if ($LASTEXITCODE -ne 0) { throw 'Owned Sandbox stop failed' }
+            }
+            $list = & $launcher.Source --raw list
+            if ($LASTEXITCODE -ne 0 -or
+                ($list | Out-String | ConvertFrom-Json).WindowsSandboxEnvironments.Id -contains $id) {
+              throw 'Owned Sandbox absence was not verified'
+            }
+            Write-Output 'CLEANUP=OWNED_SANDBOX_ABSENT'
+          }
