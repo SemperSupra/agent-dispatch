@@ -61,7 +61,7 @@ def start_server(base: Path):
             "--volume", f"{base/'storage'}:/bao/file",
             IMAGE, "server", "-config=/bao/config/server.hcl"]
     cmd(args)
-    for _ in range(90):
+    for _ in range(60):
         try:
             status, _ = req("GET", "sys/health")
             if status in (200, 429, 472, 473, 501, 503):
@@ -69,7 +69,36 @@ def start_server(base: Path):
         except Exception:
             pass
         time.sleep(0.3)
-    raise RuntimeError("provider TLS server did not start inside bound fixture")
+    # This is before initialization, so there is no root token or unseal key
+    # to disclose. Report only a bounded *category* and the nonsecret exit state.
+    inspect = subprocess.run(["docker", "inspect", "--format", "{{.State.Status}}:{{.State.ExitCode}}", NAME],
+                             text=True, capture_output=True, timeout=10)
+    logs = subprocess.run(["docker", "logs", "--tail", "30", NAME],
+                          text=True, capture_output=True, timeout=10)
+    normalized=(logs.stdout+"\n"+logs.stderr).lower()
+    category = "unclassified"
+    for needle, label in [
+        ("permission denied", "filesystem_permission"),
+        ("operation not permitted", "container_privilege"),
+        ("no such file or directory", "missing_path"),
+        ("parse", "configuration_parser"),
+        ("invalid configuration", "configuration_invalid"),
+        ("unknown flag", "unsupported_flag"),
+        ("error loading", "load_failure"),
+        ("address already in use", "port_collision"),
+        ("error initializing", "storage_initialization"),
+        ("unable to", "startup_unavailable"),
+    ]:
+        if needle in normalized:
+            category = label
+            break
+    report["startup_diagnostic"] = {
+        "state": inspect.stdout.strip()[:100],
+        "error_class": category,
+        "log_bytes": len(normalized),
+        "tls_listener_reached": False
+    }
+    raise RuntimeError("provider TLS server did not start: "+category)
 
 def stop_server():
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True, timeout=30)
