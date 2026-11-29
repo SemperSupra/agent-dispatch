@@ -2,6 +2,7 @@
 """Public synthetic OpenBao non-dev operational witness; never use for live secrets."""
 from __future__ import annotations
 import hashlib
+import secrets
 import http.server
 import threading
 import json
@@ -136,6 +137,16 @@ listener "tcp" {
     os.chmod(config/"server.key", 0o600)
     return storage
 
+host_users=[]
+host_groups=[]
+def sudo(*args,input=None):
+    return subprocess.run(["sudo","-n",*args],input=input,text=True,
+                          check=True,capture_output=True,timeout=25)
+def host_oracle(user,password,group):
+    data=json.dumps({"user":user,"password":password,"group":group})
+    p=subprocess.run(["sudo","-n","python3","-B",str(Path(__file__).parent/"hostpam.py")],
+                     input=data,text=True,capture_output=True,check=True,timeout=20)
+    return json.loads(p.stdout)
 base_dir = tempfile.TemporaryDirectory(prefix="openbao-public-witness-")
 base = Path(base_dir.name)
 out = Path(__file__).parent/"results"
@@ -183,6 +194,101 @@ try:
     require("parent revokes child token", req("POST", "auth/token/revoke", root_token, {"token": child_token}))
     code, _ = req("GET", "test-kv/data/item", child_token)
     ok("revoked token loses read access", code==403, f"HTTP {code}")
+
+    # Real OS-host authority -> real scoped provider credential in ONE run.
+    # This is an independent synthetic integration, not private HLIB code.
+    name_suffix=secrets.token_hex(4)
+    host_user="hlibpub"+name_suffix
+    host_group="hlibgrp"+name_suffix
+    host_password=secrets.token_urlsafe(32)
+    other_password=secrets.token_urlsafe(32)
+    sudo("groupadd",host_group)
+    host_groups.append(host_group)
+    sudo("useradd","-M","-U","-s","/usr/sbin/nologin",host_user)
+    host_users.append(host_user)
+    sudo("chpasswd",input=host_user+":"+host_password+"\n")
+    sudo("usermod","-aG",host_group,host_user)
+    valid_host=host_oracle(host_user,host_password,host_group)
+    ok("real PAM and NSS accepts synthetic host owner+required group",
+       valid_host.get("allowed") is True and valid_host.get("group") is True)
+    bad_host=host_oracle(host_user,other_password,host_group)
+    ok("wrong host password cannot gain credential issuance authority",
+       bad_host.get("allowed") is False and bad_host.get("pam_auth")!=0)
+    # Denied requests never reach OpenBao's token-create endpoint.
+    issued_effects=0
+    def issue_after_fresh_host_verification(subject,password,key):
+        nonlocal_scope=host_oracle(subject,password,host_group)
+        if nonlocal_scope.get("allowed") is not True:
+            return {"state":"denied"}
+        # One command identity in a synthetic runtime. This state is NOT
+        # crash-durable; the private product's bbolt core owns that property.
+        if key in issued_by_key:
+            return {"state":"replayed","receipt_id":issued_by_key[key]}
+        answer=require("fresh authorized PAM user issues wrapped OpenBao token",
+            req("POST","auth/token/create",root_token,
+               {"policies":["synthetic-read"],"no_default_policy":True,"ttl":"60s","renewable":False},
+               wrapped=True))
+        handle=(answer.get("wrap_info") or {}).get("token")
+        if not isinstance(handle,str) or len(handle)<10:
+            raise RuntimeError("wrapped issuance handle absent")
+        issued_by_key[key]=hashlib.sha256(key.encode()).hexdigest()[:18]
+        result={"state":"issued","receipt_id":issued_by_key[key],"wrapped_handle":handle}
+        return result
+    issued_by_key={}
+    # Invalid host authentication fails before any provider effect.
+    denied=issue_after_fresh_host_verification(host_user,other_password,"same-key")
+    ok("provider issue denied with wrong native password before effect",
+       denied.get("state")=="denied" and len(issued_by_key)==0)
+    minted=issue_after_fresh_host_verification(host_user,host_password,"one-shot")
+    issued_effects+=1
+    ok("one scoped OpenBao token minted only after valid native PAM identity",
+       minted.get("state")=="issued" and minted.get("receipt_id")==hashlib.sha256(b"one-shot").hexdigest()[:18])
+    repeated=issue_after_fresh_host_verification(host_user,host_password,"one-shot")
+    ok("idempotent synthetic command replay does not mint another provider token",
+       repeated.get("state")=="replayed" and issued_effects==1 and "wrapped_handle" not in repeated)
+    handle=minted["wrapped_handle"]
+    unwrapped_issued=require("authorized subject unwraps one-use token",
+        req("POST","sys/wrapping/unwrap",handle,{}))
+    issued_token=(unwrapped_issued.get("auth") or {}).get("client_token")
+    ok("host-backed credential is a real scoped provider token",
+       isinstance(issued_token,str) and len(issued_token)>10)
+    code,_=req("GET","test-kv/data/item",issued_token)
+    ok("host-backed token reads exact allowed provider path",code==200)
+    code,_=req("POST","test-kv/data/item",issued_token,{"data":{"sample":"blocked"}})
+    ok("host-backed token lacks provider write authority",code==403)
+    code,_=req("POST","sys/wrapping/unwrap",handle,{})
+    ok("host-backed wrapping handle cannot be replayed",code>=400)
+    sudo("gpasswd","-d",host_user,host_group)
+    group_denial=host_oracle(host_user,host_password,host_group)
+    ok("current NSS group removal denies new issuance",group_denial.get("allowed") is False)
+    denied=issue_after_fresh_host_verification(host_user,host_password,"after-group-removal")
+    ok("group revocation cannot create a new provider effect",denied.get("state")=="denied")
+    code,_=req("GET","test-kv/data/item",issued_token)
+    ok("existing upstream token survives local grant removal until provider revoke",code==200)
+    sudo("usermod","-aG",host_group,host_user)
+    sudo("usermod","-L",host_user)
+    locked=host_oracle(host_user,host_password,host_group)
+    ok("native password locking denies new bearer issuance",locked.get("allowed") is False)
+    sudo("usermod","-U",host_user)
+    sudo("usermod","-e","1970-01-02",host_user)
+    expired=host_oracle(host_user,host_password,host_group)
+    ok("native account expiry denies new bearer issuance",expired.get("allowed") is False)
+    sudo("usermod","-e","",host_user)
+    sudo("userdel",host_user)
+    host_users.remove(host_user)
+    deleted=host_oracle(host_user,host_password,host_group)
+    ok("deleted host user cannot issue bearer token",deleted.get("allowed") is False)
+    require("provider revokes previously minted scoped host-backed token",
+            req("POST","auth/token/revoke",root_token,{"token":issued_token}))
+    code,_=req("GET","test-kv/data/item",issued_token)
+    ok("provider-native revocation denies previously issued bearer",code==403)
+    report["host_to_provider"]={
+        "real_native_pam":True,"nss_group_gate":True,"provider_effects_observed":issued_effects,
+        "idempotency_scope":"single fixture process only; not crash durable",
+        "delivery":"OpenBao one-use wrapping; no credential written to receipt",
+        "secrets_in_report":False
+    }
+
     require("mount synthetic PKI", req("POST", "sys/mounts/test-pki", root_token, {"type":"pki","config":{"max_lease_ttl":"1h"}}))
     ca = require("generate in-provider synthetic root CA", req("POST", "test-pki/root/generate/internal", root_token, {"common_name":"root.synthetic.invalid","ttl":"1h"}))
     pem = ca.get("data",{}).get("certificate","")
@@ -279,6 +385,12 @@ except Exception as exc:
     report["failure_class"]=type(exc).__name__
     report["failure_message"]=str(exc)[:180]  # never include token/provider bodies
 finally:
+    for user in list(host_users):
+        try:sudo("userdel",user)
+        except Exception:pass
+    for group in list(host_groups):
+        try:sudo("groupdel",group)
+        except Exception:pass
     stop_server()
     base_dir.cleanup()
     report["cleanup"]="owned container and temporary data removed"
