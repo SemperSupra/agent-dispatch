@@ -19,12 +19,17 @@ export LC_ALL=C.UTF-8
 export PYTHONDONTWRITEBYTECODE=1
 unset DISPLAY WAYLAND_DISPLAY
 umask 077
-mkdir "$HOME"
+# Wine refuses to create its prefix below root-owned shared /tmp. Materialize
+# this previously absent directory as the unprivileged fixture user first.
+mkdir "$HOME" "$WINEPREFIX"
 
 cleanup() {
     timeout 10 wineserver -k >/dev/null 2>&1 || true
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 wine --version > /evidence/wine-version.txt
 case "$(cat /evidence/wine-version.txt)" in

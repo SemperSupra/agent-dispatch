@@ -159,7 +159,8 @@ def probe(strace, wine, target, output, label, args):
     exit_code = None
     raw_trace = b""
     snapshot = None
-    source_unchanged = False
+    source_unchanged = None
+    snapshot_complete = False
     with tempfile.TemporaryDirectory(prefix="cre-wine-io-", dir="/tmp") as directory:
         work = Path(directory)
         source, destination = work / "input.txt", work / "output.txt"
@@ -189,10 +190,14 @@ def probe(strace, wine, target, output, label, args):
             raw_trace = trace.read_bytes()[:TRACE_LIMIT]
             if diagnostic.stat().st_size >= TRACE_LIMIT:
                 failures.append("diagnostic stream reached the retention limit")
-            source_unchanged = fixture_bytes(source) == INPUT
-            snapshot = fixture_bytes(destination)
         except (OSError, ValueError) as error:
             failures.append(str(error))
+        try:
+            source_unchanged = fixture_bytes(source) == INPUT
+            snapshot = fixture_bytes(destination)
+            snapshot_complete = True
+        except (OSError, ValueError) as error:
+            failures.append("independent snapshot: " + str(error))
         events, health = parse_trace(raw_trace, work)
         if failures:
             health["complete"] = False
@@ -200,6 +205,8 @@ def probe(strace, wine, target, output, label, args):
     return {
         "exit_code": exit_code,
         "input_unchanged": source_unchanged,
+        "snapshot_complete": snapshot_complete,
+        "output_exists": snapshot is not None if snapshot_complete else None,
         "output_sha256": digest(snapshot) if snapshot is not None else None,
         "trace_sha256": digest(raw_trace),
         "trace_bytes": len(raw_trace),
@@ -264,8 +271,8 @@ def main():
         "wine": versions["wine"],
         "strace": versions["strace"],
         "tool_errors": version_errors,
-        "input_read_bytes": read_bytes,
-        "temporary_write_bytes": write_bytes,
+        "input_read_bytes": read_bytes if convert["capture"]["complete"] else None,
+        "temporary_write_bytes": write_bytes if convert["capture"]["complete"] else None,
         "convert": convert,
         "unknown_option": control,
         "limits": {"trace_bytes_per_arm": TRACE_LIMIT, "deadline_seconds_per_arm": TRACE_TIMEOUT,
@@ -275,8 +282,8 @@ def main():
                         "trace resource limits and tracing may perturb target behavior"],
     }
     (output / "host-io.json").write_bytes((json.dumps(receipt, indent=2) + "\n").encode("utf-8"))
-    print(json.dumps({"qualified": passed, "input_read_bytes": read_bytes,
-                      "temporary_write_bytes": write_bytes, "receipt": str(output / "host-io.json")}))
+    print(json.dumps({"qualified": passed, "input_read_bytes": receipt["input_read_bytes"],
+                      "temporary_write_bytes": receipt["temporary_write_bytes"], "receipt": str(output / "host-io.json")}))
     return 0 if passed else 1
 
 
