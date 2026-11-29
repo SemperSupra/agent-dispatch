@@ -1,0 +1,39 @@
+name: Archive sealed acquisition (one-shot)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/archive-sealed-acquisition-r11.yml'
+      - 'scripts/fritz_archive_sealed_acquisition.py'
+      - 'fixtures/archive-sealed-recipient-r11.pem'
+permissions:
+  contents: read
+jobs:
+  sealed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['07.57', '07.59', '08.00', '08.02', '08.03', '08.20']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify pinned source and encrypt to one-time public recipient
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 scripts/fritz_archive_sealed_acquisition.py --version "$VERSION" --recipient fixtures/archive-sealed-recipient-r11.pem --output "$RUNNER_TEMP/sealed-output"
+          test "$(find "$RUNNER_TEMP/sealed-output" -maxdepth 1 -type f | wc -l)" -eq 2
+      - name: Retain only authenticated ciphertext and receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sealed-archive-${{ matrix.version }}
+          path: |
+            ${{ runner.temp }}/sealed-output/payload.cms
+            ${{ runner.temp }}/sealed-output/receipt.json
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
