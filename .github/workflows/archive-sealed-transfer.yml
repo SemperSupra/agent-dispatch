@@ -1,0 +1,46 @@
+name: One-time sealed historical release handoff
+on:
+  pull_request:
+    branches:
+      - experiment/fritz-legacy-image-source-identity-r01
+    paths:
+      - 'scripts/archive_sealed_transfer.py'
+      - 'fixtures/archive-transfer/recipient.pem'
+      - '.github/workflows/archive-sealed-transfer.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sealed-transfer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sealed:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'experiment/archive-sealed-transfer-r11'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        version: ['07.57', '07.59', '08.00', '08.02', '08.03', '08.20']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify pin, seal to one-time public recipient, discard plaintext
+        env:
+          RELEASE_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 scripts/archive_sealed_transfer.py --version "$RELEASE_VERSION" --certificate fixtures/archive-transfer/recipient.pem --out "$RUNNER_TEMP/sealed"
+          test "$(find "$RUNNER_TEMP/sealed" -maxdepth 1 -type f | wc -l)" -eq 2
+      - name: Retain ciphertext and bounded metadata only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sealed-release-${{ matrix.version }}
+          path: |
+            ${{ runner.temp }}/sealed/release.cms
+            ${{ runner.temp }}/sealed/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
