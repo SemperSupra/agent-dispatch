@@ -85,43 +85,40 @@ class PublicPageText(HTMLParser):
    if value not in self.labels:self.labels.append(value)
 
 def capture_readonly_bootstrap_page(port):
- # First-time setup visual/semantics only, NO user input/API login.
- # Chrome ignore-certificate-errors is confined to this unauthenticated,
- # ephemeral bootstrap rendering. Never authenticate on unverified TLS.
+ # Playwright uses the runner's pre-installed Chrome and the exact stock
+ # guest loopback HTTPS forward. This is anonymous first-login UI only.
+ # Self-signed boot cert is allowed for visual inspection; no credentials,
+ # API calls, or real appliance networking are permitted.
  chrome=next((c for c in ("google-chrome","google-chrome-stable","chromium","chromium-browser")
               if shutil.which(c)),None)
- result={"browser_available":chrome is not None,"submitted_credentials":False,
-         "ssl_trust":"UNVERIFIED_BOOTSTRAP_UI_READ_ONLY","screenshot_captured":False}
- if chrome is None:return result
- with tempfile.TemporaryDirectory(prefix="hlib-public-chrome-") as tmp:
-  cmd=[chrome,"--headless=new","--no-sandbox","--disable-gpu",
-       "--disable-background-networking","--disable-extensions",
-       "--no-first-run","--no-default-browser-check","--ignore-certificate-errors",
-       "--proxy-server=direct://",
-       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost",
-       "--window-size=1280,900",f"--user-data-dir={tmp}",
-       "--virtual-time-budget=12000"]
-  url=f"https://127.0.0.1:{port}/"
-  target=result_dir/"truenas25.10.8-bootstrap-login-readonly.png"
+ node=shutil.which("node")
+ result={"browser_available":chrome is not None and node is not None,
+         "submitted_credentials":False,
+         "ssl_trust":"UNVERIFIED_BOOTSTRAP_UI_READ_ONLY",
+         "screenshot_captured":False}
+ if not chrome or not node:
+  result["error_class"]="BrowserRuntimeUnavailable"
+  return result
+ with tempfile.TemporaryDirectory(prefix="hlib-public-playwright-") as tmp:
+  metadata=Path(tmp)/"playwright-browser.json"
+  image=result_dir/"truenas25.10.8-bootstrap-login-readonly.png"
+  argv=[node,str(Path(__file__).with_name("browser_capture.cjs")),
+        f"https://127.0.0.1:{port}/",str(image),str(metadata),shutil.which(chrome)]
   try:
-   shot=subprocess.run(cmd+[f"--screenshot={target}",url],capture_output=True,timeout=40)
-   result["browser_exit_code"]=shot.returncode
-   result["screenshot_captured"]=shot.returncode==0 and target.is_file() and target.stat().st_size>1000
-   if result["screenshot_captured"]:
-    result["screenshot_sha256"]=hashlib.sha256(target.read_bytes()).hexdigest()
-  except (OSError,subprocess.TimeoutExpired) as e:
-   result["capture_error_class"]=type(e).__name__
-  try:
-   page=subprocess.run(cmd+["--dump-dom",url],capture_output=True,timeout=40)
-   if page.returncode==0:
-    labels=PublicPageText()
-    labels.feed(page.stdout.decode("utf-8","replace"))
-    result["public_visible_text"]=labels.labels[:45]
-    result["dom_observed"]=True
-    result["dom_length"]=len(page.stdout)
-   else:result["dom_observed"]=False
-  except (OSError,subprocess.TimeoutExpired) as e:
-   result["dom_error_class"]=type(e).__name__
+   proc=subprocess.run(argv,capture_output=True,timeout=90)
+   result["process_exit_code"]=proc.returncode
+   result["stderr_sha256"]=hashlib.sha256(proc.stderr).hexdigest()
+   if metadata.is_file():
+    d=json.loads(metadata.read_text(encoding="utf-8"))
+    result["page"]=d
+    result["dom_observed"]=bool(d.get("rendered_body_present"))
+    result["screenshot_captured"]=bool(d.get("browser_capture")) and image.is_file()
+    if result["screenshot_captured"]:
+     result["screenshot_sha256"]=hashlib.sha256(image.read_bytes()).hexdigest()
+   else:
+    result["error_class"]="NoVisualReceipt"
+  except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+   result["error_class"]=type(e).__name__
  return result
 
 def system(*a,timeout=150):
@@ -380,6 +377,9 @@ try:
    # First preserve the actual stock Web UI initial login, before any
    # synthetic administrator setup or credential transport.
    report["browser"]=capture_readonly_bootstrap_page(https_port)
+   expect("actual stock first-login browser screenshot and rendered DOM",
+          report["browser"].get("screenshot_captured") is True
+          and report["browser"].get("dom_observed") is True)
    certificate=report["network"]["tls"]
    if not certificate.get("handshake") or not certificate.get("cert_sha256"):
     raise RuntimeError("no verified local stock TLS pin for synthetic API HIL")
