@@ -42,6 +42,7 @@ def prepare(work):
         raise ValueError("executable changed")
     fixture = work / "fixture"
     fixture.mkdir(mode=0o755)
+    fixture.chmod(0o755)  # Explicit despite private host workdir umask.
     for name, mode in (("payload", 0o444), ("denied", 0o000)):
         p = fixture / name
         p.write_bytes(DATA)
@@ -124,6 +125,7 @@ def verify(work, observed, output, rc, source):
                 if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                     raise ValueError("identity")
         receipt["identity"] = pin
+        receipt["sandboxExitCode"] = rc
         if rc != 0 or observed.stat().st_size > 8192:
             raise ValueError("sandbox")
         arms = json.loads(observed.read_text())
