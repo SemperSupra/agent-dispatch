@@ -24,8 +24,10 @@ def digest(path):
 
 
 class Exchange:
-    def __init__(self, artifact):
+    def __init__(self, artifact, session, location):
         self.artifact = artifact
+        self.session = session
+        self.location = location
         self.revision = 1
         self.history = {}
         self.effects = 0
@@ -39,27 +41,37 @@ class Exchange:
             return {"status": "REFUSED", "reason": "artifact_mismatch"}
         if request["revision"] != self.revision:
             return {"status": "REFUSED", "reason": "stale_revision"}
+        if request["session_id"] != self.session:
+            return {"status": "REFUSED", "reason": "session_mismatch"}
+        if request["location"] != self.location:
+            return {"status": "REFUSED", "reason": "location_mismatch"}
         observation = observe()
         self.effects += 1
         self.revision += 1
         result = {"schema": "cre.external-tool-rep/1", "status": "OBSERVED",
                   "receipt_id": key, "artifact_sha256": self.artifact,
+                  "session_id": self.session, "location": self.location,
                   "observed_revision": self.revision, **observation}
         self.history[key] = (dict(request), result)
         return result
 
 
-def exchange(artifact, key, action):
-    broker = Exchange(artifact)
-    request = {"request_id": key, "artifact_sha256": artifact, "revision": 1}
+def exchange(artifact, key, location, action):
+    session = "fixed-" + key
+    broker = Exchange(artifact, session, location)
+    request = {"request_id": key, "artifact_sha256": artifact, "revision": 1,
+               "session_id": session, "location": location}
     assert broker.submit({**request, "artifact_sha256": "0" * 64}, action)["reason"] == "artifact_mismatch"
     assert broker.submit({**request, "revision": 0}, action)["reason"] == "stale_revision"
+    assert broker.submit({**request, "session_id": "replacement"}, action)["reason"] == "session_mismatch"
+    assert broker.submit({**request, "location": {"namespace": "wrong"}}, action)["reason"] == "location_mismatch"
     assert broker.effects == 0
     first = broker.submit(request, action)
     assert broker.submit(dict(request), action) == first
     assert broker.submit({**request, "revision": 2}, action)["reason"] == "request_conflict"
     assert broker.effects == 1
     return {**first, "fixture_checks": {"artifact_refused": True, "stale_refused": True,
+                                       "session_refused": True, "location_refused": True,
                                        "lost_reply_replayed": True, "effects": broker.effects}}
 
 
@@ -101,7 +113,8 @@ def ghidra(out):
             assert pc and int(pc[1], 16) == entry and "credit=7" in trace
             assert run(str(binary), "3").strip() == "credit=7" and digest(binary) == artifact
             return {"observed_rva": entry - base, "independent_credit": 7}
-        receipt = exchange(artifact, "ghidra-" + variant, observe)
+        location = {"namespace": "elf-rva", "value": int(candidates[0]["entry"]) - base}
+        receipt = exchange(artifact, "ghidra-" + variant, location, observe)
         target = arm / "receipt.json"
         save(target, receipt)
         ack = arm / "ghidra-ack.json"
@@ -109,6 +122,7 @@ def ghidra(out):
             "-postScript", "VerifyWitness.java", str(target), str(ack), timeout=160)
         observed = json.loads(ack.read_bytes())
         assert observed == {"receipt_id":receipt["receipt_id"], "artifact_sha256":artifact,
+                            "session_id":receipt["session_id"], "observed_revision":2,
                             "resolved_rva":entry-base, "function":"fixture_target"}
     save(out / "summary.json", {"status":"PASS", "samples":["O0","O2"],
                                "vantages":["ghidra-static","gdb-native"], "live_cre":False})
@@ -134,7 +148,7 @@ def symbolic(out):
             assert result == concrete == (7 if value == 3 else 10)
             modeled[str(value)] = {"modeled":result,"concrete":concrete}
         return {"comparison":modeled,"angr_version":angr.__version__}
-    save(out / "receipt.json", exchange(artifact, "angr-fixed-call", observe))
+    save(out / "receipt.json", exchange(artifact, "angr-fixed-call", {"namespace":"elf-va","value":entry}, observe))
     save(out / "summary.json", {"status":"PASS","vantages":["symbolic-model","native-process"],"live_cre":False})
 
 
@@ -159,7 +173,7 @@ def dex(out):
         assert digest(package / "classes.dex") == artifact
         return {"dex_method":"LFixture;->credit(I)I","jvm_results":actual,
                 "android_runtime":"NOT_RUN"}
-    save(out / "receipt.json", exchange(artifact, "jadx-fixed-method", observe))
+    save(out / "receipt.json", exchange(artifact, "jadx-fixed-method", {"namespace":"dex-method","value":"LFixture;->credit(I)I"}, observe))
     save(out / "summary.json", {"status":"PASS","vantages":["dex-static","jvm-source-control"],"live_cre":False})
 
 

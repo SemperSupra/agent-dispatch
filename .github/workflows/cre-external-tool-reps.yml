@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/cre-angr"
-          "$RUNNER_TEMP/cre-angr/bin/python" -m pip install --disable-pip-version-check --only-binary=angr angr==9.2.213
+          "$RUNNER_TEMP/cre-angr/bin/python" -m pip install --disable-pip-version-check --only-binary=angr angr==9.2.213 bitstring==4.3.1
           "$RUNNER_TEMP/cre-angr/bin/python" -m pip freeze > "$RUNNER_TEMP/cre-reps/angr-environment.txt"
           echo "$RUNNER_TEMP/cre-angr/bin" >> "$GITHUB_PATH"
       - name: Prepare pinned JADX
