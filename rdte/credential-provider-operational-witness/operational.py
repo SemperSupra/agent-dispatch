@@ -124,8 +124,7 @@ def prep_tls(base):
          "-out", str(config/"server.pem"), "-days", "1", "-extfile", str(ext)])
     (config/"server.hcl").write_text('''
 ui = true
-disable_mlock = true
-storage "file" { path = "/openbao/file" }
+storage "pebbledb" { path = "/openbao/file" }
 listener "tcp" {
   address = "0.0.0.0:8200"
   tls_cert_file = "/openbao/config/server.pem"
@@ -214,8 +213,8 @@ try:
     code, _ = req("GET", "sys/health")
     ok("sealed after restart", code==503, f"HTTP {code}")
     require("unseal restarted provider", req("POST", "sys/unseal", body={"key":unseal}))
-    old = require("read durable KV after provider restart", req("GET", "test-kv/data/item", root_token))
-    ok("file backend preserved version2 across restart", old.get("data",{}).get("metadata",{}).get("version")==2)
+    old = require("read durable PebbleDB KV after provider restart", req("GET", "test-kv/data/item", root_token))
+    ok("PebbleDB backend preserved version2 across restart", old.get("data",{}).get("metadata",{}).get("version")==2)
     report["result"]="PASS"
 except Exception as exc:
     report["result"]="FAIL"
