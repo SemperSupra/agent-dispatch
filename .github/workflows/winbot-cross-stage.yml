@@ -143,7 +143,9 @@ jobs:
                   $api -notcontains 'WINBOT_API_SMOKE_PASS: native Windows health, API key and control denial' -or
                   $api -notcontains 'WINBOT_API_SERVER_STOPPED') { throw 'WINBOT_CROSS_STAGE_API_FAILED' }
             } finally { Pop-Location }
-            $stop = @(& $drain '-test.run=^TestOwnedWindowsJobDrain$' -test.v -test.count=3 -test.timeout=60s)
+            Write-Output 'WINBOT_LINUX_BUILT_WINDOWS_API_PASS'
+            $testArgs = @('-test.run=^TestOwnedWindowsJobDrain$', '-test.v', '-test.count=3', '-test.timeout=60s')
+            $stop = @(& $drain @testArgs)
             if ($LASTEXITCODE -ne 0 -or @($stop | Select-String -SimpleMatch 'WINBOT_JOB_DRAIN_PASS: kernel drain and owned child exit observed').Count -ne 3) {
               throw 'WINBOT_CROSS_STAGE_DRAIN_FAILED'
             }
