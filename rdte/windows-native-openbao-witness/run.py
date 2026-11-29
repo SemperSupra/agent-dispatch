@@ -29,7 +29,7 @@ def api(method,path,token=None,obj=None,wrapped=False):
  if wrapped:headers["X-Vault-Wrap-TTL"]="60s"
  request=urllib.request.Request(URL+"/v1/"+path,data=data,method=method,headers=headers)
  try:
-  with urllib.request.urlopen(request,timeout=35,context=trust) as res:
+  with urllib.request.urlopen(request,timeout=(125 if path in ("sys/init","sys/unseal") else 35),context=trust) as res:
    raw=res.read(100000)
    return res.status,json.loads(raw) if raw else {}
  except urllib.error.HTTPError as e:
@@ -130,7 +130,9 @@ try:
  unseal=created.get("keys",[None])[0]
  check("native provider returned ephemeral initialization material",bool(root_token and unseal))
  report["active_phase"]="unseal"
+ unseal_started=time.monotonic()
  unlocked=require("unseal native Windows provider",api("POST","sys/unseal",obj={"key":unseal}))
+ report["unseal_elapsed_seconds"]=round(time.monotonic()-unseal_started,2)
  report["active_phase"]="after_unseal"
  check("provider no longer sealed",unlocked.get("sealed") is False)
  health,_=api("GET","sys/health")
