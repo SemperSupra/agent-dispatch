@@ -1,0 +1,28 @@
+name: FRITZ historical archive version inventory
+on:
+  pull_request:
+    paths:
+      - 'scripts/fritz_archive_versions.py'
+      - 'tests/test_fritz_archive_versions.py'
+      - '.github/workflows/fritz-archive-version-inventory.yml'
+permissions:
+  contents: read
+jobs:
+  metadata-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic private materialization contract tests
+        run: python3 -m unittest -v tests/test_fritz_archive_versions.py
+      - name: Stream archive images to SHA-256 only
+        run: python3 scripts/fritz_archive_versions.py observe --receipt "$RUNNER_TEMP/fritz-archive-inventory.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fritz-archive-version-inventory
+          path: ${{ runner.temp }}/fritz-archive-inventory.json
+          retention-days: 7
+          if-no-files-found: error
