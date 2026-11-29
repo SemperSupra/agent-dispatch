@@ -36,7 +36,8 @@ try{
  check('real native-authenticated OpenBao token issuance completed',await page.locator('#result-card').isVisible());
  check('browser shows a correlated nonsecret receipt',(await page.locator('#receipt').innerText()).length===18);
  check('native host password field cleared after issuance',(await page.locator('#password').inputValue())==='');
- check('no wrapping handle or bearer in page output',!(await page.locator('body').innerText()).includes('hvs.') && !(await page.locator('body').innerText()).includes('s.'));
+ const visibleText=await page.locator('body').innerText();
+ check('no wrapping handle or bearer in page output',!/\b(?:hvs|s)\.[A-Za-z0-9._-]{12,}/.test(visibleText));
  await shot(page,'02-real-host-to-openbao-issued-desktop');
  await page.setViewportSize({width:390,height:844});
  const size=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));
