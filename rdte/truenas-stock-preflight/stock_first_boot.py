@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 first-login Web UI browser witness.
+"""Disposable stock TrueNAS 25.10.8 synthetic host authentication HIL witness.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
 disk. No host appliance, private product, user credential or guest Internet.
 An installed stock system is booted behind QEMU user-mode network restrict=on;
-only two host localhost-forwarded ports connect to guest HTTP/HTTPS. No admin
-setup or authentication action is attempted; screenshots and unauthenticated
-transport metadata are retained and the owned VM/ISO/disk are destroyed.
+only two host localhost-forwarded ports connect to guest HTTP/HTTPS. First
+capture a genuine anonymous browser first-login page; then create exclusively
+synthetic accounts and ephemeral in-RAM credentials using supported middleware.
+No private product, production account, public credential, or persistent disk.
 """
 from pathlib import Path
 import fcntl,hashlib,json,os,shutil,socket,ssl,http.client,struct,subprocess,tempfile,time,urllib.request,zlib,binascii,re
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCALE-25.10.8.iso"
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
@@ -119,6 +121,31 @@ def capture_readonly_bootstrap_page(port):
     result["error_class"]="NoVisualReceipt"
   except (OSError,ValueError,subprocess.TimeoutExpired) as e:
    result["error_class"]=type(e).__name__
+ return result
+
+def probe_https_anonymous(port):
+ # Never send a credential or trust this bootstrap certificate as a PKI CA.
+ # This is a one-shot read-only response and redirect classification.
+ result={"response":False,"credentials_sent":False}
+ try:
+  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+  ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE
+  c=http.client.HTTPSConnection("127.0.0.1",port,timeout=5,context=ctx)
+  try:
+   c.request("GET","/",headers={"Host":"127.0.0.1","Connection":"close"})
+   res=c.getresponse()
+   location=res.getheader("Location","")
+   redirect=urlsplit(location) if location else None
+   result={"response":True,"status":res.status,
+           "redirect_present":bool(location),
+           "redirect_host_is_loopback":(redirect.hostname in ("127.0.0.1","localhost") if redirect else None),
+           "redirect_absolute":bool(redirect and redirect.netloc),
+           "content_type":str(res.getheader("Content-Type",""))[:50],
+           "credentials_sent":False}
+   res.read(256)
+  finally:c.close()
+ except (OSError,TimeoutError,ssl.SSLError,http.client.HTTPException) as exc:
+  result["error_class"]=type(exc).__name__
  return result
 
 def system(*a,timeout=150):
@@ -373,19 +400,23 @@ try:
    # functioning HLIB backend from TCP or an untrusted bootstrap certificate.
    report["network"]["http"]=probe_http(http_port)
    report["network"]["tls"]=probe_tls(https_port)
+   report["network"]["anonymous_https"]=probe_https_anonymous(https_port)
   if index==20:
-   # First preserve the actual stock Web UI initial login, before any
-   # synthetic administrator setup or credential transport.
+   # This is a read-only actual Chrome browser render of stock first login.
+   # No synthetic or real password ever enters Chrome, stdout or artifacts.
    report["browser"]=capture_readonly_bootstrap_page(https_port)
-   expect("actual stock first-login browser screenshot and rendered DOM",
+   expect("real Chrome rendered stock first-login page and wrote screenshot",
           report["browser"].get("screenshot_captured") is True
-          and report["browser"].get("dom_observed") is True)
+          and report["browser"].get("dom_observed") is True
+          and report["browser"].get("page",{}).get("visible_setup_text") is True)
    certificate=report["network"]["tls"]
    if not certificate.get("handshake") or not certificate.get("cert_sha256"):
     raise RuntimeError("no verified local stock TLS pin for synthetic API HIL")
+   # Private HLIB is never checked out. Native TrueNAS calls use synthetic
+   # accounts only, on the run-owned disk and isolated loopback transport.
    from stock_auth_hil import test_stock_host_login
    report["auth_hil"]=test_stock_host_login(https_port,certificate["cert_sha256"])
-   expect("synthetic stock API HIL fully exercised with intact disposal boundary",
+   expect("stock synthetic API experiment executed (not policy accepted)",
           report["auth_hil"].get("state")=="SOURCE_HYPOTHESIS_EXECUTED")
 
  expect("20 owned installer and disk boot framebuffer captures",len(report["screenshots"])==20)
