@@ -137,6 +137,8 @@ try:
    name="truenas25.10.8-stock-disk-warning-%02d.png"%index
    meta=make_png(pp,result_dir/name)
    report["screenshots"].append({"name":name,"elapsed_seconds":round(time.monotonic()-started,1),**meta})
+  else:
+   report["checks"].append({"check":"screenshot %d"%index,"status":"FAIL","detail":"no QEMU framebuffer"})
   if index==2:
    # The immutable prior ISO boot witness visually established the initial
    # "Install/Upgrade" choice at the 50s screen. One reversible Enter key
@@ -163,8 +165,6 @@ try:
    report["warning_opened_at_seconds"]=round(time.monotonic()-started,1)
    report["clean_install_confirmed"]=False
 
-  else:
-   report["checks"].append({"check":"screenshot %d"%index,"status":"FAIL","detail":"no QEMU framebuffer"})
  expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])==6)
  if len(report["screenshots"])==6:
   expect("screen changes after virtual disk choice and Enter key",
@@ -191,4 +191,4 @@ finally:
   "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
   "guest_installed":False,"private_product_tested":False,"cleanup":report["cleanup"]}))
- if report["result"]!="PASS_STOCK_INSTALLER_STEP_CAPTURE":raise SystemExit(1)
+ if report["result"]!="PASS_STOCK_DISK_WARNING_CAPTURE":raise SystemExit(1)
