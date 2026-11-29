@@ -398,7 +398,7 @@ try:
          any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_DISPOSABLE_SYNTHETIC_HIL_CAPTURED"
+ report["result"]="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -426,7 +426,9 @@ finally:
   "bootstrap_screenshot":report.get("browser",{}).get("screenshot_captured",False),
   "bootstrap_dom":report.get("browser",{}).get("dom_observed",False),
   "synthetic_hil_state":report.get("auth_hil",{}).get("state","NOT_RUN"),
+  "semantic_auth_policy":report.get("auth_hil",{}).get("semantic_auth_policy","NOT_RUN"),
+  "auth_logout":report.get("auth_hil",{}).get("auth_logout","NOT_RUN"),
   "no_role_login_outcome":report.get("auth_hil",{}).get("no_role_login","NOT_RUN"),
   "private_product_tested":False,
   "cleanup":report["cleanup"]}))
- if report["result"]!="PASS_DISPOSABLE_SYNTHETIC_HIL_CAPTURED":raise SystemExit(1)
+ if report["result"]!="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED":raise SystemExit(1)
