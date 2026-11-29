@@ -49,20 +49,28 @@ def make_png(ppm:Path,png:Path):
                  chunk(b"IDAT",zlib.compress(scan,6))+chunk(b"IEND",b""))
  return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest()}
 def hmp(mon:Path,command:str,deadline=20):
- with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
-  s.settimeout(5)
-  s.connect(str(mon))
-  s.sendall((command+"\n").encode())
-  end=time.monotonic()+deadline
-  data=b""
-  while time.monotonic()<end:
+ # HMP prints one command prompt on connection and a second prompt after
+ # execution. Do not mistake the greeting prompt for the command's reply.
+ def receive_prompt(sock,limit):
+  payload=bytearray()
+  until=time.monotonic()+limit
+  while time.monotonic()<until and len(payload)<16384:
    try:
-    msg=s.recv(4096)
-    if not msg:break
-    data+=msg
-    if b"(qemu)" in data:break
+    data=sock.recv(2048)
+    if not data:break
+    payload.extend(data)
+    if b"(qemu)" in payload[-256:]:return bytes(payload)
    except socket.timeout:continue
- return len(data)
+  return bytes(payload)
+ with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+  sock.settimeout(1)
+  sock.connect(str(mon))
+  greeting=receive_prompt(sock,deadline/2)
+  if b"(qemu)" not in greeting:raise RuntimeError("QEMU HMP greeting unavailable")
+  sock.sendall((command+"\n").encode())
+  reply=receive_prompt(sock,deadline/2)
+  if b"(qemu)" not in reply:raise RuntimeError("QEMU HMP command response timed out")
+  return reply.decode("utf-8","replace")
 work=None
 guest=None
 try:
@@ -112,13 +120,19 @@ try:
   if guest.poll() is not None:raise RuntimeError("stock QEMU exited before monitor ready")
   time.sleep(.25)
  expect("stock QEMU machine and monitor start",monitor.exists())
- for index,duration in enumerate([35,40,45,50],1):
+ for index,duration in enumerate([20,30,40,45],1):
   time.sleep(duration)
   if guest.poll() is not None:
    report["guest_exit_before_capture"]=True
    break
   pp=work/("frame-%d.ppm"%index)
-  hmp(monitor,"screendump "+str(pp))
+  reply=hmp(monitor,"screendump "+str(pp))
+  if any(k in reply.lower() for k in ("error", "failed", "not found")):
+   report["checks"].append({"check":"HMP screenshot %d"%index,"status":"FAIL",
+                            "detail":"monitor reported screenshot command error"})
+  for _ in range(30):
+   if pp.exists() and pp.stat().st_size>1024:break
+   time.sleep(.1)
   if pp.exists() and pp.stat().st_size>1024:
    name="truenas25.10.8-stock-boot-%02d.png"%index
    meta=make_png(pp,result_dir/name)
