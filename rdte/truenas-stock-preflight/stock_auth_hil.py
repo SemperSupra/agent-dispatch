@@ -186,6 +186,11 @@ def test_stock_host_login(port, pinned_fingerprint):
                         if isinstance(info, dict):
                             receipt["identity_is_local"] = bool(info.get("local"))
                             receipt["principal_has_native_uid"] = isinstance(info.get("pw_uid"), int)
+                            privilege_info = info.get("privilege") or {}
+                            receipt["session_management_roles_empty"] = (
+                                isinstance(privilege_info, dict)
+                                and privilege_info.get("roles") == []
+                            )
                         for method, params in (
                             ("user.query", ([],)),
                             ("privilege.query", ([],)),
@@ -223,8 +228,13 @@ def test_stock_host_login(port, pinned_fingerprint):
                     "roles": [], "web_shell": False,
                 })
                 privilege_id = privilege.get("id") if isinstance(privilege, dict) else None
-                if not isinstance(privilege_id, int):
-                    raise HILBoundary("zero_role_privilege_not_created")
+                receipt["privilege_readback_empty_roles"] = (
+                    isinstance(privilege, dict)
+                    and privilege.get("roles") == []
+                    and privilege.get("web_shell") is False
+                )
+                if not isinstance(privilege_id, int) or not receipt["privilege_readback_empty_roles"]:
+                    raise HILBoundary("zero_role_privilege_contract_not_met")
                 receipt["zero_role_privilege"] = "CREATED"
     except (APIRefusal, HILBoundary, TimeoutError, OSError, ValueError, websocket.WebSocketException) as exc:
         # Never emit exception message or response: may embed a credential.
@@ -237,6 +247,8 @@ def test_stock_host_login(port, pinned_fingerprint):
             and receipt["no_role_login"] == "SUCCESS"
             and receipt.get("identity_is_local") is True
             and receipt.get("principal_has_native_uid") is True
+            and receipt.get("privilege_readback_empty_roles") is True
+            and receipt.get("session_management_roles_empty") is True
             and receipt.get("before_privilege_wrong_password_denied") is True
             and receipt.get("after_privilege_wrong_password_denied") is True
             and len(receipt["permission_negative"]) == 3
