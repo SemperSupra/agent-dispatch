@@ -98,6 +98,7 @@ def start_server(base: Path):
         "state": inspect.stdout.strip()[:100],
         "error_class": category,
         "log_bytes": len(normalized),
+        "preinit_log_excerpt": normalized.replace(str(base).lower(), "<fixture>")[:500],
         "tls_listener_reached": False
     }
     raise RuntimeError("provider TLS server did not start: "+category)
