@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import zipfile
 
+from payload_zip_contract import validate_payload_zip
+
 
 API_MARKERS = (
     "WINBOT_API_SMOKE_PASS: native Windows health, API key and control denial",
@@ -80,6 +82,7 @@ def run(payload, payload_hash, drain, drain_hash, nonce, output):
             root = workdir / "payload"
             root.mkdir()
             with zipfile.ZipFile(owned_payload) as source:
+                validate_payload_zip(source)
                 source.extractall(root)
             api = run_probe([str(root / "python" / "python.exe"), "run_smoke.py"],
                             root / "api", 120)
