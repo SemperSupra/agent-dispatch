@@ -135,7 +135,6 @@ def test_stock_host_login(port, pinned_fingerprint):
             "groups": [],
             "smb": False,
             "shell": "/usr/sbin/nologin",
-            "home": "/nonexistent",
         })
         user_id = u.get("id") if isinstance(u, dict) else None
         if not isinstance(user_id, int):
