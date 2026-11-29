@@ -203,4 +203,4 @@ finally:
   "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
   "guest_installed":False,"private_product_tested":False,"cleanup":report["cleanup"]}))
- if report["result"]!="PASS_STOCK_DISK_WARNING_CAPTURE":raise SystemExit(1)
+ if report["result"]!="PASS_AUTH_METHOD_SCREEN":raise SystemExit(1)
