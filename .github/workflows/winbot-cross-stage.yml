@@ -1,0 +1,103 @@
+name: WinBot public Windows payload cross-stage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4dc413a246c5991cbb0d0b7046a1951d477b9db6
+          persist-credentials: false
+          sparse-checkout: |
+            rdte/winbot-api-smoke
+            rdte/winbot-job-drain
+      - name: Cross-stage exact public WinBot payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 4dc413a246c5991cbb0d0b7046a1951d477b9db6
+          python3 --version
+          python3 rdte/winbot-api-smoke/stage_offline_guest.py --cross-build "$RUNNER_TEMP/winbot-api.zip"
+          go version
+          (
+            cd rdte/winbot-job-drain
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+              go test -c -trimpath -o "$RUNNER_TEMP/winbot-job-drain.test.exe" .
+          )
+      - name: Verify payload structure and Windows binary architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, struct, zipfile
+          from email.parser import BytesParser
+
+          def digest(path):
+              with path.open("rb") as data:
+                  return hashlib.file_digest(data, "sha256").hexdigest()
+
+          def windows_amd64(blob):
+              if blob[:2] != b"MZ":
+                  raise SystemExit("MISSING_PE_IMAGE")
+              offset = struct.unpack_from("<I", blob, 0x3C)[0]
+              if blob[offset:offset+6] != b"PE\0\0\x64\x86":
+                  raise SystemExit("EXPECTED_WINDOWS_AMD64_PE")
+
+          def normalize(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          bundle = root / "winbot-api.zip"
+          drain = root / "winbot-job-drain.test.exe"
+          lock = pathlib.Path("rdte/winbot-api-smoke/smoke-requirements.txt")
+          expected = {}
+          for row in lock.read_text(encoding="utf-8-sig").splitlines():
+              coordinate = row.split()[0]
+              name, version = coordinate.split("==", 1)
+              expected[normalize(name)] = version
+          with zipfile.ZipFile(bundle) as archive:
+              if archive.testzip() is not None:
+                  raise SystemExit("CORRUPT_PAYLOAD_ZIP")
+              members = archive.namelist()
+              if len(set(members)) != len(members):
+                  raise SystemExit("DUPLICATE_PAYLOAD_MEMBER")
+              observed = {}
+              for name in members:
+                  if name.endswith(".dist-info/METADATA"):
+                      meta = BytesParser().parsebytes(archive.read(name))
+                      observed[normalize(meta["Name"])] = meta["Version"]
+              if observed != expected or len(observed) != 15:
+                  raise SystemExit("WINDOWS_WHEEL_CLOSURE_MISMATCH")
+              for name in ("main.py", "capabilities.py", "run_smoke.py"):
+                  if archive.read("api/" + name) != pathlib.Path("rdte/winbot-api-smoke", name).read_bytes():
+                      raise SystemExit("WINBOT_SOURCE_BINDING_MISMATCH")
+              extensions = [name for name in members if name.endswith(".pyd")]
+              if not any(name.startswith("packages/") for name in extensions):
+                  raise SystemExit("MISSING_NATIVE_WINDOWS_WHEEL")
+              for name in ["python/python.exe", *extensions]:
+                  windows_amd64(archive.read(name))
+          windows_amd64(drain.read_bytes())
+          receipt = {
+              "classification": "PUBLIC_WINBOT_WINDOWS_PAYLOAD_CROSS_STAGE_ONLY",
+              "source_sha": "4dc413a246c5991cbb0d0b7046a1951d477b9db6",
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "bundle_sha256": digest(bundle), "drain_sha256": digest(drain),
+              "verified_wheels": len(observed), "amd64_extension_images": len(extensions),
+              "guest_executed": False,
+          }
+          pathlib.Path("winbot-cross-stage-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: winbot-cross-stage-receipt
+          path: winbot-cross-stage-receipt.json
+          if-no-files-found: error
+          retention-days: 2
