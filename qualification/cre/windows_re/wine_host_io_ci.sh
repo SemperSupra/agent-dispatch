@@ -39,6 +39,19 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+run_stage() {
+    stage_name="$1"
+    shift
+    printf '%s\n' "$stage_name" > /evidence/stage.txt
+    if "$@" > "/evidence/$stage_name.stdout" 2> "/evidence/$stage_name.stderr"; then
+        printf '0\n' > "/evidence/$stage_name.exit-code"
+    else
+        stage_status=$?
+        printf '%s\n' "$stage_status" > "/evidence/$stage_name.exit-code"
+        return "$stage_status"
+    fi
+}
+
 wine --version > /evidence/wine-version.txt
 case "$(cat /evidence/wine-version.txt)" in
     wine-11.*) ;;
@@ -64,11 +77,11 @@ while [ "$display_attempt" -lt 40 ]; do
     sleep 0.25
 done
 test "$display_ready" -eq 1 || { echo 'BLOCKED: owned Xvfb did not become ready' >&2; exit 2; }
-printf '%s\n' prefix-preparation > /evidence/stage.txt
-timeout 90 env WINEDEBUG=-all,err+all wineboot -i > /evidence/prefix.stdout 2> /evidence/prefix.stderr
-wineserver -p120
-printf '%s\n' prefix-warmup > /evidence/stage.txt
-timeout 30 wine cmd /c exit > /evidence/warm.stdout 2> /evidence/warm.stderr
+# Start persistence before any Wine client. A second wineserver exits 2 when
+# the first already owns the prefix lock; it cannot reconfigure that server.
+run_stage server-start timeout 10 wineserver -p120
+run_stage prefix-preparation timeout 90 env WINEDEBUG=-all,err+all wineboot -i
+run_stage prefix-warmup timeout 30 wine cmd /c exit
 
 # Run the real syscall tests too. A skipped native check must fail this CI gate.
 printf '%s\n' native-sensor-tests > /evidence/stage.txt
