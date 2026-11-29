@@ -71,6 +71,9 @@ try{
  await screenshot(page,'07-overview-mobile');
  await page.locator('#nav-identities').click();
  await screenshot(page,'08-identities-mobile');
+ const cards=await page.locator('tbody tr').first().locator('td').evaluateAll(cells=>cells.map(c=>({label:c.dataset.label,width:c.getBoundingClientRect().width,display:getComputedStyle(c).display})));
+ mark('mobile records become readable labeled cards',cards.length===5&&cards.every(c=>c.label&&c.width>250&&c.display==='grid'),{fields:cards.map(c=>c.label)});
+
  await page.emulateMedia({colorScheme:'dark'});
  await page.setViewportSize({width:1440,height:920});
  await page.locator('#nav-overview').click();
