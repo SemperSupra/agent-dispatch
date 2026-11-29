@@ -16,7 +16,7 @@ ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCAL
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-bootstrap-browser/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-synthetic-host-auth/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
  "physical_appliance_touched":False,"guest_has_network":True,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
@@ -377,9 +377,16 @@ try:
    report["network"]["http"]=probe_http(http_port)
    report["network"]["tls"]=probe_tls(https_port)
   if index==20:
-   # This is a read-only actual Chrome browser render of stock first login.
-   # No synthetic or real password ever enters Chrome, stdout or artifacts.
+   # First preserve the actual stock Web UI initial login, before any
+   # synthetic administrator setup or credential transport.
    report["browser"]=capture_readonly_bootstrap_page(https_port)
+   certificate=report["network"]["tls"]
+   if not certificate.get("handshake") or not certificate.get("cert_sha256"):
+    raise RuntimeError("no verified local stock TLS pin for synthetic API HIL")
+   from stock_auth_hil import test_stock_host_login
+   report["auth_hil"]=test_stock_host_login(https_port,certificate["cert_sha256"])
+   expect("synthetic stock API HIL fully exercised with intact disposal boundary",
+          report["auth_hil"].get("state")=="SOURCE_HYPOTHESIS_EXECUTED")
 
  expect("20 owned installer and disk boot framebuffer captures",len(report["screenshots"])==20)
  if len(report["screenshots"])==20:
@@ -391,7 +398,7 @@ try:
          any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_BOOTSTRAP_BROWSER_EVIDENCE"
+ report["result"]="PASS_DISPOSABLE_SYNTHETIC_HIL_CAPTURED"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -418,6 +425,8 @@ finally:
   "guest_egress_allowed":False,
   "bootstrap_screenshot":report.get("browser",{}).get("screenshot_captured",False),
   "bootstrap_dom":report.get("browser",{}).get("dom_observed",False),
+  "synthetic_hil_state":report.get("auth_hil",{}).get("state","NOT_RUN"),
+  "no_role_login_outcome":report.get("auth_hil",{}).get("no_role_login","NOT_RUN"),
   "private_product_tested":False,
   "cleanup":report["cleanup"]}))
- if report["result"]!="PASS_BOOTSTRAP_BROWSER_EVIDENCE":raise SystemExit(1)
+ if report["result"]!="PASS_DISPOSABLE_SYNTHETIC_HIL_CAPTURED":raise SystemExit(1)
