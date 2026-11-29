@@ -74,6 +74,7 @@ def run_arm(root, qemu, tracer, binary, arm):
     expected = {"read": 0, "missing": 4, "denied": 5}[arm]
     return {
         "arm": arm, "guestExit": rc, "traceObservation": observation,
+        "hostObservedSignal": signal.Signals(-rc).name if rc < 0 and -rc in signal.Signals._value2member_map_ else None,
         "fixtureUnchanged": effect, "traceBytes": len(trace),
         "withheldTraceObservation": classify(b"", path, arm),
         "result": "PASS" if rc == expected and observation == "OBSERVED" and effect else "FAIL",
@@ -99,9 +100,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix="cre-qemu-") as tmp:
             root = Path(tmp)
             binary = root / "service"
-            subprocess.run([compiler, "-static", "-O2", "-Wall", "-Wextra",
-                            "-march=mips32r2", "-o", str(binary),
-                            str(Path(__file__).with_name("service.c"))],
+            subprocess.run([compiler, "-static", "-nostdlib", "-no-pie",
+                            "-msoft-float", "-mno-abicalls", "-fno-pic",
+                            "-march=mips32r2", "-Wl,-e,_start", "-o", str(binary),
+                            str(Path(__file__).with_name("service.S"))],
                            check=True, timeout=30, env=ENV,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             out["fixtureSha256"] = digest(binary)
