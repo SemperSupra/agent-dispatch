@@ -1,0 +1,27 @@
+name: WinBot Windows API smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/winbot-api-smoke
+      - name: Verify actual WinBot loopback API
+        working-directory: rdte/winbot-api-smoke
+        shell: pwsh
+        run: |
+          py -3.12 -m venv .smoke-env
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.smoke-env/Scripts/python.exe -m pip --isolated install --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r smoke-requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.smoke-env/Scripts/python.exe run_smoke.py
+          exit $LASTEXITCODE
