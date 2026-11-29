@@ -1,0 +1,67 @@
+name: CRE shipped executable observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-shipped-executable-observation.yml'
+      - 'qualification/cre/shipped_executable/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cre-shipped-executable-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install extraction tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools
+      - name: Build isolated observation environment (no target bytes)
+        run: |
+          set -euo pipefail
+          ctx="$(mktemp -d)"
+          trap 'rm -rf "$ctx"' EXIT
+          cat > "$ctx/Dockerfile" <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 qemu-user-static strace && rm -rf /var/lib/apt/lists/*
+          EOF
+          docker build --pull -t cre-shipped-observer:local "$ctx"
+      - name: Execute actual shipped binary with bounded host witness
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "${RUNNER_TEMP}/cre-shipped-XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          script="$PWD/qualification/cre/shipped_executable/experiment.py"
+          out="${RUNNER_TEMP}/cre-shipped-receipt"
+          mkdir -p "$out"
+          source="$(git rev-parse HEAD)"
+          rc=3
+          if python3 "$script" prepare "$work" > /dev/null 2>&1; then
+            set +e
+            timeout 120s docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 \
+              --memory 512m --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+              --mount "type=bind,source=$work/stock,target=/stock,readonly" \
+              --mount "type=bind,source=$work/fixture,target=/fixture,readonly" \
+              --mount "type=bind,source=$script,target=/experiment.py,readonly" \
+              cre-shipped-observer:local python3 /experiment.py observe \
+              > "$work/observed.json" 2> /dev/null
+            rc=$?
+            set -e
+          fi
+          python3 "$script" verify "$work" "$work/observed.json" "$out/receipt.json" "$rc" "$source"
+      - name: Retain only closed receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-shipped-observation
+          path: ${{ runner.temp }}/cre-shipped-receipt/receipt.json
+          if-no-files-found: error
+          retention-days: 7
