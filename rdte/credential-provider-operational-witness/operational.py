@@ -19,7 +19,8 @@ URL = "https://127.0.0.1:18201"
 checks = []
 report = {"schema": "synthetic.openbao.nondev-operational/v1",
           "image": IMAGE, "synthetic_only": True, "private_product_tested": False,
-          "secrets_in_report": False, "checks": checks, "result": "INCOMPLETE"}
+          "secrets_in_report": False, "checks": checks, "result": "INCOMPLETE",
+          "entrypoint": "/usr/bin/bao", "extra_container_capabilities": False}
 
 def cmd(args, *, capture=True, timeout=120):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
@@ -59,6 +60,7 @@ def start_server(base: Path):
             "--publish", "127.0.0.1:18201:8200",
             "--volume", f"{base/'config'}:/openbao/config:ro",
             "--volume", f"{base/'storage'}:/openbao/file",
+            "--entrypoint", "/usr/bin/bao",
             IMAGE, "server", "-config=/openbao/config/server.hcl"]
     cmd(args)
     for _ in range(60):
