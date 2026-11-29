@@ -30,7 +30,8 @@ RUN mkdir -p /out && \
     mips-linux-gnu-ld -m elf32btsmip -static -e _start \
       -o /out/fixture-mips-o32 /out/fixture.o && \
     mips-linux-gnu-readelf -h /out/fixture-mips-o32 | grep -q 'MIPS' && \
-    /usr/bin/qemu-mips-static -cpu 24KEc /out/fixture-mips-o32 | \
+    timeout --signal=TERM --kill-after=3s 25s \
+      /usr/bin/qemu-mips-static -cpu 24KEc /out/fixture-mips-o32 | \
       grep -Fxq 'CRE_QEMU_MIPS_O32_OK' && \
     (sha256sum /usr/bin/qemu-mips-static /out/fixture-mips-o32; \
      dpkg-query -W -f='${Package} ${Version}\n' qemu-user-static binutils-mips-linux-gnu) \

@@ -84,7 +84,7 @@ def produce(work, source_sha, run_id):
         raise Refusal("guest provenance overclaim")
     bad = int(read_bytes(w / "bad-rc.txt", 40).decode().strip())
     old = int(read_bytes(w / "older-rc.txt", 40).decode().strip())
-    if not (1 <= bad <= 255) or not 0 <= old <= 255:
+    if not (1 <= bad <= 255) or bad in (124, 137, 143) or not 0 <= old <= 255:
         raise Refusal("missing expected unsupported CPU rejection")
     parsed = json.loads(read_bytes(w / "images.json", 256 * 1024))
     if not isinstance(parsed, list) or len(parsed) != 2:

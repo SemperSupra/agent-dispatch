@@ -5,14 +5,21 @@ cd "$(dirname "$0")/.."
 : "${RUNNER_TEMP:?required ephemeral runner}"
 work="${RUNNER_TEMP}/cre-oci"
 mkdir -p "$work"
+cleanup_owned() {
+  while IFS= read -r container_id; do
+    if [[ -n "$container_id" ]]; then docker rm -f "$container_id" >/dev/null 2>&1 || true; fi
+  done < <(docker ps -aq --filter label=cre.oci.workcell=r0 2>/dev/null || true)
+}
+trap cleanup_owned EXIT
+
 test "$(git status --porcelain | wc -l)" -eq 0
 source_sha="$(git rev-parse HEAD)"
 test "${#source_sha}" -eq 40
 
 # This image family has no private source, proprietary guest material, or runtime secrets.
-docker build --progress=plain -f containers/cre-oci/Dockerfile \
+timeout --signal=TERM --kill-after=10s 600s docker build --progress=plain -f containers/cre-oci/Dockerfile \
   --target core -t cre-oci-core-r0:preview .
-docker build --progress=plain -f containers/cre-oci/Dockerfile \
+timeout --signal=TERM --kill-after=10s 600s docker build --progress=plain -f containers/cre-oci/Dockerfile \
   --target qemu-user -t cre-qemu-user-r0:preview .
 
 safe_args=(
@@ -21,21 +28,21 @@ safe_args=(
   --pids-limit 64 --memory 256m --cpus 1
   --tmpfs /tmp:rw,nosuid,nodev,size=16m
 )
-docker run "${safe_args[@]}" cre-oci-core-r0:preview describe > "$work/core.json"
-docker run "${safe_args[@]}" \
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 cre-oci-core-r0:preview describe > "$work/core.json"
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
   cre-qemu-user-r0:preview -cpu 24KEc /opt/cre/fixture-mips-o32 \
   > "$work/guest.stdout"
-docker run "${safe_args[@]}" --entrypoint /usr/local/bin/cre-oci \
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 --entrypoint /usr/local/bin/cre-oci \
   cre-qemu-user-r0:preview sha256 /opt/cre/fixture-mips-o32 \
   > "$work/guest-identity.json"
 
 # Deliberate refusal/negative control. Do not upload unrestricted QEMU stderr.
 set +e
-docker run "${safe_args[@]}" \
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
   cre-qemu-user-r0:preview -cpu definitely-not-a-real-cpu /opt/cre/fixture-mips-o32 \
   > "$work/bad.stdout" 2> "$work/bad.stderr"
 bad_rc="$?"
-docker run "${safe_args[@]}" \
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
   cre-qemu-user-r0:preview -cpu 4Kc /opt/cre/fixture-mips-o32 \
   > "$work/older.stdout" 2> "$work/older.stderr"
 older_rc="$?"
@@ -57,8 +64,8 @@ test -s "$work/cre-qemu-user-r0.tar.gz"
 docker image rm cre-oci-core-r0:preview cre-qemu-user-r0:preview
 docker load -i "$work/cre-oci-core-r0.tar.gz" > /dev/null
 docker load -i "$work/cre-qemu-user-r0.tar.gz" > /dev/null
-docker run "${safe_args[@]}" cre-oci-core-r0:preview describe > "$work/replayed-core.json"
-docker run "${safe_args[@]}" \
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 cre-oci-core-r0:preview describe > "$work/replayed-core.json"
+timeout --signal=TERM --kill-after=5s 45s docker run "${safe_args[@]}" --label cre.oci.workcell=r0 \
   cre-qemu-user-r0:preview -cpu 24KEc /opt/cre/fixture-mips-o32 \
   > "$work/replayed-guest.stdout"
 

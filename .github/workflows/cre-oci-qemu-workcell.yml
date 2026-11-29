@@ -75,8 +75,8 @@ jobs:
           docker pull "$core:$tag"
           docker pull "$qemu:$tag"
           opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --pids-limit 64 --memory 256m)
-          docker run "${opts[@]}" "$core:$tag" describe > "$RUNNER_TEMP/cre-oci/ghcr-core.json"
-          docker run "${opts[@]}" "$qemu:$tag" -cpu 24KEc /opt/cre/fixture-mips-o32 \
+          timeout --signal=TERM --kill-after=5s 45s docker run "${opts[@]}" "$core:$tag" describe > "$RUNNER_TEMP/cre-oci/ghcr-core.json"
+          timeout --signal=TERM --kill-after=5s 45s docker run "${opts[@]}" "$qemu:$tag" -cpu 24KEc /opt/cre/fixture-mips-o32 \
             > "$RUNNER_TEMP/cre-oci/ghcr-mips.out"
           grep -Fxq 'CRE_QEMU_MIPS_O32_OK' "$RUNNER_TEMP/cre-oci/ghcr-mips.out"
           echo "CRE_GHCR_PREVIEW_PULL_RUN_PASS"
