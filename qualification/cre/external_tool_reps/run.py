@@ -139,11 +139,16 @@ def symbolic(out):
         for value in (3, 4):
             symbolic_arg = claripy.BVS("fixture_input", 32)
             state = project.factory.call_state(entry, symbolic_arg, prototype="int fixture_target(int)")
+            # Fix the ABI upper bits and frame pointer for this source-known call.
+            state.regs.rdi = claripy.ZeroExt(32, symbolic_arg)
+            state.regs.rbp = 0
             state.solver.add(symbolic_arg == value)
             sim = project.factory.simgr(state)
             sim.run(n=24)
             assert not sim.active and not sim.errored and len(sim.deadended) == 1
-            result = sim.deadended[0].solver.eval(sim.deadended[0].regs.eax)
+            results = sim.deadended[0].solver.eval_upto(sim.deadended[0].regs.eax, 2)
+            assert len(results) == 1, results
+            result = results[0]
             concrete = int(run(str(binary), str(value)).strip().removeprefix("credit="))
             assert result == concrete == (7 if value == 3 else 10)
             modeled[str(value)] = {"modeled":result,"concrete":concrete}
@@ -167,6 +172,8 @@ def dex(out):
     assert len(decompiled) == 1 and "int credit(int " in decompiled[0].read_text(), decompiled
     dump = run(str(tools / "dexdump"), str(package / "classes.dex"))
     assert "LFixture;" in dump and "'credit'" in dump and "'(I)I'" in dump
+    (out / "dexdump.txt").write_text(dump)
+    (out / "jadx-method-source.txt").write_text(decompiled[0].read_text())
     def observe():
         actual = [run("java", "-cp", str(java), "Fixture", str(i)).strip() for i in (3,4)]
         assert actual == ["credit=7","credit=10"]
