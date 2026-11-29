@@ -55,7 +55,7 @@ def run_arm(root, qemu, tracer, binary, arm, projections=None):
             [tracer, "-f", "-qq", "-yy", "-e", "trace=open,openat,read,close,exit_group",
              "-o", str(trace_path), qemu, "-cpu", "24KEc", str(binary), str(path)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env=ENV, start_new_session=True, preexec_fn=limit_file,
+            env=ENV, cwd=root, start_new_session=True, preexec_fn=limit_file,
         ) as child:
             try:
                 rc = child.wait(timeout=15)
@@ -94,7 +94,7 @@ def run_deadline(root, qemu, tracer, binary):
         [tracer, "-f", "-qq", "-yy", "-e", "trace=open,openat,read,close,exit_group",
          "-o", str(root / "stall.trace"), qemu, "-cpu", "24KEc", str(binary), str(fifo)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=ENV, start_new_session=True, preexec_fn=limit_file,
+        env=ENV, cwd=root, start_new_session=True, preexec_fn=limit_file,
     ) as child:
         try:
             child.wait(timeout=2)

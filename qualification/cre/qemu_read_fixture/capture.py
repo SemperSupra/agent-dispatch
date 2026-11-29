@@ -7,6 +7,17 @@ PID = r"([1-9][0-9]{0,9}) +"
 FLAGS = r"O_RDONLY(?:\|(?:O_LARGEFILE|O_CLOEXEC))*"
 FD = r"[0-9]{1,6}"
 
+def rejected_shape(line, path):
+    # Only fixed vocabulary and structural characters; no unknown path or value.
+    line = line.replace(path, "TARGET_PATH").replace(path.rsplit("/", 1)[0], "FIXTURE_ROOT")
+    allowed = {"TARGET_PATH", "FIXTURE_ROOT", "open", "openat", "read", "close",
+               "exit_group", "AT_FDCWD", "O_RDONLY", "O_LARGEFILE", "O_CLOEXEC",
+               "EACCES", "ENOENT", "Permission", "denied", "No", "such",
+               "file", "or", "directory", "CRE", "QEMU"}
+    return "".join(t if t in allowed or t in ' ()[]<>,=|-?:"/' else
+                   "#" if t.isdigit() else "?" for t in
+                   re.findall(r"[A-Za-z_]+|[0-9]+|.", line[:512]))[:256]
+
 def capture(trace, path, arm, rc, effect):
     path = str(path)
     result = {"arm": arm, "path": path if PATH.fullmatch(path) else None,
@@ -19,8 +30,9 @@ def capture(trace, path, arm, rc, effect):
     except UnicodeError:
         return result
     p = re.escape(path)
+    root = re.escape(path.rsplit("/", 1)[0])
     target = re.compile(
-        PID + r"(?:open(?:at)?\((?:AT_FDCWD, )?\"" + p + r"\", " + FLAGS +
+        PID + r"(?:open(?:at)?\((?:AT_FDCWD(?:<" + root + r">)?, )?\"" + p + r"\", " + FLAGS +
         r"\) += (?:[0-9]{1,6}<" + p + r">|-1 (?:ENOENT \(No such file or directory\)|EACCES \(Permission denied\)))"
         r"|read\(" + FD + r"<" + p + r">, \"CRE-QEMU\", 8\) += 8"
         r"|close\(" + FD + r"<" + p + r">\) += 0)\Z")
@@ -31,6 +43,7 @@ def capture(trace, path, arm, rc, effect):
             m = target.fullmatch(line)
             if not m:
                 # No unknown text is retained.
+                result["rejectedShape"] = rejected_shape(line, path)
                 return result
             target_pids.add(m.group(1))
     selected = []

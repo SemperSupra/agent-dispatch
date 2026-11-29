@@ -38,3 +38,11 @@ observer terminates its process group and must report UNKNOWN, not success.
 This is a bounded invocation correlation, not OS process-incarnation attestation.
 No full raw trace, environment, runner path outside the fixed synthetic directory,
 firmware, target service semantics or product authority is retained or inferred.
+
+The observer uses the fixed synthetic directory as the child cwd, so strace
+may resolve AT_FDCWD to that same known directory without revealing an
+external runner path. Rejected target lines produce a vocabulary-only shape
+(no unknown words, paths, or numbers) to troubleshoot the strict allowlist.
+The first R06 run passed the existing observation and real deadline but all
+three projections were rejected; retain that failure. The cwd correction is a
+hypothesis to be tested, not a claim of the exact previous trace format.

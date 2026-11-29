@@ -46,7 +46,8 @@ def verdict(arm, expected_arm):
         # strace may align return values with multiple spaces.
         opened, sep, result = re.split(r"( += )", events[0], maxsplit=1) if re.search(r" += ", events[0]) else ("", "", "")
     opened = opened.rstrip()
-    allowed = ('open("' + path + '", ', 'openat(AT_FDCWD, "' + path + '", ')
+    allowed = ('open("' + path + '", ', 'openat(AT_FDCWD, "' + path + '", ',
+               'openat(AT_FDCWD<' + path.rsplit("/", 1)[0] + '>, "' + path + '", ')
     prefix = next((x for x in allowed if opened.startswith(x)), None)
     if prefix is None or not opened.endswith(")"):
         return "UNKNOWN"
