@@ -16,7 +16,7 @@ $entropy=New-Object byte[] 24
 $wrong=New-Object byte[] 24
 $passwordBytes=New-Object byte[] 36
 $random=[Security.Cryptography.RandomNumberGenerator]::Create()
-$createdUser=$false;$createdDir=$false
+$createdUser=$false;$createdDir=$false;$cipher=$null
 $report=@{schema='public.windows-native-dpapi/v1';os='windows-2025';
   scope='CurrentUser local DPAPI; synthetic host account only';
   private_product_tested=$false;no_real_secrets=$true;plaintext_in_artifact=$false;
@@ -31,9 +31,9 @@ try {
  $password=[Convert]::ToBase64String($passwordBytes)
  $secure=ConvertTo-SecureString $password -AsPlainText -Force
  $cipher=[Security.Cryptography.ProtectedData]::Protect($secret,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
- Check 'native DPAPI encrypted bytes differ from plaintext' ($cipher.Length -gt $secret.Length -and -not [Linq.Enumerable]::SequenceEqual([byte[]]$cipher,[byte[]]$secret))
+ Check 'native DPAPI encrypted bytes differ from plaintext' ($cipher.Length -gt $secret.Length -and -not [System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($cipher,$secret))
  $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
- Check 'same Windows user can restore native DPAPI protected bytes' ([Linq.Enumerable]::SequenceEqual([byte[]]$plain,[byte[]]$secret))
+ Check 'same Windows user can restore native DPAPI protected bytes' ([System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($plain,$secret))
  [Array]::Clear($plain,0,$plain.Length)
  $mutated=[byte[]]$cipher.Clone();$mutated[10]=$mutated[10] -bxor 1
  $tamperDenied=$false
