@@ -1,0 +1,16 @@
+# FRITZ M1 to CRE consumer evidence — R02
+
+Owner: private FRITZ DLE #106; generic CRE runtime owner: mark-e-deyoung/ghidra-tools#4.
+
+This narrowly projects an already-existing FRITZ observability-only firmware-overlay execution receipt into a *public-safe*, explicitly bounded CRE consumer envelope. It neither modifies extracted proprietary bytes nor launches a new live CRE runtime. The existing M1 experiment is the producer; this is only an independently testable evidence *projection*.
+
+The workflow verifies the exact AVM firmware SHA-256 and size, runs the existing public non-destructive overlay under QEMU MIPS userspace on a disposable GitHub runner, checks the producer receipt, and projects only fixed, allowlisted values. Only the bounded JSON receipt is uploaded; firmware, extracted files, target logs and raw output are not published.
+
+Trust statements:
+- `environment-observed` means the M1 harness reported running its helper and checked its structured response, not independently observed the entire FRITZ service or a physical device.
+- `nativeCRELiveSession=NOT_CONNECTED` and `independentPhysicalValidation=NOT_RUN` are mandatory truthful limitations.
+- `stockServiceExecution=NOT_ESTABLISHED`: a helper running inside the extracted root is not the same as booting the stock service constellation.
+- No router credentials or LAN access are present and no actuator permission is granted.
+- Independent FRITZ/CRE validation must bind its own exact source, process incarnation, event loss, and subject. This projection must not invent them.
+
+Next sequential milestone is an actual qualified Observatory/QEMU adapter producing externally observed process/service effects and one refused-effect receipt, followed by real-device read-only parity through the separate local lab authority.
