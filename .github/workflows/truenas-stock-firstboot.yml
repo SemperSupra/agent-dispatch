@@ -16,9 +16,6 @@ concurrency:
 
 jobs:
   firstlogin-browser:
-    # A source-only public Chrome smoke must not accidentally download/install
-    # another ~12-minute TrueNAS VM when the existing PR diff changes.
-    if: ${{ !contains(github.event.pull_request.title, '[smoke-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     steps:
