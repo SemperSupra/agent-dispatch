@@ -8,6 +8,8 @@ import json
 import os
 import pwd
 import secrets
+import shutil
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
@@ -92,6 +94,7 @@ report={"schema":"public.synthetic-linux-pam-nss/v1","platform":"linux",
         "checks":checks,"cleanup":"pending","result":"INCOMPLETE"}
 users=[]
 groups=[]
+probe_dir=None
 prefix="authfixture"+secrets.token_hex(4)
 userspec=[(prefix+"a",secrets.token_urlsafe(32)),(prefix+"b",secrets.token_urlsafe(32))]
 report["runtime_distribution"]=Path("/etc/os-release").read_text().splitlines()[0][:100]
@@ -140,7 +143,16 @@ try:
     check("PAM account expiry rejects account",r["account"]!=0,{"pam_auth":r["auth"],"pam_account":r["account"]})
     run("usermod","-e","",first)
     # Ordinary, non-root PAM invocation. Credentials passed via stdin, never CLI args.
-    child=str(Path(__file__).resolve())
+    # GitHub's checkout tree can be private to the runner account. Copy ONLY
+    # this synthetic public probe source (no passwords/data) to a dedicated
+    # read/execute directory under /tmp for our disposable ordinary user.
+    probe_dir=tempfile.mkdtemp(prefix="hlib-public-pam-",dir="/tmp")
+    os.chmod(probe_dir,0o755)
+    child=str(Path(probe_dir)/"pam-probe.py")
+    shutil.copyfile(Path(__file__).resolve(),child)
+    os.chmod(child,0o644)
+    run("runuser","-u",first,"--","test","-r",child)
+    check("unprivileged caller can read synthetic probe without repo access",True)
     same=run("runuser","-u",first,"--",sys.executable,child,"child",
              input=json.dumps({"user":first,"password":changed}))
     same_result=json.loads(same.stdout)
@@ -170,6 +182,8 @@ except Exception as exc:
     report["failure_class"]=type(exc).__name__
     report["failure_message"]=str(exc)[:160]  # no passwords printed
 finally:
+    if probe_dir:
+        shutil.rmtree(probe_dir,ignore_errors=True)
     for user in reversed(users):
         subprocess.run(["userdel",user],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     for group in groups:
