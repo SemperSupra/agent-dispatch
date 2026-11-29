@@ -214,6 +214,19 @@ def test_stock_host_login(port, pinned_fingerprint):
         receipt["state"] = "INCOMPLETE_OR_NEGATIVE"
     else:
         receipt["state"] = "SOURCE_HYPOTHESIS_EXECUTED"
+        if receipt["expected_no_privilege_denial"] != "PASS":
+            receipt["candidate"] = "REJECT_NO_PRIVILEGE_BOUNDARY"
+        elif receipt["no_role_login"] != "SUCCESS":
+            receipt["candidate"] = "REJECT_ZERO_ROLE_LOGIN_UNAVAILABLE"
+        elif not receipt.get("identity_is_local") or not receipt.get("principal_has_native_uid"):
+            receipt["candidate"] = "REVIEW_INCOMPLETE_NATIVE_PRINCIPAL"
+        elif any(v != "DENIED" for v in receipt["permission_negative"].values()):
+            receipt["candidate"] = "REVIEW_RESIDUAL_API_METHOD_ACCESS"
+        else:
+            # User-generated auth tokens and auth.me may remain available
+            # even with zero management roles. This is never an automatic
+            # production admission or a credentialless IdP conclusion.
+            receipt["candidate"] = "PENDING_EXPLICIT_SECURITY_ACCEPTANCE"
     finally:
         if rpc_admin:
             cleaned = []
