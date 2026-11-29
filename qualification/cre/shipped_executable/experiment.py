@@ -115,6 +115,31 @@ def preflight():
     return checks
 
 
+def startup_diagnostics():
+    # Only generic access predicates and guest trace presence/exit; no paths,
+    # syscall operands, guest bytes, or arbitrary diagnostics leave the runner.
+    access = {"rootTraversable": os.access("/stock", os.X_OK),
+              "subjectReadable": os.access("/stock/bin/busybox", os.R_OK),
+              "subjectExecutable": os.access("/stock/bin/busybox", os.X_OK),
+              "fixtureReadable": os.access("/fixture/payload", os.R_OK)}
+    checks = []
+    for name, options in (("default-cpu", []), ("guest-trace", ["-cpu", "24KEc", "-strace"])):
+        cmd = [QEMU] + options + ["-L", "/stock", "/stock/bin/busybox", "true"]
+        try:
+            cp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=10, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+            data = cp.stderr.decode("utf-8", errors="replace") if name == "guest-trace" else ""
+            syscall = bool(re.search(r"(?m)^\s*\d+\s+[A-Za-z_][A-Za-z_0-9]*\(", data))
+            explicit_exit = bool(re.search(r"(?m)^\s*\d+\s+exit(?:_group)?\(", data))
+            checks.append({"case": name, "exitCode": cp.returncode, "emptyStdout": not cp.stdout,
+                           "stderrClass": stderr_class(cp.stderr) if name != "guest-trace" else "NONE",
+                           "guestSyscallObserved": syscall, "guestExitObserved": explicit_exit})
+        except subprocess.TimeoutExpired:
+            checks.append({"case": name, "exitCode": -999, "emptyStdout": False,
+                           "stderrClass": "TIMEOUT", "guestSyscallObserved": False, "guestExitObserved": False})
+    return {"access": access, "checks": checks}
+
+
 def observe():
     if os.geteuid() == 0:
         raise ValueError("root execution forbidden")
@@ -141,7 +166,7 @@ def observe():
         result.append({"case": name, "exitCode": exit_code, "receiver": effect,
                        "capture": capture, "stderrClass": err_class, "tracePresent": bool(raw),
                        "targetOpened": opened, "readWriteLineage": lineage, "errno": error})
-    print(json.dumps({"preflight": preflight(), "arms": result}, separators=(",", ":")))
+    print(json.dumps({"preflight": preflight(), "startup": startup_diagnostics(), "arms": result}, separators=(",", ":")))
 
 
 def verify(work, observed, output, rc, source):
@@ -165,7 +190,7 @@ def verify(work, observed, output, rc, source):
         if rc != 0 or observed.stat().st_size > 8192:
             raise ValueError("sandbox")
         document = json.loads(observed.read_text())
-        if not isinstance(document, dict) or set(document) != {"preflight", "arms"}:
+        if not isinstance(document, dict) or set(document) != {"preflight", "startup", "arms"}:
             raise ValueError("document")
         controls = document["preflight"]
         if not isinstance(controls, list) or len(controls) != 2:
@@ -174,6 +199,19 @@ def verify(work, observed, output, rc, source):
             if not isinstance(control, dict) or set(control) != {"case", "exitCode", "expectedOutput", "stderrClass"} or control["case"] != name or type(control["exitCode"]) is not int or not -999 <= control["exitCode"] <= 255 or type(control["expectedOutput"]) is not bool or control["stderrClass"] not in ERROR_CLASSES:
                 raise ValueError("control shape")
         receipt["preflight"] = controls
+        startup = document["startup"]
+        if not isinstance(startup, dict) or set(startup) != {"access", "checks"}:
+            raise ValueError("startup shape")
+        access = startup["access"]
+        if not isinstance(access, dict) or set(access) != {"rootTraversable", "subjectReadable", "subjectExecutable", "fixtureReadable"} or any(type(v) is not bool for v in access.values()):
+            raise ValueError("access shape")
+        checks = startup["checks"]
+        if not isinstance(checks, list) or len(checks) != 2:
+            raise ValueError("startup checks")
+        for check, name in zip(checks, ("default-cpu", "guest-trace")):
+            if not isinstance(check, dict) or set(check) != {"case", "exitCode", "emptyStdout", "stderrClass", "guestSyscallObserved", "guestExitObserved"} or check["case"] != name or type(check["exitCode"]) is not int or not -999 <= check["exitCode"] <= 255 or check["stderrClass"] not in ERROR_CLASSES or any(type(check[k]) is not bool for k in ("emptyStdout", "guestSyscallObserved", "guestExitObserved")):
+                raise ValueError("startup check")
+        receipt["startup"] = startup
         arms = document["arms"]
         if not isinstance(arms, list) or len(arms) != len(CASES):
             raise ValueError("arms")
