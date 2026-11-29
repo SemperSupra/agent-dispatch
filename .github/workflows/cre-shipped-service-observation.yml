@@ -1,4 +1,4 @@
-name: CRE shipped loopback service observation
+name: CRE shipped process follow observation
 on:
   pull_request:
     paths:
@@ -18,8 +18,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Fixed listener parser positive and negative controls
-        run: python3 qualification/cre/shipped_service/service.py selftest
+      - name: Fixed follow parser positive and negative controls
+        run: python3 qualification/cre/shipped_service/follow.py selftest
       - name: Install extraction tools
         run: |
           sudo apt-get update -qq
@@ -34,14 +34,15 @@ jobs:
           RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 qemu-user-static strace && rm -rf /var/lib/apt/lists/*
           EOF
           docker build --pull -t cre-shipped-observer:local "$ctx"
-      - name: Execute shipped service with isolated client and listener witness
+      - name: Execute shipped long-running process with independent append and readback
         run: |
           set -euo pipefail
           umask 077
           work="$(mktemp -d "${RUNNER_TEMP}/cre-shipped-XXXXXX")"
           trap 'rm -rf "$work"' EXIT
           prepare="$PWD/qualification/cre/shipped_executable/experiment.py"
-          script="$PWD/qualification/cre/shipped_service/service.py"
+          service="$PWD/qualification/cre/shipped_service/service.py"
+          script="$PWD/qualification/cre/shipped_service/follow.py"
           out="${RUNNER_TEMP}/cre-shipped-service-receipt"
           mkdir -p "$out"
           source="$(git rev-parse HEAD)"
@@ -51,17 +52,16 @@ jobs:
           test "$uid" -ne 0
           rc=3
           if python3 "$prepare" prepare "$work" > /dev/null 2>&1; then
-            touch "$work/fixture/httpd.conf"
-            chmod 0444 "$work/fixture/httpd.conf"
             set +e
             timeout 120s docker run --rm --network none --read-only --cap-drop ALL \
               --security-opt no-new-privileges --user "$uid:$gid" --pids-limit 64 \
               --memory 512m --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
               --mount "type=bind,source=$work/stock,target=/stock,readonly" \
               --mount "type=bind,source=$work/fixture,target=/fixture,readonly" \
-              --mount "type=bind,source=$script,target=/harness/shipped_service/service.py,readonly" \
+              --mount "type=bind,source=$service,target=/harness/shipped_service/service.py,readonly" \
+              --mount "type=bind,source=$script,target=/harness/shipped_service/follow.py,readonly" \
               --mount "type=bind,source=$prepare,target=/harness/shipped_executable/experiment.py,readonly" \
-              cre-shipped-observer:local python3 /harness/shipped_service/service.py observe \
+              cre-shipped-observer:local python3 /harness/shipped_service/follow.py observe \
               > "$work/observed.json" 2> /dev/null
             rc=$?
             set -e
