@@ -81,7 +81,7 @@ class PublicPageText(HTMLParser):
  def handle_data(self,data):
   if self.ignore:return
   value=" ".join(data.split())
-  if 2<=len(value)<=96 and re.fullmatch(r"[\\w][\\w\\s.,:;!?()/'\"\\-]+",value,re.UNICODE):
+  if 2<=len(value)<=96 and value[0].isalnum() and all(ch.isalnum() or ch.isspace() or ch in ".,:;!?()/\u0027\u0022-" for ch in value):
    if value not in self.labels:self.labels.append(value)
 
 def capture_readonly_bootstrap_page(port):
