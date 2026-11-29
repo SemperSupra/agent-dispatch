@@ -91,6 +91,14 @@ def test_stock_host_login(port, pinned_fingerprint):
         "admin_setup": "NOT_RUN", "no_role_login": "NOT_RUN",
         "expected_no_privilege_denial": "NOT_RUN",
         "permission_negative": {}, "cleanup": "PENDING",
+        "semantic_auth_policy": "NOT_RUN",
+        "auth_logout": "NOT_RUN",
+        "post_logout_session_reuse": "NOT_RUN",
+        "later_gates_not_run": [
+            "password_change", "locked_or_expired_account",
+            "group_removal", "user_delete_and_recreate",
+            "cross_app_sso", "HLIB_product_integration",
+        ],
     }
     admin_password = secrets.token_urlsafe(32)
     user_password = secrets.token_urlsafe(32)
@@ -193,6 +201,16 @@ def test_stock_host_login(port, pinned_fingerprint):
                             receipt["self_service_auth_me"] = "ALLOWED" if me is not None else "EMPTY"
                         except APIRefusal:
                             receipt["self_service_auth_me"] = "DENIED"
+                        try:
+                            logged_out = rpc_user.call("auth.logout")
+                            receipt["auth_logout"] = "PASS" if logged_out is True else "FAIL"
+                            try:
+                                rpc_user.call("auth.me")
+                                receipt["post_logout_session_reuse"] = "FAIL_ALLOWED"
+                            except APIRefusal:
+                                receipt["post_logout_session_reuse"] = "PASS_DENIED"
+                        except (APIRefusal, HILBoundary, TimeoutError, OSError, websocket.WebSocketException):
+                            receipt["auth_logout"] = "UNKNOWN"
             finally:
                 rpc_user.close()
 
@@ -214,6 +232,21 @@ def test_stock_host_login(port, pinned_fingerprint):
         receipt["state"] = "INCOMPLETE_OR_NEGATIVE"
     else:
         receipt["state"] = "SOURCE_HYPOTHESIS_EXECUTED"
+        qualified = (
+            receipt["expected_no_privilege_denial"] == "PASS"
+            and receipt["no_role_login"] == "SUCCESS"
+            and receipt.get("identity_is_local") is True
+            and receipt.get("principal_has_native_uid") is True
+            and receipt.get("before_privilege_wrong_password_denied") is True
+            and receipt.get("after_privilege_wrong_password_denied") is True
+            and len(receipt["permission_negative"]) == 3
+            and all(v == "DENIED" for v in receipt["permission_negative"].values())
+            and receipt["auth_logout"] == "PASS"
+            and receipt["post_logout_session_reuse"] == "PASS_DENIED"
+        )
+        receipt["semantic_auth_policy"] = (
+            "PENDING_SECURITY_REVIEW" if qualified else "UNSUPPORTED_OR_FAIL"
+        )
         if receipt["expected_no_privilege_denial"] != "PASS":
             receipt["candidate"] = "REJECT_NO_PRIVILEGE_BOUNDARY"
         elif receipt["no_role_login"] != "SUCCESS":
@@ -250,5 +283,11 @@ def test_stock_host_login(port, pinned_fingerprint):
         # Even if middleware refuses cleanup, the enclosing fixture always
         # destroys the entire owned qcow2; no state survives a hosted run.
         receipt["cleanup"] = "GUEST_DISK_TEARDOWN_REQUIRED"
+        # This static runtime invariant is checked before output, even when
+        # the HIL has failed. Never serialize synthetic credentials.
+        encoded = json.dumps(receipt, ensure_ascii=False)
+        if admin_password in encoded or user_password in encoded:
+            receipt = {"schema": receipt["schema"], "state": "FAIL_SECRET_IN_RECEIPT",
+                       "semantic_auth_policy": "FAIL", "cleanup": "GUEST_DISK_TEARDOWN_REQUIRED"}
         admin_password = user_password = None
     return receipt
