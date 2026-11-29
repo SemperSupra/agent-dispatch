@@ -38,6 +38,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3-websocket
+          sudo -n python3 -c 'import websocket; assert callable(websocket.create_connection)'
       - name: Actual stock guest bootstrap + synthetic local auth/role denial
         working-directory: rdte/truenas-stock-preflight
         shell: bash
