@@ -186,11 +186,20 @@ def test_stock_host_login(port, pinned_fingerprint):
                         if isinstance(info, dict):
                             receipt["identity_is_local"] = bool(info.get("local"))
                             receipt["principal_has_native_uid"] = isinstance(info.get("pw_uid"), int)
-                            privilege_info = info.get("privilege") or {}
-                            receipt["session_management_roles_empty"] = (
-                                isinstance(privilege_info, dict)
-                                and privilege_info.get("roles") == []
+                            privilege_info = info.get("privilege")
+                            # Only expose static schema/type/count, NEVER role
+                            # values, account names, native IDs or raw API data.
+                            receipt["login_ex_privilege_shape"] = (
+                                type(privilege_info).__name__
                             )
+                            if isinstance(privilege_info, dict):
+                                roles = privilege_info.get("roles")
+                                receipt["login_ex_roles_present"] = "roles" in privilege_info
+                                receipt["login_ex_roles_type"] = type(roles).__name__
+                                receipt["login_ex_roles_count"] = len(roles) if isinstance(roles, (list, tuple, set)) else None
+                                receipt["session_management_roles_empty"] = (
+                                    isinstance(roles, list) and len(roles) == 0
+                                )
                         for method, params in (
                             ("user.query", ([],)),
                             ("privilege.query", ([],)),
@@ -204,6 +213,15 @@ def test_stock_host_login(port, pinned_fingerprint):
                         try:
                             me = rpc_user.call("auth.me")
                             receipt["self_service_auth_me"] = "ALLOWED" if me is not None else "EMPTY"
+                            if isinstance(me, dict):
+                                privilege_me = me.get("privilege")
+                                receipt["auth_me_privilege_shape"] = type(privilege_me).__name__
+                                if isinstance(privilege_me, dict):
+                                    me_roles = privilege_me.get("roles")
+                                    receipt["auth_me_roles_present"] = "roles" in privilege_me
+                                    receipt["auth_me_roles_type"] = type(me_roles).__name__
+                                    receipt["auth_me_roles_count"] = len(me_roles) if isinstance(me_roles, (list, tuple, set)) else None
+                                    receipt["auth_me_roles_empty"] = isinstance(me_roles, list) and len(me_roles) == 0
                         except APIRefusal:
                             receipt["self_service_auth_me"] = "DENIED"
                         try:
@@ -249,6 +267,7 @@ def test_stock_host_login(port, pinned_fingerprint):
             and receipt.get("principal_has_native_uid") is True
             and receipt.get("privilege_readback_empty_roles") is True
             and receipt.get("session_management_roles_empty") is True
+            and receipt.get("auth_me_roles_empty") is True
             and receipt.get("before_privilege_wrong_password_denied") is True
             and receipt.get("after_privilege_wrong_password_denied") is True
             and len(receipt["permission_negative"]) == 3
