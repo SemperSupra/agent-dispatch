@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Fixed trace parser positive and negative controls
+        run: python3 qualification/cre/shipped_executable/experiment.py selftest
       - name: Install extraction tools
         run: |
           sudo apt-get update -qq
