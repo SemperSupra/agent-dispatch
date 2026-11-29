@@ -1,0 +1,36 @@
+name: WRT3200 CRE SD8887 public lineage qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wrt-cre-r02-sd8887.yml'
+      - 'qualification/wrt_cre_r02/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wrt-cre-r02-sd8887-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sd8887-public-lineage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Independently inventory pinned SD8887 public variants
+        env:
+          WRT_EVIDENCE_DIR: ${{ runner.temp }}/wrt-cre-r02-evidence
+        run: python3 qualification/wrt_cre_r02/sd8887_lineage.py
+      - name: Preserve derived evidence, never firmware bytes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wrt-cre-r02-sd8887-metadata
+          path: ${{ runner.temp }}/wrt-cre-r02-evidence/sd8887-metadata.json
+          if-no-files-found: error
+          retention-days: 7
