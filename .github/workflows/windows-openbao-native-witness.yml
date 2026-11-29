@@ -1,0 +1,53 @@
+name: Native Windows OpenBao operational and browser witness
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-openbao-native-witness.yml'
+      - 'rdte/windows-native-openbao-witness/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-native-windows-openbao-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  portable-windows-provider:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - name: Checkout only public synthetic native provider fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/windows-native-openbao-witness
+      - name: Inspect native environment
+        working-directory: rdte/windows-native-openbao-witness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python --version
+          node --version
+          npm --version
+          Get-Command openssl -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+      - name: Install pinned public real-browser library
+        working-directory: rdte/windows-native-openbao-witness
+        shell: pwsh
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.54.2
+      - name: Run native Windows portable OpenBao and real authenticated UI
+        working-directory: rdte/windows-native-openbao-witness
+        shell: pwsh
+        run: |
+          python -B run.py
+          exit $LASTEXITCODE
+      - name: Upload sanitized native provider reports and actual Windows screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-openbao-native-operational
+          path: rdte/windows-native-openbao-witness/results/
+          if-no-files-found: error
+          retention-days: 7
