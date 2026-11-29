@@ -1,0 +1,85 @@
+name: CRE external tool fixture reps
+
+on:
+  push:
+    branches: [rdte/cre-external-tool-reps]
+    paths:
+      - 'qualification/cre/external_tool_reps/**'
+      - '.github/workflows/cre-external-tool-reps.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: ${{ matrix.tool }} exchange fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [ghidra, angr, jadx]
+    env:
+      FIXTURES: qualification/cre/external_tool_reps
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare evidence directory
+        run: mkdir -m 700 "$RUNNER_TEMP/cre-reps"
+      - name: Prepare pinned Ghidra
+        if: matrix.tool == 'ghidra'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /usr/lib/jvm/java-21-openjdk-amd64/bin/java
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
+          command -v gdb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gdb; }
+          curl -fsSL --retry 2 --max-time 150 \
+            https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip \
+            -o "$RUNNER_TEMP/ghidra.zip"
+          echo "ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  $RUNNER_TEMP/ghidra.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/ghidra.zip" -d "$RUNNER_TEMP/ghidra"
+          echo "GHIDRA_HOME=$RUNNER_TEMP/ghidra/ghidra_12.1.4_PUBLIC" >> "$GITHUB_ENV"
+      - name: Prepare pinned angr
+        if: matrix.tool == 'angr'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/cre-angr"
+          "$RUNNER_TEMP/cre-angr/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: angr==9.2.213
+          "$RUNNER_TEMP/cre-angr/bin/python" -m pip freeze > "$RUNNER_TEMP/cre-reps/angr-environment.txt"
+          echo "$RUNNER_TEMP/cre-angr/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned JADX
+        if: matrix.tool == 'jadx'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/build-tools/35.0.0/d8" || sdkmanager 'build-tools;35.0.0'
+          curl -fsSL --retry 2 --max-time 90 https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip -o "$RUNNER_TEMP/jadx.zip"
+          echo "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3  $RUNNER_TEMP/jadx.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
+          echo "JADX=$RUNNER_TEMP/jadx/bin/jadx" >> "$GITHUB_ENV"
+      - name: Execute fixed fixture and preserve failure
+        shell: bash
+        env:
+          LANE: ${{ matrix.tool }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/cre-reps/source-commit.txt"
+          rc=0
+          python3 -B "$FIXTURES/run.py" "$LANE" "$RUNNER_TEMP/cre-reps/result" > "$RUNNER_TEMP/cre-reps/runner.txt" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/cre-reps/exit.txt"
+          tail -c 4096 "$RUNNER_TEMP/cre-reps/runner.txt"
+          exit "$rc"
+      - name: Upload bounded public fixture receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-reps-${{ matrix.tool }}
+          path: |
+            ${{ runner.temp }}/cre-reps/*.txt
+            ${{ runner.temp }}/cre-reps/result/**/*.json
+            ${{ runner.temp }}/cre-reps/result/**/gdb.txt
+          if-no-files-found: warn
+          retention-days: 2
