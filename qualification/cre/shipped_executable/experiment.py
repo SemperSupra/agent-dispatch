@@ -80,6 +80,41 @@ def trace_facts(text, path):
     return True, reads == len(DATA) and writes == len(DATA), "NONE"
 
 
+ERROR_CLASSES = ("NONE", "PTRACE_DENIED", "LOADER_PATH", "APPLET_MISSING", "PERMISSION", "SIGILL", "OTHER", "TIMEOUT")
+
+
+def stderr_class(data):
+    data = data.lower()
+    if not data:
+        return "NONE"
+    if b"ptrace" in data and (b"not permitted" in data or b"denied" in data):
+        return "PTRACE_DENIED"
+    if b"could not open" in data or b"error while loading shared libraries" in data or b"can't load library" in data or b"cannot open shared object" in data:
+        return "LOADER_PATH"
+    if b"applet not found" in data:
+        return "APPLET_MISSING"
+    if b"permission denied" in data or b"operation not permitted" in data:
+        return "PERMISSION"
+    if b"illegal instruction" in data or b"uncaught target signal 4" in data:
+        return "SIGILL"
+    return "OTHER"
+
+
+def preflight():
+    cmd = [QEMU, "-cpu", "24KEc", "-L", "/stock", "/stock/bin/busybox"]
+    checks = []
+    for name, args in (("true", ["true"]), ("cat", ["cat", "/fixture/payload"])):
+        try:
+            cp = subprocess.run(cmd + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=10, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+            checks.append({"case": name, "exitCode": cp.returncode,
+                           "expectedOutput": cp.stdout == (b"" if name == "true" else DATA),
+                           "stderrClass": stderr_class(cp.stderr)})
+        except subprocess.TimeoutExpired:
+            checks.append({"case": name, "exitCode": -999, "expectedOutput": False, "stderrClass": "TIMEOUT"})
+    return checks
+
+
 def observe():
     if os.geteuid() == 0:
         raise ValueError("root execution forbidden")
@@ -96,16 +131,17 @@ def observe():
             cp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=15, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
             exit_code = cp.returncode
+            err_class = stderr_class(cp.stderr)
             effect = "EXACT" if cp.stdout == DATA else "EMPTY" if not cp.stdout else "OTHER"
         except subprocess.TimeoutExpired:
-            exit_code, effect = -999, "UNKNOWN"
+            exit_code, effect, err_class = -999, "UNKNOWN", "TIMEOUT"
         raw = trace.read_text(errors="replace") if capture and trace.is_file() else ""
         opened, lineage, error = trace_facts(raw, path)
         trace.unlink(missing_ok=True)
         result.append({"case": name, "exitCode": exit_code, "receiver": effect,
-                       "capture": capture, "tracePresent": bool(raw),
+                       "capture": capture, "stderrClass": err_class, "tracePresent": bool(raw),
                        "targetOpened": opened, "readWriteLineage": lineage, "errno": error})
-    print(json.dumps(result, separators=(",", ":")))
+    print(json.dumps({"preflight": preflight(), "arms": result}, separators=(",", ":")))
 
 
 def verify(work, observed, output, rc, source):
@@ -128,16 +164,26 @@ def verify(work, observed, output, rc, source):
         receipt["sandboxExitCode"] = rc
         if rc != 0 or observed.stat().st_size > 8192:
             raise ValueError("sandbox")
-        arms = json.loads(observed.read_text())
+        document = json.loads(observed.read_text())
+        if not isinstance(document, dict) or set(document) != {"preflight", "arms"}:
+            raise ValueError("document")
+        controls = document["preflight"]
+        if not isinstance(controls, list) or len(controls) != 2:
+            raise ValueError("preflight")
+        for control, name in zip(controls, ("true", "cat")):
+            if not isinstance(control, dict) or set(control) != {"case", "exitCode", "expectedOutput", "stderrClass"} or control["case"] != name or type(control["exitCode"]) is not int or not -999 <= control["exitCode"] <= 255 or type(control["expectedOutput"]) is not bool or control["stderrClass"] not in ERROR_CLASSES:
+                raise ValueError("control shape")
+        receipt["preflight"] = controls
+        arms = document["arms"]
         if not isinstance(arms, list) or len(arms) != len(CASES):
             raise ValueError("arms")
         safe = []
         for arm, (name, _) in zip(arms, CASES):
-            if not isinstance(arm, dict) or set(arm) != {"case", "exitCode", "receiver", "capture", "tracePresent", "targetOpened", "readWriteLineage", "errno"}:
+            if not isinstance(arm, dict) or set(arm) != {"case", "exitCode", "receiver", "capture", "stderrClass", "tracePresent", "targetOpened", "readWriteLineage", "errno"}:
                 raise ValueError("shape")
             if arm["case"] != name or type(arm["exitCode"]) is not int or not -999 <= arm["exitCode"] <= 255:
                 raise ValueError("case")
-            if arm["receiver"] not in ("EXACT", "EMPTY", "OTHER", "UNKNOWN") or arm["errno"] not in ("NONE", "ENOENT", "EACCES", "OTHER", "UNRESOLVED"):
+            if arm["stderrClass"] not in ERROR_CLASSES or arm["receiver"] not in ("EXACT", "EMPTY", "OTHER", "UNKNOWN") or arm["errno"] not in ("NONE", "ENOENT", "EACCES", "OTHER", "UNRESOLVED"):
                 raise ValueError("enum")
             if any(type(arm[k]) is not bool for k in ("capture", "tracePresent", "targetOpened", "readWriteLineage")) or arm["capture"] != (name != "discarded"):
                 raise ValueError("bool")
@@ -149,7 +195,7 @@ def verify(work, observed, output, rc, source):
             qualified = (match if name.startswith("read") else refused if expected_error else actual and not arm["capture"] and not arm["tracePresent"] and outcome == "UNKNOWN")
             safe.append(dict(arm, observation=outcome, expectedResult=bool(qualified)))
         receipt["arms"] = safe
-        receipt["classification"] = "PASS" if all(a["expectedResult"] for a in safe) else "EXPERIMENT_FAILED"
+        receipt["classification"] = "PASS" if all(a["expectedResult"] for a in safe) and all(a["exitCode"] == 0 and a["expectedOutput"] for a in controls) else "EXPERIMENT_FAILED"
     except Exception:
         pass  # No arbitrary paths, errors, stdout, trace or firmware contents in receipt.
     output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
