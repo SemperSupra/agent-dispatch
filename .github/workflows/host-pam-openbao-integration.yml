@@ -7,7 +7,7 @@ on:
       - '.github/workflows/host-pam-openbao-integration.yml'
       - 'rdte/credential-provider-operational-witness/**'
   pull_request:
-    branches: [main]
+    branches: [main, exp/identity-console-ux-witness-20261129]
     paths:
       - '.github/workflows/host-pam-openbao-integration.yml'
       - 'rdte/credential-provider-operational-witness/**'
