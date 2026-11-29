@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Host Identity → Scoped Credentials · Live Integration Workcell</title>
+<link rel="stylesheet" href="/issuer.css"><script src="/issuer.js" defer></script></head>
+<body>
+<header class="top"><div class="mark">H</div><div class="brand"><strong>Host Identity</strong><small>Credential workbench</small></div><span class="chip">PUBLIC SYNTHETIC INTEGRATION</span><div class="grow"></div><span class="status-line"><span class="dot"></span>Local services connected</span></header>
+<div class="shell"><aside class="rail">
+<p class="rail-title">WORKSPACE</p>
+<div class="rail-link current">Overview</div>
+<div class="rail-link">Host identities</div>
+<div class="rail-link">Access grants</div>
+<div class="rail-link">Credential requests</div>
+<div class="rail-link">Activity</div>
+<div class="rail-footer">Linux PAM / NSS<br>OpenBao 2.7.3<br><span>Ephemeral GitHub Actions runner</span></div>
+</aside>
+<main><div class="crumb">LOCAL HOST <span>/</span> CREDENTIAL ISSUANCE</div>
+<h1>Issue scoped credentials</h1>
+<p class="lead">Verify an existing operating-system account, check its native group, then authorize a short-lived credential from OpenBao.</p>
+<div class="notice"><strong>Live, isolated experiment.</strong> The host account and token are synthetic. This is not the private HLIB product or a production identity provider.</div>
+<div class="content">
+<section class="card"><div class="card-head"><div><p class="eyebrow">01 · IDENTITY</p><h2>Verify host account</h2><p class="support">Authentication uses real Linux PAM; group policy is checked through NSS.</p></div><span class="tag">NATIVE</span></div>
+<form id="issue-form" autocomplete="off">
+<label for="account">Local username</label><input id="account" required maxlength="64" spellcheck="false" placeholder="Existing account on this host">
+<label for="password">Password</label><input id="password" type="password" required autocomplete="current-password" maxlength="256" placeholder="Host account password">
+<div class="claim"><span class="claim-dot"></span><div><strong>Requested permission</strong><small>Read-only access · 60 seconds · Exact test secret path</small></div></div>
+<button type="submit" id="submit">Verify and issue credential</button></form>
+<p class="foot">No native password is stored. Browser input is cleared after submission. No persistent session is created.</p>
+<div id="feedback" role="status" aria-live="polite" aria-atomic="true" class="feedback">Awaiting host verification</div></section>
+<div class="side">
+<section class="card"><p class="eyebrow">02 · CURRENT POLICY</p><h2>Authority boundaries</h2>
+<div class="kv"><span>Identity authority</span><strong>Local Linux PAM</strong></div>
+<div class="kv"><span>Group eligibility</span><strong>Native NSS</strong></div>
+<div class="kv"><span>Issuer</span><strong>OpenBao PKI / Token</strong></div>
+<div class="kv"><span>Token scope</span><strong>Read only</strong></div>
+<div class="kv"><span>Credential TTL</span><strong>60 seconds</strong></div>
+<div class="kv"><span>Browser session</span><strong>None</strong></div></section>
+<section class="card result-card" id="result-card" hidden><p class="eyebrow">03 · CREDENTIAL RESULT</p><div class="success-mark">✓</div><h2>Credential issued</h2><p class="support">A real OpenBao token was created after current host authentication.</p>
+<div class="kv"><span>Request</span><strong id="receipt">—</strong></div>
+<div class="kv"><span>Issuer profile</span><strong>synthetic-read</strong></div>
+<div class="kv"><span>Provider effect</span><strong>Issued</strong></div>
+<p class="foot">The one-time wrapped handle stays out of this demonstration UI and screenshots. Token/CA revocation remains a provider-side operation.</p></section>
+</div></div></main></div></body></html>
