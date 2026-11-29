@@ -30,11 +30,16 @@ try{
  await page.locator('#result.status.allowed').waitFor({state:'visible',timeout:15000});
  check('real PAM-authenticated browser request allowed',await page.locator('#result').textContent().then(s=>s.includes('Access allowed')));
  check('protected workload rendered after second OS check',await page.locator('#protected').isVisible());
+ check('workflow status advances after real native auth',(await page.locator('#stage-protected').getAttribute('aria-current'))==='step'
+       &&(await page.locator('#stage-verify').getAttribute('class')).includes('completed')
+       &&(await page.locator('#stage-group').getAttribute('class')).includes('completed'));
  check('password erased before screenshot',await page.locator('#password').inputValue()==='');
  await photo(page,'02-real-native-pam-protected-desktop');
  await page.setViewportSize({width:390,height:844});
  const dim=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,view:innerWidth}));
  check('mobile host-auth no page overflow',dim.scroll<=dim.view+2);
+ const progress=await page.locator('.sidebar .step').evaluateAll(nodes=>nodes.map(n=>({left:n.getBoundingClientRect().left,right:n.getBoundingClientRect().right,visible:n.getBoundingClientRect().height>0})));
+ check('all three status stages visible without horizontal clipping on mobile',progress.length===3&&progress.every(x=>x.visible&&x.left>=0&&x.right<=dim.view+2));
  await photo(page,'03-real-native-pam-protected-mobile');
  await page.setViewportSize({width:1440,height:960});await page.emulateMedia({colorScheme:'dark'});
  await photo(page,'04-real-native-pam-protected-dark');
@@ -44,6 +49,8 @@ try{
  await page.locator('#result.status.denied').waitFor({state:'visible',timeout:15000});
  check('native PAM denied wrong browser password',await page.locator('#result').textContent().then(s=>s.includes('Access denied')));
  check('protected view hidden after denial',!(await page.locator('#protected').isVisible()));
+ check('workflow status resets after denial',(await page.locator('#stage-verify').getAttribute('aria-current'))==='step'
+       &&(await page.locator('#stage-protected').getAttribute('aria-current'))===null);
  check('no browser credential persistence',await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0&&document.cookie===''));
  check('no uncaught browser error',errors.length===0);
  await photo(page,'05-real-native-pam-denied-desktop');
