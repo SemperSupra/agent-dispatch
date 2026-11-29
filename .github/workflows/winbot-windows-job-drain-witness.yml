@@ -1,0 +1,29 @@
+name: WinBot Windows job drain witness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/winbot-job-drain
+      - name: Run owned-process witness
+        working-directory: rdte/winbot-job-drain
+        shell: pwsh
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          go version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -v -count=3 -timeout=60s .
+          exit $LASTEXITCODE
