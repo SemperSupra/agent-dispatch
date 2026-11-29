@@ -1,8 +1,8 @@
-name: Stock TrueNAS 25.10.8 disposable install confirmation and auth method witness
+name: Stock TrueNAS 25.10.8 bounded Web UI auth-method selection witness
 
 on:
   pull_request:
-    branches: [exp/truenas25-disk-warning-20261129]
+    branches: [exp/truenas25-auth-method-20261129]
     paths:
       - '.github/workflows/truenas-stock-auth-method.yml'
       - 'rdte/truenas-stock-preflight/stock_auth_method.py'
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: stock-truenas-auth-method-${{ github.head_ref || github.ref_name }}
+  group: stock-truenas-webui-choice-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  actual-stock-auth-method:
+  actual-stock-webui-choice:
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     steps:
@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
-      - name: Verify official ISO and capture stock post-confirmation authentication screen
+      - name: Verify official ISO and observe bounded Web UI auth selection
         working-directory: rdte/truenas-stock-preflight
         shell: bash
         run: |
@@ -47,9 +47,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stock-truenas-25-10-8-auth-method
+          name: stock-truenas-25-10-8-webui-choice
           path: |
             rdte/truenas-stock-preflight/results/stock-auth-method-report.json
-            rdte/truenas-stock-preflight/results/truenas25.10.8-stock-auth-method-*.png
+            rdte/truenas-stock-preflight/results/truenas25.10.8-stock-webui-choice-*.png
           if-no-files-found: error
           retention-days: 7
