@@ -25,3 +25,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.smoke-env/Scripts/python.exe run_smoke.py
           exit $LASTEXITCODE
+      - name: Stage and verify the offline guest payload
+        working-directory: rdte/winbot-api-smoke
+        shell: pwsh
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'winbot-offline-guest.zip'
+          py -3.12 stage_offline_guest.py $payload
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $payload).Hash.ToLowerInvariant()
+          py -3.12 verify_offline_guest.py $payload $digest
+          exit $LASTEXITCODE
