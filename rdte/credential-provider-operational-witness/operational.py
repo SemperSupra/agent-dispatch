@@ -3,6 +3,7 @@
 from __future__ import annotations
 import hashlib
 import secrets
+from issuer_web import Workcell
 import http.server
 import threading
 import json
@@ -258,6 +259,27 @@ try:
     ok("host-backed token lacks provider write authority",code==403)
     code,_=req("POST","sys/wrapping/unwrap",handle,{})
     ok("host-backed wrapping handle cannot be replayed",code>=400)
+    # Browser actually drives another native PAM-eligible token issuance
+    # and renders only a nonsecret receipt after server-side provider effect.
+    workcell=Workcell(issue_after_fresh_host_verification)
+    workcell.start(base/"config"/"server.pem",base/"config"/"server.key")
+    try:
+        browser=workcell.exercise(base/"config"/"ca.pem",host_user,host_password,out)
+        ok("real Chrome host identity to OpenBao credential issuance UI",
+           browser.get("result")=="PASS" and len(browser.get("checks",[]))>=10)
+        ok("real issuance browser captured five actual state screenshots",
+           len(browser.get("images",[]))==5)
+        ok("invalid browser password cannot mint another provider token",
+           workcell.effects==1 and len(issued_by_key)==2)
+        report["issuer_browser"]={
+            "real_native_pam":True,"real_upstream_openbao_effect":True,
+            "browser_result":browser.get("result"),"checks":len(browser.get("checks",[])),
+            "images":list(browser.get("images",[])),
+            "no_credential_handles_in_browser":True,
+            "private_product_tested":False}
+    finally:
+        workcell.close()
+    issued_effects=len(issued_by_key)
     sudo("gpasswd","-d",host_user,host_group)
     group_denial=host_oracle(host_user,host_password,host_group)
     ok("current NSS group removal denies new issuance",group_denial.get("allowed") is False)
