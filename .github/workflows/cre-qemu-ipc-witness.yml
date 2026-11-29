@@ -1,0 +1,31 @@
+name: CRE source-known QEMU IPC witness
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-qemu-ipc-witness.yml'
+      - 'qualification/cre/qemu_ipc_fixture/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-ipc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install fixed fixture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mips-linux-gnu libc6-dev-mips-cross qemu-user-static strace
+      - name: Observe fixed named-pipe transaction with separate receiver
+        run: python3 qualification/cre/qemu_ipc_fixture/witness.py "${RUNNER_TEMP}/cre-qemu-ipc.json"
+      - name: Retain bounded synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-qemu-ipc-witness
+          path: ${{ runner.temp }}/cre-qemu-ipc.json
+          if-no-files-found: error
+          retention-days: 7
