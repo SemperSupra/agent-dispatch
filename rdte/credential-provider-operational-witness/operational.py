@@ -57,9 +57,9 @@ def start_server(base: Path):
     args = ["docker", "run", "--detach", "--name", NAME,
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--publish", "127.0.0.1:18201:8200",
-            "--volume", f"{base/'config'}:/bao/config:ro",
-            "--volume", f"{base/'storage'}:/bao/file",
-            IMAGE, "server", "-config=/bao/config/server.hcl"]
+            "--volume", f"{base/'config'}:/openbao/config:ro",
+            "--volume", f"{base/'storage'}:/openbao/file",
+            IMAGE, "server", "-config=/openbao/config/server.hcl"]
     cmd(args)
     for _ in range(60):
         try:
@@ -122,11 +122,11 @@ def prep_tls(base):
     (config/"server.hcl").write_text('''
 ui = true
 disable_mlock = true
-storage "file" { path = "/bao/file" }
+storage "file" { path = "/openbao/file" }
 listener "tcp" {
   address = "0.0.0.0:8200"
-  tls_cert_file = "/bao/config/server.pem"
-  tls_key_file = "/bao/config/server.key"
+  tls_cert_file = "/openbao/config/server.pem"
+  tls_key_file = "/openbao/config/server.key"
 }
 ''')
     os.chmod(config/"server.key", 0o600)
