@@ -27,6 +27,8 @@ matching independent effects. Exit 1 means `NOT_QUALIFIED`. Invalid inputs exit
 2 before target execution. The JSON result and per-arm raw traces/diagnostics
 are retained. Timeout, trace/diagnostic cap and launch errors remain evidence
 failures in `capture`, rather than silently becoming zero transfers.
+Each arm retains its trace filename and disposable fixture path so another
+actor can replay the exact path-scoped parse after the fixture is removed.
 
 ## Scope and capture health
 
@@ -36,6 +38,8 @@ and missing observed task termination. It records errno on failed scoped calls.
 Unknown or incomplete syntax does not qualify an apparent absence of effects.
 Only exact fixture paths and the program's bounded temporary-name pattern count
 towards the two-arm measurement. All other traffic remains in the raw trace.
+Known `strace -yy` character/block-device annotations are parsed as complete
+records and excluded from regular-file fixture byte counts.
 
 The limits are 30 seconds and 4 MiB per trace, plus bounded 1 KiB regular-file
 snapshots. Symlink and oversized snapshot replacements are refused. The file
@@ -60,8 +64,10 @@ native acceptance. `wine_host_io_ci.sh` makes any native skip a failing gate.
 
 The CI entrypoint is intended for the already published instrumented Wine11
 candidate, mounted by digest. It checks an unprivileged user, exact mount paths,
-fresh prefix and fresh evidence, then initializes and warms the disposable
-prefix, runs the actual host tests and exercises the pinned PE. `/source` and
+fresh prefix and fresh evidence, then prepares an owned Xvfb display and starts
+the persistent Wine server before initializing and warming the prefix. Each
+preparation command retains its exit status. It runs the actual host tests and
+exercises the pinned PE. `/source` and
 `/target` must be read-only; only `/evidence` and bounded temporary state are
 writable. The outer runner owns network denial, resource limits, container
 identity, child-tracing permission and final container retirement. This script

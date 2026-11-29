@@ -43,6 +43,18 @@ class TraceHealth(unittest.TestCase):
         self.assertTrue(health["complete"], health)
         self.assertEqual([12, 13], [e["host_tid"] for e in events])
 
+    def test_device_descriptor_annotations_do_not_become_fixture_bytes(self):
+        # Native strace 6.13 decorates /dev/null used by Wine usage output.
+        events, health = self.parse('12 write(9</dev/null<char 1:3>>, "U", 1) = 1\n'
+                                   '12 read(8</dev/loop0<block 7:0>>, "x", 1) = 1\n'
+                                   '12 write(9</tmp/cre-test/input.txt<char 1:3>>, "x", 1) = 1\n'
+                                   '12 read(3</tmp/cre-test/input.txt>, "a", 1) = 1\n'
+                                   '12 +++ exited with 0 +++\n')
+        self.assertTrue(health["complete"], health)
+        self.assertEqual(4, health["completed_read_write_calls"])
+        self.assertEqual([("read", "input.txt", 1)],
+                         [(e["call"], e["file"], e["bytes"]) for e in events])
+
     def test_unknown_malformed_or_missing_evidence_never_becomes_complete(self):
         cases = {
             "empty": "",
@@ -56,6 +68,8 @@ class TraceHealth(unittest.TestCase):
             "impossible_return": '12 read(3</tmp/cre-test/input.txt>, "x", 1) = 14\n12 +++ exited with 0 +++\n',
             "missing_errno": '12 read(3</tmp/cre-test/input.txt>, 0, 1) = -1\n12 +++ exited with 0 +++\n',
             "after_exit": '12 +++ exited with 0 +++\n12 read(3</tmp/cre-test/input.txt>, "x", 1) = 1\n',
+            "unknown_device_annotation": '12 write(9</dev/null<unknown 1:3>>, "U", 1) = 1\n12 +++ exited with 0 +++\n',
+            "unclosed_device_annotation": '12 write(9</dev/null<char 1:3>, "U", 1) = 1\n12 +++ exited with 0 +++\n',
         }
         for name, trace in cases.items():
             with self.subTest(name=name):

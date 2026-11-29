@@ -18,7 +18,7 @@ OUTPUT = b"alpha\nbeta\n"
 TRACE_LIMIT = 4 * 1024 * 1024
 TRACE_TIMEOUT = 30
 RECORD = re.compile(rb"^(\d+)\s+(.*)$")
-TRANSFER = re.compile(rb"^(read|write)\((\d+)(?:<([^>]+)>)?, .*, (\d+)\s*\)\s+= (-?\d+)(?:\s+([A-Z][A-Z0-9]+)\s+.*)?$")
+TRANSFER = re.compile(rb"^(read|write)\((\d+)(?:<([^<>]+)(?:<(char|block) \d+:\d+>)?>)?, .*, (\d+)\s*\)\s+= (-?\d+)(?:\s+([A-Z][A-Z0-9]+)\s+.*)?$")
 RESUMED = re.compile(rb"^<\.\.\. (read|write) resumed>(.*)$")
 TERMINAL = re.compile(rb"^\+\+\+ (?:exited with \d+|killed by [A-Z0-9]+(?: \(core dumped\))?) \+\+\+$")
 TEMP_FILE = re.compile(rb"d2u[0-9a-fA-F]+\.tmp")
@@ -81,7 +81,7 @@ def parse_trace(trace, work):
         if not match:
             error(number, "unrecognized read/write result")
             continue
-        call, descriptor, path, requested, count, errno = match.groups()
+        call, descriptor, path, device, requested, count, errno = match.groups()
         count = int(count)
         completed_calls += 1
         if count < -1 or count > int(requested):
@@ -90,7 +90,9 @@ def parse_trace(trace, work):
             error(number, "failed call has no errno")
         if count >= 0 and errno is not None:
             error(number, "nonnegative result has an errno")
-        if path is None or not path.startswith(prefix):
+        # -yy decorates character/block devices, e.g. /dev/null<char 1:3>.
+        # They are complete observations but cannot be fixture regular files.
+        if device is not None or path is None or not path.startswith(prefix):
             continue
         name = path[len(prefix):]
         if name == b"input.txt" or name == b"output.txt" or TEMP_FILE.fullmatch(name):
@@ -210,6 +212,8 @@ def probe(strace, wine, target, output, label, args):
         "output_sha256": digest(snapshot) if snapshot is not None else None,
         "trace_sha256": digest(raw_trace),
         "trace_bytes": len(raw_trace),
+        "trace_file": trace.name,
+        "fixture_directory": str(work),
         "transfers": events,
         "capture": health,
         "diagnostic_file": diagnostic.name,
