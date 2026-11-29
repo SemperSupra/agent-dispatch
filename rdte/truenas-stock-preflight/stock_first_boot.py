@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 restricted loopback Web UI witness.
+"""Disposable stock TrueNAS 25.10.8 first-login Web UI browser witness.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
 disk. No host appliance, private product, user credential or guest Internet.
@@ -9,13 +9,14 @@ setup or authentication action is attempted; screenshots and unauthenticated
 transport metadata are retained and the owned VM/ISO/disk are destroyed.
 """
 from pathlib import Path
-import fcntl,hashlib,json,os,shutil,socket,ssl,http.client,struct,subprocess,tempfile,time,urllib.request,zlib,binascii
+import fcntl,hashlib,json,os,shutil,socket,ssl,http.client,struct,subprocess,tempfile,time,urllib.request,zlib,binascii,re
+from html.parser import HTMLParser
 
 ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCALE-25.10.8.iso"
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-restricted-webui/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-bootstrap-browser/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
  "physical_appliance_touched":False,"guest_has_network":True,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
@@ -67,6 +68,60 @@ def probe_tls(port):
             "trust":"UNVERIFIED_BOOTSTRAP_ONLY"}
  except (OSError,TimeoutError,ssl.SSLError) as e:
   result["error_class"]=type(e).__name__
+ return result
+
+class PublicPageText(HTMLParser):
+ def __init__(self):
+  super().__init__()
+  self.ignore=0;self.labels=[]
+ def handle_starttag(self,tag,attrs):
+  if tag in ("script","style","noscript"):self.ignore+=1
+ def handle_endtag(self,tag):
+  if tag in ("script","style","noscript"):self.ignore=max(0,self.ignore-1)
+ def handle_data(self,data):
+  if self.ignore:return
+  value=" ".join(data.split())
+  if 2<=len(value)<=96 and re.fullmatch(r"[\\w][\\w\\s.,:;!?()/'\"\\-]+",value,re.UNICODE):
+   if value not in self.labels:self.labels.append(value)
+
+def capture_readonly_bootstrap_page(port):
+ # First-time setup visual/semantics only, NO user input/API login.
+ # Chrome ignore-certificate-errors is confined to this unauthenticated,
+ # ephemeral bootstrap rendering. Never authenticate on unverified TLS.
+ chrome=next((c for c in ("google-chrome","google-chrome-stable","chromium","chromium-browser")
+              if shutil.which(c)),None)
+ result={"browser_available":chrome is not None,"submitted_credentials":False,
+         "ssl_trust":"UNVERIFIED_BOOTSTRAP_UI_READ_ONLY","screenshot_captured":False}
+ if chrome is None:return result
+ with tempfile.TemporaryDirectory(prefix="hlib-public-chrome-") as tmp:
+  cmd=[chrome,"--headless=new","--no-sandbox","--disable-gpu",
+       "--disable-background-networking","--disable-extensions",
+       "--no-first-run","--no-default-browser-check","--ignore-certificate-errors",
+       "--proxy-server=direct://",
+       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost",
+       "--window-size=1280,900",f"--user-data-dir={tmp}",
+       "--virtual-time-budget=12000"]
+  url=f"https://127.0.0.1:{port}/"
+  target=result_dir/"truenas25.10.8-bootstrap-login-readonly.png"
+  try:
+   shot=subprocess.run(cmd+[f"--screenshot={target}",url],capture_output=True,timeout=40)
+   result["browser_exit_code"]=shot.returncode
+   result["screenshot_captured"]=shot.returncode==0 and target.is_file() and target.stat().st_size>1000
+   if result["screenshot_captured"]:
+    result["screenshot_sha256"]=hashlib.sha256(target.read_bytes()).hexdigest()
+  except (OSError,subprocess.TimeoutExpired) as e:
+   result["capture_error_class"]=type(e).__name__
+  try:
+   page=subprocess.run(cmd+["--dump-dom",url],capture_output=True,timeout=40)
+   if page.returncode==0:
+    labels=PublicPageText()
+    labels.feed(page.stdout.decode("utf-8","replace"))
+    result["public_visible_text"]=labels.labels[:45]
+    result["dom_observed"]=True
+    result["dom_length"]=len(page.stdout)
+   else:result["dom_observed"]=False
+  except (OSError,subprocess.TimeoutExpired) as e:
+   result["dom_error_class"]=type(e).__name__
  return result
 
 def system(*a,timeout=150):
@@ -321,6 +376,10 @@ try:
    # functioning HLIB backend from TCP or an untrusted bootstrap certificate.
    report["network"]["http"]=probe_http(http_port)
    report["network"]["tls"]=probe_tls(https_port)
+  if index==20:
+   # This is a read-only actual Chrome browser render of stock first login.
+   # No synthetic or real password ever enters Chrome, stdout or artifacts.
+   report["browser"]=capture_readonly_bootstrap_page(https_port)
 
  expect("20 owned installer and disk boot framebuffer captures",len(report["screenshots"])==20)
  if len(report["screenshots"])==20:
@@ -332,7 +391,7 @@ try:
          any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_RESTRICTED_WEBUI_OBSERVATION"
+ report["result"]="PASS_BOOTSTRAP_BROWSER_EVIDENCE"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -356,6 +415,9 @@ finally:
   "disk_boot_attempted":report.get("installed_disk_boot_attempted",False),
   "webui_http_observed":report.get("network",{}).get("http",{}).get("response",False),
   "webui_tls_observed":report.get("network",{}).get("tls",{}).get("handshake",False),
-  "guest_egress_allowed":False,"private_product_tested":False,
+  "guest_egress_allowed":False,
+  "bootstrap_screenshot":report.get("browser",{}).get("screenshot_captured",False),
+  "bootstrap_dom":report.get("browser",{}).get("dom_observed",False),
+  "private_product_tested":False,
   "cleanup":report["cleanup"]}))
- if report["result"]!="PASS_RESTRICTED_WEBUI_OBSERVATION":raise SystemExit(1)
+ if report["result"]!="PASS_BOOTSTRAP_BROWSER_EVIDENCE":raise SystemExit(1)
