@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: synthetic-host-native-auth-\${{ github.ref }}
+  group: synthetic-host-native-auth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
