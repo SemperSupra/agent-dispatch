@@ -1,0 +1,86 @@
+name: CRE shipped inetd loopback observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-shipped-inetd-observation.yml'
+      - 'qualification/cre/shipped_service/inetd.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cre-shipped-inetd-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fixed inetd parser positive and negative controls
+        run: python3 qualification/cre/shipped_service/inetd.py selftest
+      - name: Install extraction tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools
+      - name: Build isolated observation environment (no target bytes)
+        run: |
+          set -euo pipefail
+          ctx="$(mktemp -d)"
+          trap 'rm -rf "$ctx"' EXIT
+          cat > "$ctx/Dockerfile" <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 qemu-user-static strace && rm -rf /var/lib/apt/lists/*
+          EOF
+          docker build --pull -t cre-shipped-observer:local "$ctx"
+      - name: Execute shipped inetd with bounded synthetic loopback echo
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "${RUNNER_TEMP}/cre-shipped-XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          prepare="$PWD/qualification/cre/shipped_executable/experiment.py"
+          service="$PWD/qualification/cre/shipped_service/service.py"
+          script="$PWD/qualification/cre/shipped_service/inetd.py"
+          out="${RUNNER_TEMP}/cre-shipped-inetd-receipt"
+          mkdir -p "$out"
+          source="$(git rev-parse HEAD)"
+          # Match the nonroot extraction owner; preserve archive file modes.
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -ne 0
+          rc=3
+          if python3 "$prepare" prepare "$work" > /dev/null 2>&1; then
+            printf "echo 18080/tcp\n" > "$work/services"
+            chmod 0444 "$work/services"
+            extra=()
+            if test -e "$work/stock/etc/services" || test -L "$work/stock/etc/services"; then
+              test -f "$work/stock/etc/services" && test ! -L "$work/stock/etc/services"
+              extra+=(--mount "type=bind,source=$work/services,target=/stock/etc/services,readonly")
+            fi
+            set +e
+            timeout 120s docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user "$uid:$gid" --pids-limit 64 \
+              --memory 512m --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+              --mount "type=bind,source=$work/stock,target=/stock,readonly" \
+              --mount "type=bind,source=$work/services,target=/etc/services,readonly" \
+              "${extra[@]}" \
+              --mount "type=bind,source=$work/fixture,target=/fixture,readonly" \
+              --mount "type=bind,source=$service,target=/harness/shipped_service/service.py,readonly" \
+              --mount "type=bind,source=$script,target=/harness/shipped_service/inetd.py,readonly" \
+              --mount "type=bind,source=$prepare,target=/harness/shipped_executable/experiment.py,readonly" \
+              cre-shipped-observer:local python3 /harness/shipped_service/inetd.py observe \
+              > "$work/observed.json" 2> /dev/null
+            rc=$?
+            set -e
+          fi
+          python3 "$script" verify "$work" "$work/observed.json" "$out/receipt.json" "$rc" "$source"
+      - name: Retain only closed receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-shipped-inetd-observation
+          path: ${{ runner.temp }}/cre-shipped-inetd-receipt/receipt.json
+          if-no-files-found: error
+          retention-days: 7
