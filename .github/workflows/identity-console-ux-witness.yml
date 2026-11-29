@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - exp/identity-console-ux-witness-20261129
+    paths:
+      - '.github/workflows/identity-console-ux-witness.yml'
+      - 'rdte/identity-console-ux-witness/**'
   workflow_dispatch:
   pull_request:
     branches: [main]
