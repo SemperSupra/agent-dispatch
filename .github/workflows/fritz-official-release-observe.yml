@@ -1,0 +1,28 @@
+name: FRITZ official release identity observation
+on:
+  pull_request:
+    paths:
+      - 'scripts/fritz_official_release_observe.py'
+      - 'tests/test_fritz_official_release_observe.py'
+      - '.github/workflows/fritz-official-release-observe.yml'
+permissions:
+  contents: read
+jobs:
+  metadata-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test bounded source observation
+        run: python3 -m unittest -v tests/test_fritz_official_release_observe.py
+      - name: Stream exact official release to SHA256
+        run: python3 scripts/fritz_official_release_observe.py --receipt "$RUNNER_TEMP/official-release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fritz-official-release-observation
+          path: ${{ runner.temp }}/official-release.json
+          retention-days: 7
+          if-no-files-found: error
