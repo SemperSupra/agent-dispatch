@@ -2,7 +2,7 @@
 """Apply and qualify a public-safe declarative overlay to an ephemeral FRITZ root.
 
 M1 is intentionally narrow:
-- exact stock image is downloaded and verified;
+- exact stock image is explicitly supplied or downloaded and verified;
 - rootfs is extracted ephemerally;
 - overlay operations may create new paths only under /opt/supra;
 - existing target paths may not be replaced;
@@ -44,6 +44,9 @@ SAFE_REASONS = frozenset((
     "FileNotFoundError", "PermissionError", "TimeoutExpired",
     "CalledProcessError", "HTTPError", "URLError", "ValueError",
     "OSError", "RuntimeError", "TypeError", "KeyError",
+    "FirmwareHTTPNotFound", "FirmwareHTTPFailure", "FirmwareTransportFailure",
+    "FirmwareSizeMismatch", "FirmwareDigestMismatch", "FirmwareInputUnavailable",
+    "FirmwareInputRejected",
     "OracleMismatch", "Other",
 ))
 
@@ -257,7 +260,8 @@ def run_probe(args: argparse.Namespace) -> dict:
         p.mkdir(parents=True, exist_ok=True)
 
     exact = checked(
-        "download", base.download_exact, args.firmware_url, firmware,
+        "download", base.acquire_exact, firmware,
+        url=args.firmware_url, local_file=args.firmware_file,
         expected_size=args.expected_size,
         expected_sha256=args.expected_sha256,
     )
@@ -331,7 +335,9 @@ def run_probe(args: argparse.Namespace) -> dict:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser()
-    p.add_argument("--firmware-url", required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--firmware-url")
+    source.add_argument("--firmware-file", type=pathlib.Path)
     p.add_argument("--expected-size", required=True, type=int)
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--manifest", required=True)

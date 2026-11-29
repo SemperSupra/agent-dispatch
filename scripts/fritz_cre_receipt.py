@@ -28,6 +28,9 @@ SAFE_REASONS = frozenset((
     "FileNotFoundError", "PermissionError", "TimeoutExpired",
     "CalledProcessError", "HTTPError", "URLError", "ValueError",
     "OSError", "RuntimeError", "TypeError", "KeyError",
+    "FirmwareHTTPNotFound", "FirmwareHTTPFailure", "FirmwareTransportFailure",
+    "FirmwareSizeMismatch", "FirmwareDigestMismatch", "FirmwareInputUnavailable",
+    "FirmwareInputRejected",
     "OracleMismatch", "Other",
 ))
 

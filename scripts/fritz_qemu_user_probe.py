@@ -16,6 +16,8 @@ import stat
 import struct
 import subprocess
 import tarfile
+import tempfile
+import urllib.parse
 from collections import Counter
 from typing import Iterable
 
@@ -60,46 +62,149 @@ def _safe_tar_members(path: pathlib.Path) -> list[str]:
     return names
 
 
-def download_exact(
-    url: str,
-    destination: pathlib.Path,
-    *,
-    expected_size: int,
-    expected_sha256: str,
-) -> dict:
-    curl = shutil.which("curl")
-    if not curl:
-        raise RuntimeError("curl not installed")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    cp = _run(
-        [
-            curl,
-            "--fail",
-            "--location",
-            "--retry",
-            "4",
-            "--retry-all-errors",
-            "--silent",
-            "--show-error",
-            url,
-            "-o",
-            str(destination),
-        ],
-        timeout=180,
-    )
-    if cp.returncode != 0:
-        raise RuntimeError(f"firmware download failed with curl exit {cp.returncode}")
-    size = destination.stat().st_size
-    if size != expected_size:
-        raise RuntimeError(
-            f"firmware size mismatch: expected {expected_size}, observed {size}"
-        )
-    digest = sha256_file(destination)
+class FirmwareHTTPNotFound(RuntimeError):
+    pass
+
+
+class FirmwareHTTPFailure(RuntimeError):
+    pass
+
+
+class FirmwareTransportFailure(RuntimeError):
+    pass
+
+
+class FirmwareSizeMismatch(RuntimeError):
+    pass
+
+
+class FirmwareDigestMismatch(RuntimeError):
+    pass
+
+
+class FirmwareInputUnavailable(RuntimeError):
+    pass
+
+
+class FirmwareInputRejected(RuntimeError):
+    pass
+
+
+def validate_firmware_pin(expected_size: int, expected_sha256: str) -> None:
+    if (type(expected_size) is not int or expected_size <= 0
+            or not isinstance(expected_sha256, str)
+            or not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256)):
+        raise FirmwareInputRejected("invalid exact firmware pin")
+
+
+def verify_exact_file(path: pathlib.Path, *, expected_size: int, expected_sha256: str) -> dict:
+    validate_firmware_pin(expected_size, expected_sha256)
+    try:
+        if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
+            raise FirmwareInputRejected("firmware input is not a regular file")
+        size = path.stat().st_size
+        if size != expected_size:
+            raise FirmwareSizeMismatch("firmware size mismatch")
+        digest = sha256_file(path)
+    except OSError:
+        raise FirmwareInputUnavailable("firmware input unavailable") from None
     if digest.lower() != expected_sha256.lower():
-        raise RuntimeError(
-            f"firmware sha256 mismatch: expected {expected_sha256}, observed {digest}"
-        )
+        raise FirmwareDigestMismatch("firmware digest mismatch")
     return {"bytes": size, "sha256": digest}
+
+
+def acquire_exact(
+    destination: pathlib.Path, *, expected_size: int, expected_sha256: str,
+    url: str | None = None, local_file: pathlib.Path | None = None,
+) -> dict:
+    """Materialize an explicitly selected source; never auto-fallback.
+
+    Stage privately, verify before publication into the disposable work area,
+    never modify the source, and never serialize a source path/URL or error body.
+    Source custody/authenticity is a separate decision from byte identity.
+    """
+    validate_firmware_pin(expected_size, expected_sha256)
+    if (url is None) == (local_file is None):
+        raise FirmwareInputRejected("select exactly one firmware input")
+    if local_file is not None:
+        local_file = pathlib.Path(local_file)
+        try:
+            if local_file.is_symlink() or local_file.resolve() == destination.resolve():
+                raise FirmwareInputRejected("firmware input is not an independent regular file")
+        except OSError:
+            raise FirmwareInputUnavailable("firmware input unavailable") from None
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".firmware-stage-", dir=destination.parent) as td:
+            staged = pathlib.Path(td) / "firmware.image"
+            if local_file is not None:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                try:
+                    fd = os.open(local_file, flags)
+                    with os.fdopen(fd, "rb") as src:
+                        info = os.fstat(src.fileno())
+                        if not stat.S_ISREG(info.st_mode):
+                            raise FirmwareInputRejected("firmware input is not a regular file")
+                        if info.st_size != expected_size:
+                            raise FirmwareSizeMismatch("firmware size mismatch")
+                        remaining = expected_size
+                        with staged.open("xb") as dst:
+                            while remaining:
+                                chunk = src.read(min(1024 * 1024, remaining))
+                                if not chunk:
+                                    raise FirmwareSizeMismatch("firmware size mismatch")
+                                dst.write(chunk)
+                                remaining -= len(chunk)
+                            if src.read(1):
+                                raise FirmwareSizeMismatch("firmware size mismatch")
+                except FileNotFoundError:
+                    raise FirmwareInputUnavailable("firmware input unavailable") from None
+                except OSError:
+                    raise FirmwareInputUnavailable("firmware input unavailable") from None
+            else:
+                try:
+                    parsed = urllib.parse.urlsplit(url)
+                    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or parsed.query:
+                        raise FirmwareInputRejected("firmware URL must be a credential-free HTTPS URL")
+                except ValueError:
+                    raise FirmwareInputRejected("invalid firmware URL") from None
+                curl = shutil.which("curl")
+                if not curl:
+                    raise FirmwareTransportFailure("firmware transfer tool unavailable")
+                try:
+                    cp = _run([
+                        curl, "--fail", "--location", "--max-redirs", "5",
+                        "--proto", "=https", "--proto-redir", "=https",
+                        "--retry", "2", "--connect-timeout", "15", "--max-time", "120",
+                        "--max-filesize", str(expected_size), "--silent", "--show-error",
+                        "--write-out", "%{http_code}", "--output", str(staged),
+                        "--url", url,
+                    ], timeout=180)
+                except (OSError, subprocess.TimeoutExpired):
+                    raise FirmwareTransportFailure("firmware transfer failed") from None
+                status = (cp.stdout or "").strip()
+                if status == "404":
+                    raise FirmwareHTTPNotFound("firmware upstream HTTP not found")
+                if re.fullmatch(r"[45][0-9]{2}", status):
+                    raise FirmwareHTTPFailure("firmware upstream HTTP failure")
+                if cp.returncode == 63:
+                    raise FirmwareSizeMismatch("firmware transfer exceeded size pin")
+                if cp.returncode != 0:
+                    raise FirmwareTransportFailure("firmware transfer failed")
+                if status != "200":
+                    raise FirmwareHTTPFailure("firmware unexpected HTTP status")
+            exact = verify_exact_file(staged, expected_size=expected_size, expected_sha256=expected_sha256)
+            staged.chmod(0o600)
+            os.replace(staged, destination)
+            return exact
+    except OSError:
+        raise FirmwareInputUnavailable("firmware input or staging unavailable") from None
+
+
+def download_exact(
+    url: str, destination: pathlib.Path, *, expected_size: int, expected_sha256: str,
+) -> dict:
+    return acquire_exact(destination, url=url, expected_size=expected_size, expected_sha256=expected_sha256)
 
 
 def extract_outer(firmware: pathlib.Path, payload: pathlib.Path) -> list[str]:
@@ -547,9 +652,8 @@ def run_probe(args: argparse.Namespace) -> dict:
     for p in (firmware.parent, payload, roots_dir, scratch):
         p.mkdir(parents=True, exist_ok=True)
 
-    exact = download_exact(
-        args.firmware_url,
-        firmware,
+    exact = acquire_exact(
+        firmware, url=args.firmware_url, local_file=args.firmware_file,
         expected_size=args.expected_size,
         expected_sha256=args.expected_sha256,
     )
@@ -594,7 +698,7 @@ def run_probe(args: argparse.Namespace) -> dict:
         ),
         "oracleSatisfied": bool(execution["oracleSatisfied"]),
         "target": {
-            "kind": "public-runtime-download",
+            "kind": "explicit-local-file" if args.firmware_file else "public-runtime-download",
             "expectedBytes": args.expected_size,
             "expectedSha256": args.expected_sha256.lower(),
             "observedBytes": exact["bytes"],
@@ -623,7 +727,9 @@ def run_probe(args: argparse.Namespace) -> dict:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser()
-    p.add_argument("--firmware-url", required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--firmware-url")
+    source.add_argument("--firmware-file", type=pathlib.Path)
     p.add_argument("--expected-size", required=True, type=int)
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--work-dir", required=True)
