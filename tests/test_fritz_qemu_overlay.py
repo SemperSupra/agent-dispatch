@@ -66,6 +66,18 @@ class OverlayTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 overlay.load_manifest(p)
 
+    def test_stage_failure_cannot_disclose_exception_message(self):
+        def fail():
+            raise RuntimeError("secret internal exception message")
+        with self.assertRaises(overlay.StageFailure) as ctx:
+            overlay.checked("download", fail)
+        self.assertEqual(ctx.exception.stage, "download")
+        self.assertEqual(ctx.exception.reason, "RuntimeError")
+        self.assertNotIn("secret", str(ctx.exception))
+        with self.assertRaises(overlay.StageFailure) as ctx:
+            overlay.checked("unlisted", fail)
+        self.assertEqual(ctx.exception.stage, "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

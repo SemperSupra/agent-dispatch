@@ -77,5 +77,47 @@ class ConsumerContract(unittest.TestCase):
             with self.assertRaises(bridge.AdmissionError):
                 bridge.project(case, SOURCE)
 
+    def test_negative_allowlist_disallows_raw_error_leaks(self):
+        r = valid()
+        r["classification"], r["oracleSatisfied"] = "HARNESS_FAILURE", False
+        r["failure"] = {"stage": "download", "reason": "HTTPError"}
+        r["error"] = {"message": "private IP password"}
+        r["otherSecret"] = "sensitive"
+        out = bridge.project_failure(r, SOURCE)
+        self.assertEqual(out["assessment"]["harnessOracle"], "FAIL")
+        self.assertEqual(out["observer"]["class"], "harness-reported")
+        self.assertEqual(out["failure"], {"stage": "download", "reason": "HTTPError"})
+        self.assertNotIn("password", str(out))
+        self.assertNotIn("sensitive", str(out))
+        self.assertNotIn("observation", out)
+        with self.assertRaises(bridge.AdmissionError):
+            bridge.project(r, SOURCE)
+
+    def test_negative_rejects_mutation_unknown_stage_reason(self):
+        r = valid()
+        r["classification"], r["oracleSatisfied"] = "HARNESS_FAILURE", False
+        r["failure"] = {"stage": "guest_run", "reason": "Other"}
+        bridge.project_failure(r, SOURCE)
+        for field, val in (("stage", "../etc/shadow"), ("reason", "private secret")):
+            bad = copy.deepcopy(r)
+            bad["failure"][field] = val
+            with self.assertRaises(bridge.AdmissionError):
+                bridge.project_failure(bad, SOURCE)
+        r["safety"]["physicalRouterContact"] = True
+        with self.assertRaises(bridge.AdmissionError):
+            bridge.project_failure(r, SOURCE)
+
+    def test_negative_must_be_negative_and_correct_experiment(self):
+        r = valid()
+        with self.assertRaises(bridge.AdmissionError):
+            bridge.project_failure(r, SOURCE)
+        r["classification"], r["oracleSatisfied"] = "M1_OVERLAY_ORACLE_FAILURE", False
+        r["failure"] = {"stage": "guest_run", "reason": "OracleMismatch"}
+        bridge.project_failure(r, SOURCE)
+        r["experiment"] = "another"
+        with self.assertRaises(bridge.AdmissionError):
+            bridge.project_failure(r, SOURCE)
+
+
 if __name__ == "__main__":
     unittest.main()

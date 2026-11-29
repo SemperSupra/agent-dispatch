@@ -19,6 +19,18 @@ FALSE_SAFETY = (
     "routerMutationAuthorized", "externalNetworkRequiredForGuestExecution",
 )
 
+SAFE_STAGES = frozenset((
+    "manifest", "download", "outer_extract", "root_extract",
+    "root_select", "inventory", "overlay", "qemu_setup",
+    "guest_run", "unknown",
+))
+SAFE_REASONS = frozenset((
+    "FileNotFoundError", "PermissionError", "TimeoutExpired",
+    "CalledProcessError", "HTTPError", "URLError", "ValueError",
+    "OSError", "RuntimeError", "TypeError", "KeyError",
+    "OracleMismatch", "Other",
+))
+
 class AdmissionError(ValueError):
     pass
 
@@ -77,18 +89,72 @@ def project(r, source_sha):
                        "stockServiceExecution": "NOT_ESTABLISHED"},
     }
 
+def project_failure(r, source_sha):
+    """Publish a fixed-schema negative receipt; do not copy untrusted fields."""
+    if not isinstance(source_sha, str) or len(source_sha) != 40 or any(
+        c not in "0123456789abcdef" for c in source_sha
+    ):
+        raise AdmissionError("invalid source identity")
+    if not isinstance(r, dict) or r.get("schemaVersion") != 1 or (
+        r.get("experiment") != "fritz-instrumented-overlay-m1/v1"
+    ):
+        raise AdmissionError("invalid negative receipt")
+    if r.get("classification") not in ("HARNESS_FAILURE", "M1_OVERLAY_ORACLE_FAILURE"):
+        raise AdmissionError("unknown or positive classification")
+    if r.get("oracleSatisfied") is not False:
+        raise AdmissionError("negative receipt must deny qualification")
+    if not isinstance(r.get("safety"), dict) or not all(
+        r["safety"].get(k) is False for k in FALSE_SAFETY
+    ):
+        raise AdmissionError("missing or unsafe negative assertions")
+    failure = r.get("failure")
+    if not isinstance(failure, dict):
+        raise AdmissionError("missing failure stage")
+    stage, reason = failure.get("stage"), failure.get("reason")
+    if stage not in SAFE_STAGES or reason not in SAFE_REASONS:
+        raise AdmissionError("unallowlisted negative classification")
+    if r["classification"] == "M1_OVERLAY_ORACLE_FAILURE" and (
+        stage not in ("guest_run", "overlay") or reason != "OracleMismatch"
+    ):
+        raise AdmissionError("inconsistent oracle failure")
+    return {
+        "schema": "fritz.cre.consumer-evidence/1",
+        "sourceCommit": source_sha,
+        "subject": {"kind": "pinned-firmware-target", "model": "FRITZ!Box 7590",
+                    "fritzOs": "8.25", "expectedFirmwareSha256": EXACT_SHA},
+        "experiment": "fritz-instrumented-overlay-m1/v1",
+        "observer": {"producer": "fritz-m1-harness", "class": "harness-reported",
+                     "scope": "bounded failure classification only"},
+        "failure": {"stage": stage, "reason": reason},
+        "assessment": {"harnessOracle": "FAIL", "independentPhysicalValidation": "NOT_RUN",
+                       "nativeCRELiveSession": "NOT_CONNECTED",
+                       "routerMutationAuthority": "NONE",
+                       "stockServiceExecution": "NOT_ESTABLISHED"},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--producer-rc", required=True, type=int)
     args = parser.parse_args()
+    if args.producer_rc < 0 or args.producer_rc > 255:
+        parser.error("invalid producer exit code")
     inp = Path(args.input)
     if inp.stat().st_size > 1048576:
         parser.error("receipt exceeds 1 MiB")
-    receipt = project(json.loads(inp.read_text(encoding="utf-8")), args.source_sha)
+    raw = json.loads(inp.read_text(encoding="utf-8"))
+    if args.producer_rc == 0 and raw.get("oracleSatisfied") is True:
+        receipt = project(raw, args.source_sha)
+        result, rc = "PASS", 0
+    else:
+        receipt = project_failure(raw, args.source_sha)
+        result, rc = "FAIL", 2
     Path(args.output).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"schema": receipt["schema"], "result": "PASS"}))
+    print(json.dumps({"schema": receipt["schema"], "result": result}))
+    return rc
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

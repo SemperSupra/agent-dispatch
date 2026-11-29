@@ -14,3 +14,7 @@ Trust statements:
 - Independent FRITZ/CRE validation must bind its own exact source, process incarnation, event loss, and subject. This projection must not invent them.
 
 Next sequential milestone is an actual qualified Observatory/QEMU adapter producing externally observed process/service effects and one refused-effect receipt, followed by real-device read-only parity through the separate local lab authority.
+
+## R03 bounded negative outcome
+
+On failure the M1 producer now records only a fixed stage and exception category; arbitrary exception strings are discarded. The consumer accepts only typed stage/category and explicit safety assertions, then projects the failing status, the exact checked-out commit, and an *expected* firmware identity. It never treats failed acquisition as proven observed bytes. The workflow uploads only sanitized `cre.json` for both success and failure. It never publishes the raw `m1.json`, executable output, proprietary firmware, or extracted root.

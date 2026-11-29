@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/fritz-cre-evidence-bridge.yml'
       - 'scripts/fritz_cre_receipt.py'
+      - 'scripts/fritz_qemu_overlay.py'
+      - 'tests/test_fritz_qemu_overlay.py'
       - 'tests/test_fritz_cre_receipt.py'
       - 'docs/fritz-cre-evidence-bridge.md'
 permissions:
@@ -40,6 +42,7 @@ jobs:
           set -euo pipefail
           SOURCE_SHA="$(git rev-parse HEAD)"
           mkdir -p "${RUNNER_TEMP}/fritz-work" "${RUNNER_TEMP}/fritz-receipt"
+          set +e
           python3 scripts/fritz_qemu_overlay.py \
             --firmware-url 'https://download.avm.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
             --expected-size 42393600 \
@@ -47,12 +50,15 @@ jobs:
             --manifest fixtures/fritz-overlays/observability-v1/manifest.json \
             --work-dir "${RUNNER_TEMP}/fritz-work" \
             --receipt "${RUNNER_TEMP}/fritz-receipt/m1.json"
+          PRODUCER_RC="$?"
+          set -e
           python3 scripts/fritz_cre_receipt.py \
             --input "${RUNNER_TEMP}/fritz-receipt/m1.json" \
             --output "${RUNNER_TEMP}/fritz-receipt/cre.json" \
-            --source-sha "${SOURCE_SHA}"
-      - name: Upload sanitized CRE consumer evidence only
-        if: success()
+            --source-sha "${SOURCE_SHA}" \
+            --producer-rc "${PRODUCER_RC}"
+      - name: Upload sanitized CRE consumer outcome only
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fritz-cre-evidence-${{ github.run_attempt }}
