@@ -72,7 +72,7 @@ try:
  finally:os.close(fd)
  expect("KVM API usable",version==12,"API "+str(version))
  available=int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
-   if line.startswith("MemAvailable:"))*1024
+   if line.startswith("MemAvailable:")))*1024
  expect("enough current memory for 8GiB guest",available>=10*1024**3)
  disk=shutil.disk_usage("/").free
  expect("enough disposable disk before ISO",disk>=8*1024**3)
