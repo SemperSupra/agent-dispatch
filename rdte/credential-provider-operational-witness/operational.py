@@ -204,9 +204,11 @@ try:
     ok("client EKU present", "TLS Web Client Authentication" in text and "TLS Web Server Authentication" not in text)
     # Screenshot the actual unprivileged provider UI, not a private product.
     ui_env={**os.environ,"PROVIDER_PREVIEW_URL":URL}
-    subprocess.run(["node",str(Path(__file__).parent/"ui.mjs")],check=True,env=ui_env,
-                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+    subprocess.run(["node",str(Path(__file__).parent/"ui.mjs")],input=root_token,
+                   text=True,check=True,env=ui_env,stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL,timeout=40)
     ok("real OpenBao login UI screenshot captured", (out/"openbao-real-login.png").exists())
+    ok("real OpenBao authenticated UI screenshot captured", (out/"openbao-real-authenticated.png").exists())
     # Restart same file backend: availability drops until the *same* unseal key is supplied.
     stop_server()
     start_server(base)
