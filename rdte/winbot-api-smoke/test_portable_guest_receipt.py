@@ -17,6 +17,8 @@ class PortableGuestReceiptTests(unittest.TestCase):
         with zipfile.ZipFile(self.payload, "w") as archive:
             archive.writestr("python/python.exe", "synthetic-not-executable")
             archive.writestr("api/run_smoke.py", "synthetic-not-executable")
+            archive.writestr("python/python312._pth", "synthetic")
+            archive.writestr("packages/example.py", "synthetic")
         self.drain = self.root / "drain.exe"
         self.drain.write_bytes(b"synthetic-not-executable")
         self.output = self.root / "receipt.json"
@@ -76,6 +78,16 @@ class PortableGuestReceiptTests(unittest.TestCase):
         self.assertFalse(w.check_output("prefix " + w.API_MARKERS[0], [(w.API_MARKERS[0], 1)]))
         self.assertFalse(w.check_output((w.API_MARKERS[0] + "\n") * 2, [(w.API_MARKERS[0], 1)]))
         self.assertFalse(w.check_drain_output((w.DRAIN_MARKER + "\n") * 3))
+
+    def test_hash_matched_unsafe_archive_never_executes(self):
+        with zipfile.ZipFile(self.payload, "a") as archive:
+            archive.writestr("api/CON.txt", "synthetic")
+        self.args[1] = w.sha256(self.payload)
+        with patch.object(w, "native_windows", return_value=True), patch.object(w, "run_probe") as probe:
+            self.assertEqual(w.run(*self.args), 2)
+            probe.assert_not_called()
+        self.assertEqual(self.receipt()["first_failure"], "UNSAFE_WINDOWS_ZIP_PATH")
+        self.assertFalse(self.receipt()["windows_guest_api_pass"])
 
 
 if __name__ == "__main__":
