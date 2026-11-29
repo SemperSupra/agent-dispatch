@@ -1,0 +1,45 @@
+name: TrueNAS stock appliance cloud preflight
+
+on:
+  push:
+    branches: [exp/truenas-stock-appliance-preflight-20261129]
+    paths:
+      - '.github/workflows/truenas-stock-preflight.yml'
+      - 'rdte/truenas-stock-preflight/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/truenas-stock-preflight.yml'
+      - 'rdte/truenas-stock-preflight/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: truenas-stock-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stock-appliance-feasibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout only public stock preflight
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/truenas-stock-preflight
+      - name: Evaluate KVM, resources and official pinned ISO
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B preflight.py
+      - name: Preserve nonsecret capability evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-stock-appliance-capability
+          path: rdte/truenas-stock-preflight/results/preflight.json
+          if-no-files-found: error
+          retention-days: 7
