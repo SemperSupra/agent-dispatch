@@ -134,7 +134,7 @@ try:
    if pp.exists() and pp.stat().st_size>1024:break
    time.sleep(.1)
   if pp.exists() and pp.stat().st_size>1024:
-   name="truenas25.10.8-stock-boot-%02d.png"%index
+   name="truenas25.10.8-stock-installer-step-%02d.png"%index
    meta=make_png(pp,result_dir/name)
    report["screenshots"].append({"name":name,"elapsed_seconds":round(time.monotonic()-started,1),**meta})
   if index==2:
@@ -171,7 +171,7 @@ finally:
  if work is not None:
   shutil.rmtree(work,ignore_errors=True)
  report["cleanup"]="owned VM/ISO/temp disk destroyed"
- (result_dir/"stock-boot-report.json").write_text(json.dumps(report,indent=2)+"\n")
+ (result_dir/"stock-install-step-report.json").write_text(json.dumps(report,indent=2)+"\n")
  print(json.dumps({"result":report["result"],
   "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
