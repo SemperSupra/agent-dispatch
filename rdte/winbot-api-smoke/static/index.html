@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>WinBot · Connection and diagnostics</title>
+  <link rel="stylesheet" href="/ui/dashboard.css">
+  <script src="/ui/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="app-header">
+    <a class="brand" href="/ui/" aria-label="WinBot home"><span class="brand-mark" aria-hidden="true">W</span> WinBot</a>
+    <span class="header-label">Windows connection and diagnostics</span>
+    <span id="connection-badge" class="badge" data-state="disconnected">Disconnected</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="page-heading" aria-labelledby="page-title">
+      <div><p class="eyebrow">WORKSPACE</p><h1 id="page-title">WinBot diagnostics</h1>
+        <p class="lede">Check this Windows instance and inspect its API status.</p></div>
+      <button id="disconnect" class="button secondary" type="button" disabled>Disconnect</button>
+    </section>
+
+    <div class="workspace-grid">
+      <div class="main-column">
+        <section id="connection-card" class="card" aria-labelledby="connection-title">
+          <div class="card-heading"><h2 id="connection-title">Connection</h2><span class="caption">Current instance</span></div>
+          <p id="connection-origin" class="instance-origin"></p>
+          <form id="connection-form" autocomplete="off">
+            <label for="api-token">API token</label>
+            <div class="token-row"><input id="api-token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="token-help connection-message">
+              <button id="connect" class="button primary" type="submit">Connect</button></div>
+            <p id="token-help" class="help">Use the token configured for this WinBot instance. It stays in memory in this tab and is cleared when you disconnect or reload.</p>
+          </form>
+          <p id="connection-message" class="message" role="status" aria-live="polite" aria-atomic="true">Enter your API token to check the connection.</p>
+          <div class="connection-actions"><button id="refresh" class="button secondary" type="button" disabled>Check connection</button><span id="last-checked" class="caption">No check completed</span></div>
+        </section>
+
+        <section class="card" aria-labelledby="system-title">
+          <div class="card-heading"><h2 id="system-title">System status</h2><span id="health-badge" class="badge">Unknown</span></div>
+          <dl class="system-grid">
+            <div><dt>Windows instance</dt><dd id="hostname">Not observed</dd></div>
+            <div><dt>Operating system</dt><dd id="os-version">Not observed</dd></div>
+            <div><dt>Uptime</dt><dd id="uptime">Not observed</dd></div>
+            <div><dt>Observation</dt><dd id="observation">Connect to inspect</dd></div>
+          </dl>
+          <p id="health-detail" class="help">System health does not establish permission to control the desktop.</p>
+        </section>
+
+        <section class="card" aria-labelledby="api-title">
+          <div class="card-heading"><h2 id="api-title">API diagnostics</h2><span class="badge">Read only</span></div>
+          <p class="help">Inspect the authenticated endpoints available in this candidate.</p>
+          <form id="diagnostic-form">
+            <label for="api-path">Endpoint</label>
+            <div class="token-row"><select id="api-path" disabled><option value="/health">GET /health — system summary</option><option value="/version">GET /version — product versions</option><option value="/health/vnc">GET /health/vnc — desktop transport status</option></select><button id="inspect" class="button secondary" type="submit" disabled>Inspect</button></div>
+          </form>
+          <p id="diagnostic-status" class="message" role="status" aria-live="polite" aria-atomic="true">Connect before running a diagnostic.</p>
+          <pre id="api-response" tabindex="0" aria-label="Diagnostic response">No response requested.</pre>
+        </section>
+      </div>
+
+      <aside class="side-column" aria-label="Desktop availability">
+        <section class="card desktop-card" aria-labelledby="desktop-title">
+          <div class="card-heading"><h2 id="desktop-title">Windows desktop</h2></div>
+          <div class="desktop-placeholder" aria-hidden="true"><div class="screen-symbol"><span>W</span></div></div>
+          <p class="availability-label">Control unavailable</p>
+          <p id="desktop-reason">Desktop control is unavailable in this build. You can check this instance's connection and system status here.</p>
+          <button id="open-desktop" class="button secondary full-width" type="button" disabled aria-describedby="desktop-reason">Open desktop</button>
+          <p class="help">Input, screenshots, app launch, recording, restart, and shutdown remain disabled.</p>
+        </section>
+        <section class="card compact-card" aria-labelledby="available-title"><h2 id="available-title">Available here</h2><ul class="capability-list"><li>Authenticated health check</li><li>Product version inspection</li><li>Desktop transport diagnostics</li></ul><p class="help">A successful connection confirms API access. It does not enable desktop actions.</p></section>
+      </aside>
+    </div>
+    <noscript><p class="message error">JavaScript is required for this console. API access still requires an X-API-Key header.</p></noscript>
+  </main>
+  <footer>WinBot · Native Windows automation <span>Connection and diagnostics candidate</span></footer>
+</body>
+</html>
