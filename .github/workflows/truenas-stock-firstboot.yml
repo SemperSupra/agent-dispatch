@@ -33,6 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m py_compile stock_first_boot.py root_kvm.py
+          node --check browser_capture.cjs
           sudo -n python3 -B root_kvm.py
       - name: Install QEMU from stock public Ubuntu packages
         shell: bash
@@ -40,6 +41,12 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+      - name: Install pinned public Playwright browser driver, no browser download
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix rdte/truenas-stock-preflight install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          node -e 'require("./rdte/truenas-stock-preflight/node_modules/playwright-core")'
       - name: Actual stock ISO installed-disk first-login visual evidence
         working-directory: rdte/truenas-stock-preflight
         shell: bash
