@@ -1,0 +1,48 @@
+name: FRITZ verified local-file emulation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fritz-verified-local-file.yml'
+      - 'scripts/fritz_verified_local_file.py'
+permissions:
+  contents: read
+jobs:
+  offline-qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Checkout exact public Foundry adoption candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: SemperSupra/model-artifact-foundry
+          ref: 2c047cc4d30674af7fdc5359b224de390b80ed17
+          path: foundry-src
+          persist-credentials: false
+      - name: Install disposable-runner tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils curl qemu-user-static squashfs-tools
+      - name: Acquire exact public archive bytes once
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/local-file-work" "$RUNNER_TEMP/local-file-reports"
+          python3 scripts/fritz_verified_local_file.py prepare --work "$RUNNER_TEMP/local-file-work" --foundry "$GITHUB_WORKSPACE/foundry-src" --report "$RUNNER_TEMP/local-file-reports/prepare.json" --source-sha "$(git rev-parse HEAD)"
+      - name: Adopt and execute only from local file in disposable network namespace
+        run: |
+          set -euo pipefail
+          HOST_NS="$(readlink /proc/self/ns/net)"
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- python3 "$GITHUB_WORKSPACE/scripts/fritz_verified_local_file.py" emulate --work "$RUNNER_TEMP/local-file-work" --foundry "$GITHUB_WORKSPACE/foundry-src" --report "$RUNNER_TEMP/local-file-reports/emulate.json" --host-netns "$HOST_NS" --source-sha "$(git rev-parse HEAD)"
+      - name: Retain fixed metadata only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fritz-verified-local-file
+          path: |
+            ${{ runner.temp }}/local-file-reports/prepare.json
+            ${{ runner.temp }}/local-file-reports/emulate.json
+          if-no-files-found: error
+          retention-days: 7
