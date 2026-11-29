@@ -92,6 +92,7 @@ jobs:
           Read Register Should Equal
               [Arguments]    ${address}    ${expected}
               ${value}=    Execute Command    sysbus ReadDoubleWord ${address}
+              Log    RDTE_READ ${address} ${value}
               Should Be Equal As Integers    ${value}    ${expected}
           *** Test Cases ***
           Device Reset Clears Status And Queue Ready
@@ -121,6 +122,16 @@ jobs:
               Read Register Should Equal    0x0a000044    0
               Execute Command    sysbus WriteDoubleWord 0x0a000030 0
               Read Register Should Equal    0x0a000044    1
+          Absent Queue Ready Write Leaves Disabled Queue Zero
+              Create Bare Block
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              Read Register Should Equal    0x0a000044    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 1
+              Read Register Should Equal    0x0a000044    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000044 1
+              Read Register Should Equal    0x0a000044    0
+              Execute Command    sysbus WriteDoubleWord 0x0a000030 0
+              Read Register Should Equal    0x0a000044    0
           Absent Queue Max Read Sets Failed Until Reset
               Create Bare Block
               Read Register Should Equal    0x0a000070    0
@@ -132,7 +143,7 @@ jobs:
           ROBOT
           cp tests/unit-tests/rdte-mmio-block.robot "$out/fixture.robot"
           set +e
-          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$out/probe.time" timeout 240 ./renode-test -r "$out/robot" --keep-renode-output tests/unit-tests/rdte-mmio-block.robot > "$out/probe.log" 2>&1
+          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$out/probe.time" timeout 240 ./renode-test -r "$out/robot" --keep-renode-output --verbose tests/unit-tests/rdte-mmio-block.robot > "$out/probe.log" 2>&1
           rc=$?
           set -e
           printf '%s\n' "$rc" > "$out/probe.exit"
@@ -145,7 +156,7 @@ jobs:
               raise SystemExit(f'expected one aggregate Robot result, found {len(paths)}')
           root = ET.parse(paths[0]).getroot()
           rows = [(t.attrib.get('name'), t.find('status').attrib.get('status')) for t in root.iter('test')]
-          expected = {'Device Reset Clears Status And Queue Ready', 'Absent Queue Ready Write Does Not Change Queue Zero', 'Absent Queue Max Read Sets Failed Until Reset'}
+          expected = {'Device Reset Clears Status And Queue Ready', 'Absent Queue Ready Write Does Not Change Queue Zero', 'Absent Queue Ready Write Leaves Disabled Queue Zero', 'Absent Queue Max Read Sets Failed Until Reset'}
           (out / 'cases.json').write_text(json.dumps(rows, indent=2) + '\n')
           if len(rows) != len(expected) or {name for name, status in rows} != expected or any(status != 'PASS' for name, status in rows):
               raise SystemExit(f'not qualified: {rows!r}')
