@@ -54,30 +54,85 @@ def prepare(work):
 
 
 def trace_facts(text, path):
-    # Only fixed target open/read/write results. Never publish raw trace.
+    # Fixed target and stdout only; no paths, PIDs, descriptors, or operands
+    # are serialized. Unknown trace shapes never grant a match.
+    facts = {"bufferedReadBytes": 0, "stdoutWriteBytes": 0, "directBytes": 0,
+             "targetClosed": False, "ordered": True, "otherTransferSeen": False}
+    lines = text.splitlines()
     opens = []
-    for i, line in enumerate(text.splitlines()):
+    for i, line in enumerate(lines):
         m = re.match(r'^\s*(\d+)\s+(?:openat|open)\(.*?"' + re.escape(path) + r'".*?\)\s+=\s+(-?\d+)(?:\s+([A-Z0-9]+))?', line)
         if m:
             opens.append((i, m[1], int(m[2]), m[3]))
     if len(opens) != 1:
-        return False, False, "UNRESOLVED"
+        return False, False, "UNRESOLVED", "NONE", facts
     index, pid, fd, error = opens[0]
     if fd < 0:
-        return False, False, error if error in ("ENOENT", "EACCES") else "OTHER"
-    reads = writes = 0
-    for line in text.splitlines()[index + 1:]:
-        m = re.match(r'^\s*' + pid + r'\s+(read|write|close)\((\d+),?.*?\)\s+=\s+(-?\d+)', line)
+        return False, False, error if error in ("ENOENT", "EACCES") else "OTHER", "NONE", facts
+    if fd <= 2:
+        return True, False, "NONE", "NONE", facts
+    for line in lines[index + 1:]:
+        m = re.match(r'^\s*' + pid + r'\s+(read|readv|pread64|write|writev|close|sendfile|splice|copy_file_range)\((.*?)\)\s+=\s+(-?\d+)', line)
         if not m:
             continue
-        op, desc, result = m[1], int(m[2]), int(m[3])
-        if op == "close" and desc == fd:
-            break
-        if op == "read" and desc == fd and result > 0:
-            reads += result
-        if op == "write" and desc == 1 and result > 0:
-            writes += result
-    return True, reads == len(DATA) and writes == len(DATA), "NONE"
+        op, args, n = m[1], m[2], int(m[3])
+        first = re.match(r'^(\d+)(?:,|$)', args)
+        if not first:
+            continue
+        desc = int(first[1])
+        if op == "close" and desc == fd and n == 0:
+            facts["targetClosed"] = True
+        elif op in ("read", "readv", "pread64") and desc == fd and n > 0 and not facts["targetClosed"]:
+            facts["bufferedReadBytes"] += n
+        elif op in ("write", "writev") and desc == 1 and n > 0:
+            facts["stdoutWriteBytes"] += n
+            if facts["stdoutWriteBytes"] > facts["bufferedReadBytes"]:
+                facts["ordered"] = False
+        elif op == "sendfile" and n > 0:
+            pair = re.match(r'^(\d+),\s*(\d+),', args)
+            if pair and int(pair[1]) == 1 and int(pair[2]) == fd and not facts["targetClosed"]:
+                facts["directBytes"] += n
+            else:
+                facts["otherTransferSeen"] = True
+        elif op in ("splice", "copy_file_range") and n > 0:
+            facts["otherTransferSeen"] = True
+    # Require the exact bounded effect, target close, and a single supported
+    # transfer family. The independent stdout comparison remains mandatory.
+    size = len(DATA)
+    buffered = (facts["bufferedReadBytes"] == size and facts["stdoutWriteBytes"] == size
+                and facts["directBytes"] == 0 and facts["ordered"])
+    direct = (facts["directBytes"] == size and facts["bufferedReadBytes"] == 0
+              and facts["stdoutWriteBytes"] == 0)
+    closed = facts["targetClosed"] and not facts["otherTransferSeen"]
+    mode = "BUFFERED" if buffered and closed else "DIRECT" if direct and closed else "NONE"
+    for key in ("bufferedReadBytes", "stdoutWriteBytes", "directBytes"):
+        facts[key] = min(facts[key], size + 1)  # exact or greater-than-fixture, never arbitrary counts
+    return True, mode == "BUFFERED", "NONE", mode, facts
+
+
+def selftest():
+    n = len(DATA)
+    p = "/fixture/payload"
+    op = f'7 openat(AT_FDCWD, "{p}", O_RDONLY) = 3\n'
+    rd = f'7 read(3, ""..., 4096) = {n}\n'
+    wr = f'7 write(1, ""..., {n}) = {n}\n'
+    cl = '7 close(3) = 0\n'
+    direct = f'7 sendfile(1, 3, NULL, 4096) = {n}\n'
+    cases = [(op+rd+wr+cl, "BUFFERED"), (op+rd+cl+wr, "BUFFERED"),
+             (op+direct+cl, "DIRECT"), (op+rd.replace("7 ", "8 ", 1)+wr+cl, "NONE"),
+             (op+direct.replace("1, 3", "1, 4")+cl, "NONE"),
+             (op+rd+wr, "NONE"), (op+cl+rd+wr, "NONE"),
+             (op+wr+rd+cl, "NONE"), (op+rd+wr+direct+cl, "NONE"),
+             ("", "NONE")]
+    for raw, expected in cases:
+        if trace_facts(raw, p)[3] != expected:
+            raise ValueError("transfer selftest")
+    for err in ("ENOENT", "EACCES"):
+        result = trace_facts(op.replace("= 3", "= -1 "+err), p)
+        if result[:4] != (False, False, err, "NONE"):
+            raise ValueError("refusal selftest")
+    print("12 bounded trace controls passed")
+    return 0
 
 
 ERROR_CLASSES = ("NONE", "PTRACE_DENIED", "LOADER_PATH", "APPLET_MISSING", "PERMISSION", "SIGILL", "OTHER", "TIMEOUT")
@@ -149,7 +204,7 @@ def observe():
         trace = Path("/tmp") / (name + ".trace")
         capture = name != "discarded"
         cmd = ["strace", "-f", "-qq", "-s", "0",
-               "-e", "trace=open,openat,read,write,close,exit_group",
+               "-e", "trace=open,openat,read,readv,pread64,write,writev,close,sendfile,splice,copy_file_range,exit_group",
                "-o", str(trace) if capture else "/dev/null",
                QEMU, "-cpu", "24KEc", "-L", "/stock", "/stock/bin/busybox", "cat", path]
         try:
@@ -161,11 +216,11 @@ def observe():
         except subprocess.TimeoutExpired:
             exit_code, effect, err_class = -999, "UNKNOWN", "TIMEOUT"
         raw = trace.read_text(errors="replace") if capture and trace.is_file() else ""
-        opened, lineage, error = trace_facts(raw, path)
+        opened, lineage, error, transfer, facts = trace_facts(raw, path)
         trace.unlink(missing_ok=True)
         result.append({"case": name, "exitCode": exit_code, "receiver": effect,
                        "capture": capture, "stderrClass": err_class, "tracePresent": bool(raw),
-                       "targetOpened": opened, "readWriteLineage": lineage, "errno": error})
+                       "targetOpened": opened, "readWriteLineage": lineage, "errno": error, "transferWitness": transfer, "transferFacts": facts})
     print(json.dumps({"preflight": preflight(), "startup": startup_diagnostics(), "arms": result}, separators=(",", ":")))
 
 
@@ -217,7 +272,7 @@ def verify(work, observed, output, rc, source):
             raise ValueError("arms")
         safe = []
         for arm, (name, _) in zip(arms, CASES):
-            if not isinstance(arm, dict) or set(arm) != {"case", "exitCode", "receiver", "capture", "stderrClass", "tracePresent", "targetOpened", "readWriteLineage", "errno"}:
+            if not isinstance(arm, dict) or set(arm) != {"case", "exitCode", "receiver", "capture", "stderrClass", "tracePresent", "targetOpened", "readWriteLineage", "errno", "transferWitness", "transferFacts"}:
                 raise ValueError("shape")
             if arm["case"] != name or type(arm["exitCode"]) is not int or not -999 <= arm["exitCode"] <= 255:
                 raise ValueError("case")
@@ -225,8 +280,16 @@ def verify(work, observed, output, rc, source):
                 raise ValueError("enum")
             if any(type(arm[k]) is not bool for k in ("capture", "tracePresent", "targetOpened", "readWriteLineage")) or arm["capture"] != (name != "discarded"):
                 raise ValueError("bool")
+            facts = arm["transferFacts"]
+            if not isinstance(facts, dict) or set(facts) != {"bufferedReadBytes", "stdoutWriteBytes", "directBytes", "targetClosed", "ordered", "otherTransferSeen"} or any(type(facts[k]) is not int or not 0 <= facts[k] <= len(DATA) + 1 for k in ("bufferedReadBytes", "stdoutWriteBytes", "directBytes")) or any(type(facts[k]) is not bool for k in ("targetClosed", "ordered", "otherTransferSeen")):
+                raise ValueError("transfer facts")
+            if arm["transferWitness"] not in ("BUFFERED", "DIRECT", "NONE") or arm["readWriteLineage"] != (arm["transferWitness"] == "BUFFERED"):
+                raise ValueError("transfer witness")
+            buffered = facts["bufferedReadBytes"] == len(DATA) and facts["stdoutWriteBytes"] == len(DATA) and facts["directBytes"] == 0 and facts["ordered"]
+            direct = facts["directBytes"] == len(DATA) and facts["bufferedReadBytes"] == 0 and facts["stdoutWriteBytes"] == 0
+            qualified_transfer = facts["targetClosed"] and not facts["otherTransferSeen"] and ((buffered and arm["transferWitness"] == "BUFFERED") or (direct and arm["transferWitness"] == "DIRECT"))
             actual = arm["exitCode"] == 0 and arm["receiver"] == "EXACT"
-            match = actual and arm["capture"] and arm["tracePresent"] and arm["targetOpened"] and arm["readWriteLineage"]
+            match = actual and arm["capture"] and arm["tracePresent"] and arm["targetOpened"] and qualified_transfer
             expected_error = {"denied": "EACCES", "missing": "ENOENT"}.get(name)
             refused = expected_error is not None and arm["exitCode"] > 0 and arm["receiver"] == "EMPTY" and arm["capture"] and arm["tracePresent"] and not arm["targetOpened"] and arm["errno"] == expected_error
             outcome = "MATCH" if match else "REFUSED" if refused else "UNKNOWN"
@@ -243,6 +306,8 @@ def verify(work, observed, output, rc, source):
 
 def main():
     try:
+        if sys.argv[1] == "selftest":
+            return selftest()
         if sys.argv[1] == "prepare":
             prepare(Path(sys.argv[2]))
             return 0
