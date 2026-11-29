@@ -58,6 +58,8 @@ jobs:
             payload_sha256=''
             guest_api_pass=$false
             guest_api_process_stopped=$false
+            drain_binary_sha256=''
+            guest_job_drain_pass=$false
             winbot_mvp_accepted=$false
             cleanup_complete=$false
             first_failure=$null
@@ -157,6 +159,17 @@ jobs:
             $payloadSha=(Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant()
             Copy-Item -LiteralPath $payload -Destination 'T:\RDTE\winbot-api.zip' -ErrorAction Stop
             $receipt.payload_sha256=$payloadSha
+            $drainBinary='T:\RDTE\winbot-job-drain.test.exe'
+            Push-Location (Join-Path $env:GITHUB_WORKSPACE 'rdte\winbot-job-drain')
+            try {
+              $env:GOPROXY='off'
+              $env:GOSUMDB='off'
+              $env:GOTOOLCHAIN='local'
+              & go test -c -trimpath -o $drainBinary .
+              if ($LASTEXITCODE -ne 0) { throw 'WINBOT_JOB_DRAIN_BUILD_FAILED' }
+            } finally { Pop-Location }
+            $drainSha=(Get-FileHash -LiteralPath $drainBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+            $receipt.drain_binary_sha256=$drainSha
             $fixtureScript=@'
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path 'C:\RDTE' -Force -ErrorAction Stop | Out-Null
@@ -252,8 +265,8 @@ jobs:
             if (-not $receipt.powershell_direct_observed) { throw 'POWERSHELL_DIRECT_NOT_OBSERVED' }
             if (-not $receipt.first_logon_marker_observed) { throw 'FIRST_LOGON_MARKER_NOT_OBSERVED' }
             # Verify the staged archive inside the exact guest before executing it.
-            $guest=Invoke-Command -VMName $vmName -Credential $cred -ArgumentList $payloadSha -ErrorAction Stop -ScriptBlock {
-              param([string]$ExpectedSha)
+            $guest=Invoke-Command -VMName $vmName -Credential $cred -ArgumentList $payloadSha,$drainSha -ErrorAction Stop -ScriptBlock {
+              param([string]$ExpectedSha,[string]$ExpectedDrainSha)
               $ErrorActionPreference='Stop'
               $archive='C:\RDTE\winbot-api.zip'
               $root='C:\RDTE\winbot-api'
@@ -271,15 +284,27 @@ jobs:
                 $lines=@(Get-Content -LiteralPath $stdout)
                 if (-not ($lines -contains 'WINBOT_API_SMOKE_PASS: native Windows health, API key and control denial') -or
                     -not ($lines -contains 'WINBOT_API_SERVER_STOPPED')) { throw 'GUEST_SMOKE_RECEIPT_MISSING' }
-                [pscustomobject]@{schema='winbot-nested-api/guest-v1'; payload_sha256=$ExpectedSha; api_pass=$true; api_process_stopped=$true}
+                $drainBinary='C:\RDTE\winbot-job-drain.test.exe'
+                if ((Get-FileHash -LiteralPath $drainBinary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ExpectedDrainSha) {
+                  throw 'GUEST_DRAIN_BINARY_DIGEST_MISMATCH'
+                }
+                $drainStdout=Join-Path $root 'drain.stdout'
+                $drainStderr=Join-Path $root 'drain.stderr'
+                $drain=Start-Process -FilePath $drainBinary -ArgumentList '-test.run=^TestOwnedWindowsJobDrain$ -test.v -test.count=3 -test.timeout=60s' -RedirectStandardOutput $drainStdout -RedirectStandardError $drainStderr -PassThru -Wait
+                if ($drain.ExitCode -ne 0) { throw "GUEST_DRAIN_EXIT_$($drain.ExitCode)" }
+                $markers=@(Select-String -LiteralPath $drainStdout -SimpleMatch 'WINBOT_JOB_DRAIN_PASS: kernel drain and owned child exit observed')
+                if ($markers.Count -ne 3) { throw 'GUEST_DRAIN_RECEIPT_MISSING' }
+                [pscustomobject]@{schema='winbot-nested-api/guest-v1'; payload_sha256=$ExpectedSha; drain_binary_sha256=$ExpectedDrainSha; api_pass=$true; api_process_stopped=$true; job_drain_pass=$true}
               } finally { Pop-Location }
             }
             if ($guest.schema -ne 'winbot-nested-api/guest-v1' -or $guest.payload_sha256 -ne $payloadSha -or
-                $guest.api_pass -ne $true -or $guest.api_process_stopped -ne $true) {
+                $guest.api_pass -ne $true -or $guest.api_process_stopped -ne $true -or
+                $guest.drain_binary_sha256 -ne $drainSha -or $guest.job_drain_pass -ne $true) {
               throw 'WINBOT_GUEST_RECEIPT_REJECTED'
             }
             $receipt.guest_api_pass=$true
             $receipt.guest_api_process_stopped=$true
+            $receipt.guest_job_drain_pass=$true
           } catch {
             $receipt.first_failure=$_.Exception.Message
           } finally {
@@ -307,7 +332,7 @@ jobs:
           }
           if (-not $receipt.windows_heartbeat_observed -or -not $receipt.first_logon_marker_observed -or
               -not $receipt.powershell_direct_observed -or -not $receipt.cleanup_complete -or
-              -not $receipt.guest_api_pass -or -not $receipt.guest_api_process_stopped -or $receipt.first_failure) {
+              -not $receipt.guest_api_pass -or -not $receipt.guest_api_process_stopped -or -not $receipt.guest_job_drain_pass -or $receipt.first_failure) {
             throw "GUEST_BOOT_NOT_QUALIFIED: $($receipt.first_failure); cleanup=$($receipt.cleanup_error)"
           }
       - name: Preserve bounded guest boot evidence
@@ -341,7 +366,7 @@ jobs:
           for field in ("official_iso_hash_matched", "wimlib_hash_matched", "exact_owned_disk",
                         "first_logon_marker_observed", "powershell_direct_observed",
                         "windows_heartbeat_observed", "guest_api_pass", "guest_api_process_stopped",
-                        "cleanup_complete"):
+                        "guest_job_drain_pass", "cleanup_complete"):
               if receipt.get(field) is not True:
                   raise SystemExit(f"REQUIRED_EVIDENCE_MISSING: {field}")
           for field in ("guest_network_attached", "winbot_mvp_accepted"):
@@ -349,7 +374,9 @@ jobs:
                   raise SystemExit(f"UNEXPECTED_CAPABILITY_CLAIM: {field}")
           if not re.fullmatch(r"[0-9a-f]{64}", receipt.get("payload_sha256", "")):
               raise SystemExit("PAYLOAD_IDENTITY_MISSING")
+          if not re.fullmatch(r"[0-9a-f]{64}", receipt.get("drain_binary_sha256", "")):
+              raise SystemExit("DRAIN_BINARY_IDENTITY_MISSING")
           if receipt.get("first_failure") or receipt.get("cleanup_error"):
               raise SystemExit("FAILURE_PRESENT_IN_RECEIPT")
-          print("WINBOT_NESTED_API_AND_CLEANUP_PASS")
+          print("WINBOT_NESTED_API_DRAIN_AND_CLEANUP_PASS")
           PY
