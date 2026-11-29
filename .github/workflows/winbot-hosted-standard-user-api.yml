@@ -1,0 +1,48 @@
+name: WinBot hosted ordinary-user API witness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/winbot-api-smoke
+      - name: Verify the actual WinBot API under a standard-user token
+        working-directory: rdte/winbot-api-smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $id = [Guid]::NewGuid().ToString('N')
+          $archive = Join-Path $env:RUNNER_TEMP "winbot-standard-$id.zip"
+          $root = Join-Path $env:PUBLIC "winbot-standard-$id"
+          if (Test-Path -LiteralPath $root) { throw 'OWNED_PAYLOAD_PATH_COLLISION' }
+          $created = $false
+          try {
+            py -3.12 stage_offline_guest.py $archive
+            if ($LASTEXITCODE -ne 0) { throw 'PAYLOAD_STAGE_FAILED' }
+            New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+            $created = $true
+            Expand-Archive -LiteralPath $archive -DestinationPath $root
+            $receipt = & ./Invoke-HostedStandardUserApi.ps1 -ApiRoot $root
+            if ($receipt.standard_user_verified -ne $true -or
+                $receipt.standard_user_cleanup -ne $true -or
+                $receipt.api_pass -ne $true -or $receipt.api_process_stopped -ne $true) {
+              throw 'HOSTED_ORDINARY_WINBOT_RECEIPT_REJECTED'
+            }
+            Write-Output 'WINBOT_ORDINARY_API_PASS'
+          } finally {
+            if ($created) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+            if (Test-Path -LiteralPath $archive -PathType Leaf) { Remove-Item -LiteralPath $archive -Force }
+            if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $archive)) {
+              throw 'HOSTED_FIXTURE_CLEANUP_UNVERIFIED'
+            }
+            Write-Output 'WINBOT_ORDINARY_FIXTURE_REMOVED'
+          }
