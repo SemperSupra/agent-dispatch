@@ -16,6 +16,22 @@ test "$(git status --porcelain | wc -l)" -eq 0
 source_sha="$(git rev-parse HEAD)"
 test "${#source_sha}" -eq 40
 
+# Use the hosted runner's signed, configured Ubuntu mirror. In-image APT
+# over external HTTP/HTTPS was blocked by the runner network/certificate setup.
+# Stage only exact open-source QEMU and source-constructed MIPS test bytes.
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends qemu-user-static binutils-mips-linux-gnu
+install -d containers/cre-oci/.dist
+mips-linux-gnu-as -32 -mips32r2 -o "$work/fixture.o" containers/cre-oci/fixtures/mips-o32-r2.S
+mips-linux-gnu-ld -m elf32btsmip -static -e _start -o "$work/fixture-mips-o32" "$work/fixture.o"
+mips-linux-gnu-readelf -h "$work/fixture-mips-o32" | grep -q MIPS
+timeout --signal=TERM --kill-after=5s 25s /usr/bin/qemu-mips-static -cpu 24KEc "$work/fixture-mips-o32" | grep -Fxq 'CRE_QEMU_MIPS_O32_OK'
+cp /usr/bin/qemu-mips-static containers/cre-oci/.dist/qemu-mips-static
+cp "$work/fixture-mips-o32" containers/cre-oci/.dist/fixture-mips-o32
+cp /usr/share/doc/qemu-user-static/copyright containers/cre-oci/.dist/qemu-user-static.copyright
+sha256sum containers/cre-oci/.dist/qemu-mips-static containers/cre-oci/.dist/fixture-mips-o32 > containers/cre-oci/.dist/build-identities.txt
+dpkg-query -W -f='${Package} ${Version}\n' qemu-user-static binutils-mips-linux-gnu >> containers/cre-oci/.dist/build-identities.txt
+
 # This image family has no private source, proprietary guest material, or runtime secrets.
 timeout --signal=TERM --kill-after=10s 600s docker build --progress=plain -f containers/cre-oci/Dockerfile \
   --target core -t cre-oci-core-r0:preview .
