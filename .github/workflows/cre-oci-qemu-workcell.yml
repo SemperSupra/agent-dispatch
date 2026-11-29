@@ -1,0 +1,85 @@
+name: CRE OCI synthetic QEMU workcell (public free tier)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-oci-qemu-workcell.yml'
+      - 'containers/cre-oci/**'
+      - 'scripts/qualify_cre_oci.sh'
+      - 'scripts/verify_cre_oci.py'
+      - 'tests/test_cre_oci_verifier.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-oci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Independent source-neutral verifier refusal cases
+        run: python3 -m unittest -v tests/test_cre_oci_verifier.py
+      - name: Native Go core tests and vet (no OCI runtime required)
+        run: |
+          cd containers/cre-oci/core
+          go test -race -count=1 ./...
+          go vet ./...
+
+  build-run-export:
+    needs: contract
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build actual scratch images, run QEMU MIPS container, export and reload
+        run: bash scripts/qualify_cre_oci.sh
+      - name: Upload only public, loadable OCI-preview Docker image archives and bounded proof
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cre-oci-qemu-synthetic-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cre-oci/cre-oci-core-r0.tar.gz
+            ${{ runner.temp }}/cre-oci/cre-qemu-user-r0.tar.gz
+            ${{ runner.temp }}/cre-oci/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish source-neutral GHCR candidate images (branch-owned only)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'experiment/cre-oci-ghcr-r0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="candidate-${GITHUB_SHA:0:12}"
+          core="ghcr.io/sempersupra/cre-oci-core"
+          qemu="ghcr.io/sempersupra/cre-qemu-user"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag cre-oci-core-r0:preview "$core:$tag"
+          docker tag cre-qemu-user-r0:preview "$qemu:$tag"
+          docker push "$core:$tag"
+          docker push "$qemu:$tag"
+          docker image rm "$core:$tag" "$qemu:$tag"
+          docker pull "$core:$tag"
+          docker pull "$qemu:$tag"
+          opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --pids-limit 64 --memory 256m)
+          docker run "${opts[@]}" "$core:$tag" describe > "$RUNNER_TEMP/cre-oci/ghcr-core.json"
+          docker run "${opts[@]}" "$qemu:$tag" -cpu 24KEc /opt/cre/fixture-mips-o32 \
+            > "$RUNNER_TEMP/cre-oci/ghcr-mips.out"
+          grep -Fxq 'CRE_QEMU_MIPS_O32_OK' "$RUNNER_TEMP/cre-oci/ghcr-mips.out"
+          echo "CRE_GHCR_PREVIEW_PULL_RUN_PASS"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$core:$tag"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$qemu:$tag"
+          docker logout ghcr.io

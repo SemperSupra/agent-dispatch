@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Public-safe source-known OCI/QEMU proof. Never contacts a router.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RUNNER_TEMP:?required ephemeral runner}"
+work="${RUNNER_TEMP}/cre-oci"
+mkdir -p "$work"
+test "$(git status --porcelain | wc -l)" -eq 0
+source_sha="$(git rev-parse HEAD)"
+test "${#source_sha}" -eq 40
+
+# This image family has no private source, proprietary guest material, or runtime secrets.
+docker build --progress=plain -f containers/cre-oci/Dockerfile \
+  --target core -t cre-oci-core-r0:preview .
+docker build --progress=plain -f containers/cre-oci/Dockerfile \
+  --target qemu-user -t cre-qemu-user-r0:preview .
+
+safe_args=(
+  --rm --network none --read-only --cap-drop ALL
+  --security-opt no-new-privileges --user 65532:65532
+  --pids-limit 64 --memory 256m --cpus 1
+  --tmpfs /tmp:rw,nosuid,nodev,size=16m
+)
+docker run "${safe_args[@]}" cre-oci-core-r0:preview describe > "$work/core.json"
+docker run "${safe_args[@]}" \
+  cre-qemu-user-r0:preview -cpu 24KEc /opt/cre/fixture-mips-o32 \
+  > "$work/guest.stdout"
+docker run "${safe_args[@]}" --entrypoint /usr/local/bin/cre-oci \
+  cre-qemu-user-r0:preview sha256 /opt/cre/fixture-mips-o32 \
+  > "$work/guest-identity.json"
+
+# Deliberate refusal/negative control. Do not upload unrestricted QEMU stderr.
+set +e
+docker run "${safe_args[@]}" \
+  cre-qemu-user-r0:preview -cpu definitely-not-a-real-cpu /opt/cre/fixture-mips-o32 \
+  > "$work/bad.stdout" 2> "$work/bad.stderr"
+bad_rc="$?"
+docker run "${safe_args[@]}" \
+  cre-qemu-user-r0:preview -cpu 4Kc /opt/cre/fixture-mips-o32 \
+  > "$work/older.stdout" 2> "$work/older.stderr"
+older_rc="$?"
+set -e
+test "$bad_rc" -ne 0
+printf '%s\n' "$bad_rc" > "$work/bad-rc.txt"
+printf '%s\n' "$older_rc" > "$work/older-rc.txt"
+
+# Images are loadable archives for external evaluation even if GHCR publishing is refused.
+docker image inspect cre-oci-core-r0:preview cre-qemu-user-r0:preview > "$work/images.json"
+docker save -o "$work/cre-oci-core-r0.tar" cre-oci-core-r0:preview
+docker save -o "$work/cre-qemu-user-r0.tar" cre-qemu-user-r0:preview
+gzip -n -1 "$work/cre-oci-core-r0.tar"
+gzip -n -1 "$work/cre-qemu-user-r0.tar"
+test -s "$work/cre-oci-core-r0.tar.gz"
+test -s "$work/cre-qemu-user-r0.tar.gz"
+
+# Actual round-trip from the exported files, not only an in-memory build.
+docker image rm cre-oci-core-r0:preview cre-qemu-user-r0:preview
+docker load -i "$work/cre-oci-core-r0.tar.gz" > /dev/null
+docker load -i "$work/cre-qemu-user-r0.tar.gz" > /dev/null
+docker run "${safe_args[@]}" cre-oci-core-r0:preview describe > "$work/replayed-core.json"
+docker run "${safe_args[@]}" \
+  cre-qemu-user-r0:preview -cpu 24KEc /opt/cre/fixture-mips-o32 \
+  > "$work/replayed-guest.stdout"
+
+python3 scripts/verify_cre_oci.py make "$work" "$source_sha" "${GITHUB_RUN_ID:-local}"
+python3 scripts/verify_cre_oci.py verify "$work/receipt.json"
+sha256sum "$work/"*.tar.gz
+echo "CRE_OCI_REAL_CONTAINER_AND_MIPS_PASS"
