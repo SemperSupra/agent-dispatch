@@ -6,6 +6,8 @@ import re
 import sys
 
 IMAGE = "ghcr.io/sempersupra/cre-oci-core@sha256:6a8d17a3690c00e36507cdd257d474de5ab6c0b8d566c02780a6e13516689c0d"
+QEMU_IMAGE = "ghcr.io/sempersupra/cre-qemu-user@sha256:f5031870779da08d88b50fa2e7c42719e325825e846bf5ce28bbf8f3742731a0"
+MIPS_MARKER = b"CRE_QEMU_MIPS_O32_OK\\n"
 SHA40 = re.compile(r"^[a-f0-9]{40}$")
 SHA64 = re.compile(r"^[a-f0-9]{64}$")
 
@@ -47,7 +49,7 @@ def inspect_constraints(body, owner, should_own):
     return cid
 
 
-def produce(work, source_sha, run_id, pull_class, refusal_rc):
+def produce(work, source_sha, run_id, pull_class, refusal_rc, qemu_pull_class):
     w = pathlib.Path(work)
     if not SHA40.fullmatch(source_sha) or not str(run_id).isdigit() or len(str(run_id)) > 30:
         raise Refusal("source/run identity missing")
@@ -77,6 +79,31 @@ def produce(work, source_sha, run_id, pull_class, refusal_rc):
         raise Refusal("body did not exit normally")
     if after.get("State", {}).get("Status") != "created":
         raise Refusal("foreign body changed")
+    if qemu_pull_class not in (
+        "ANONYMOUS_PULL_PASS", "AUTHENTICATED_PULL_PASS_AFTER_ANONYMOUS_UNAVAILABLE",
+    ):
+        raise Refusal("QEMU image source not qualified")
+    qi = singleton(read_json(w / "qemu-image.json"))
+    qb = singleton(read_json(w / "qemu-after.json"))
+    if QEMU_IMAGE not in (qi.get("RepoDigests") or []) or qi.get("Id") != qb.get("Image"):
+        raise Refusal("QEMU immutable digest/container image mismatch")
+    if not SHA64.fullmatch(qb.get("Id", "")) or qb["Id"] in (owned_id, foreign_id):
+        raise Refusal("QEMU body identity missing or reused")
+    qhost = qb.get("HostConfig", {})
+    if (qb.get("Config", {}).get("User") != "65532:65532"
+        or qhost.get("NetworkMode") != "none"
+        or qhost.get("ReadonlyRootfs") is not True
+        or qhost.get("CapDrop") != ["ALL"]
+        or qhost.get("PidsLimit") != 64 or qhost.get("Memory") != 256 * 1024 * 1024
+        or "no-new-privileges" not in qhost.get("SecurityOpt", [])
+        or qb.get("Config", {}).get("Labels", {}).get("cre.oci.owner") != owner):
+        raise Refusal("QEMU container escaped restrictive profile")
+    qstate = qb.get("State", {})
+    if (qstate.get("Status") != "exited" or qstate.get("ExitCode") != 0
+        or qstate.get("OOMKilled") is not False):
+        raise Refusal("QEMU guest process outcome not qualified")
+    if (w / "qemu-body.stdout").read_bytes() != MIPS_MARKER:
+        raise Refusal("actual MIPS guest output differs")
     output = read_json(w / "body.json")
     if (output.get("schema") != "cre.oci.capabilities/1"
         or output.get("effects") != "NONE"
@@ -88,6 +115,12 @@ def produce(work, source_sha, run_id, pull_class, refusal_rc):
         "sourceCommit": source_sha,
         "workflowRunId": str(run_id),
         "imageRef": IMAGE,
+        "qemuImageRef": QEMU_IMAGE,
+        "qemuGhcrPullClass": qemu_pull_class,
+        "qemuBodyId": qb["Id"],
+        "qemuGuestExecution": "NATIVE_MIPS32R2_USERMODE_EXIT_0",
+        "qemuContainerAbsentAfterProviderInventory": True,
+        "qemuNotPhysicalCPUProof": True,
         "ghcrPullClass": pull_class,
         "provider": "github-hosted-docker",
         "actor": "NOT_A_REAL_REASONING_AGENT",
@@ -116,6 +149,16 @@ def verify(r):
         raise Refusal("unknown receipt")
     if not SHA40.fullmatch(r.get("sourceCommit", "")) or r.get("imageRef") != IMAGE:
         raise Refusal("source/immutable image identity missing")
+    if r.get("qemuImageRef") != QEMU_IMAGE or r.get("qemuGuestExecution") != "NATIVE_MIPS32R2_USERMODE_EXIT_0":
+        raise Refusal("QEMU exact image and guest proof absent")
+    if not SHA64.fullmatch(r.get("qemuBodyId", "")):
+        raise Refusal("QEMU body ID missing")
+    if r.get("qemuContainerAbsentAfterProviderInventory") is not True or r.get("qemuNotPhysicalCPUProof") is not True:
+        raise Refusal("QEMU retirement/identity overclaim")
+    if r.get("qemuGhcrPullClass") not in (
+        "ANONYMOUS_PULL_PASS", "AUTHENTICATED_PULL_PASS_AFTER_ANONYMOUS_UNAVAILABLE",
+    ):
+        raise Refusal("QEMU GHCR access missing")
     if r.get("ghcrPullClass") not in (
         "ANONYMOUS_PULL_PASS", "AUTHENTICATED_PULL_PASS_AFTER_ANONYMOUS_UNAVAILABLE",
     ):
@@ -142,8 +185,8 @@ def verify(r):
 
 
 def main(args):
-    if len(args) == 6 and args[0] == "make":
-        item = produce(args[1], args[2], args[3], args[4], int(args[5]))
+    if len(args) == 7 and args[0] == "make":
+        item = produce(args[1], args[2], args[3], args[4], int(args[5]), args[6])
         pathlib.Path(args[1], "receipt.json").write_text(
             json.dumps(item, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(verify(item), sort_keys=True))

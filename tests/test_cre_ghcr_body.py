@@ -13,6 +13,12 @@ def valid():
         "schema": "cre.oci.monitored-body-synthetic/1",
         "sourceCommit": "a" * 40,
         "imageRef": m.IMAGE,
+        "qemuImageRef": m.QEMU_IMAGE,
+        "qemuGhcrPullClass": "ANONYMOUS_PULL_PASS",
+        "qemuBodyId": "d" * 64,
+        "qemuGuestExecution": "NATIVE_MIPS32R2_USERMODE_EXIT_0",
+        "qemuContainerAbsentAfterProviderInventory": True,
+        "qemuNotPhysicalCPUProof": True,
         "ghcrPullClass": "ANONYMOUS_PULL_PASS",
         "execution": "EXTERNAL_PROVIDER_EXIT_0",
         "retirementScope": "EXACT_OWNED_DOCKER_CONTAINER_ONLY",
@@ -57,6 +63,21 @@ class BodyContract(unittest.TestCase):
                          ("sourceCommit", "a" * 39), ("imageRef", "latest"),
                          ("retirementScope", "HOST_ALL_PROCESSES_ABSENT"),
                          ("runtimeCredentialOrLease", "ACTIVE")):
+            with self.subTest(field=key):
+                r = valid()
+                r[key] = val
+                with self.assertRaises(m.Refusal):
+                    m.verify(r)
+
+    def test_qemu_scope_and_retirement(self):
+        for key, val in (
+            ("qemuGhcrPullClass", "UNVERIFIED"),
+            ("qemuImageRef", "latest"),
+            ("qemuBodyId", "bad"),
+            ("qemuGuestExecution", "SIMULATED_PASS"),
+            ("qemuContainerAbsentAfterProviderInventory", False),
+            ("qemuNotPhysicalCPUProof", False),
+        ):
             with self.subTest(field=key):
                 r = valid()
                 r[key] = val
