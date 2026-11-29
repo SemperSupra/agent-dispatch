@@ -47,16 +47,16 @@ def make_png(ppm:Path,png:Path):
  scan=b"".join(b"\0"+raw[i*w*3:(i+1)*w*3] for i in range(h))
  png.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
                  chunk(b"IDAT",zlib.compress(scan,6))+chunk(b"IEND",b""))
- # HLIB R01 first failure (run46264532258): the actual stock 800x600
- # auth-method PNG differs from verified run46260349853 in only 16 RGB
- # pixels at x296:304, y366:368 (a terminal cursor blinking in OK).
- # Preserve the full unmodified PNG SHA for provenance; additionally
- # compute a gated stable digest that masks only those exact 8x2 pixels.
- # The rest of the ENTIRE screen, including option selection, must match.
+ # Observed first failures on actual public runs 46264532258 and
+ # 46265577431 isolate a blinking 8x2 text cursor at x296:304 on
+ # auth-method UI and x304:312 on Legacy Boot UI (both y366:368).
+ # Preserve full PNG SHA. Normalize ONLY this observed 16x2 region
+ # and require the remaining 479968 RGB pixels to match the verified
+ # stage-specific entire-screen reference digest before sending keys.
  stable=bytearray(raw)
  if (w,h)==(800,600):
   for y in range(366,368):
-   lo=(y*w+296)*3;hi=(y*w+304)*3
+   lo=(y*w+296)*3;hi=(y*w+312)*3
    stable[lo:hi]=b"\0"*(hi-lo)
  return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest(),
          "cursor_masked_rgb_sha256":hashlib.sha256(stable).hexdigest()}
@@ -192,7 +192,7 @@ try:
    # Independent source reviewer visually inspected screenshot 07 from
    # GHA 46260349853. Stop if this auth-method screen differs in any byte.
    expect("exact previously verified authentication-method screenshot",
-          report["screenshots"][6]["cursor_masked_rgb_sha256"]=="51e4a3d899db7faa3e971826187dbfd54ced3b6a36921ad01b4dbdca00297cf7")
+          report["screenshots"][6]["cursor_masked_rgb_sha256"]=="84855ae51970730e0227f7e6429e06d9864f0f433d3463ea8176b26a02f9ea2b")
    # Stock installer offers one nonsecret/no-password option:
    # "Configure using Web UI". Only advance to the next screen and capture.
    for command in ("sendkey down","sendkey ret"):
@@ -208,7 +208,7 @@ try:
    # No as the second action. QEMU is intentionally SeaBIOS (not UEFI),
    # and the single attached boot disk is the fresh run-owned qcow2.
    expect("exact observed Legacy Boot options before install",
-          report["screenshots"][7]["cursor_masked_rgb_sha256"]=="b767385bc733f5f992c040e3b594994b00fd8855893cad26924490dc85b74547")
+          report["screenshots"][7]["cursor_masked_rgb_sha256"]=="7accef15e6822bd50e1c0367d172e96984bbf56f2470fe37b55a8a3c266663f0")
    for command in ("sendkey right","sendkey ret"):
     reply=hmp(monitor,command)
     if any(k in reply.lower() for k in ("error","failed","not found")):
