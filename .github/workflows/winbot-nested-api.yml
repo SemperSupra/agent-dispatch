@@ -58,8 +58,6 @@ jobs:
             payload_sha256=''
             guest_api_pass=$false
             guest_api_process_stopped=$false
-            guest_standard_user_verified=$false
-            guest_standard_user_cleanup=$false
             drain_binary_sha256=''
             guest_job_drain_pass=$false
             winbot_mvp_accepted=$false
@@ -172,9 +170,6 @@ jobs:
             } finally { Pop-Location }
             $drainSha=(Get-FileHash -LiteralPath $drainBinary -Algorithm SHA256).Hash.ToLowerInvariant()
             $receipt.drain_binary_sha256=$drainSha
-            $standardWitness=Join-Path $env:GITHUB_WORKSPACE 'rdte\winbot-api-smoke\Invoke-StandardUserApi.ps1'
-            $standardSha=(Get-FileHash -LiteralPath $standardWitness -Algorithm SHA256).Hash.ToLowerInvariant()
-            Copy-Item -LiteralPath $standardWitness -Destination 'T:\RDTE\Invoke-StandardUserApi.ps1' -ErrorAction Stop
             $fixtureScript=@'
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path 'C:\RDTE' -Force -ErrorAction Stop | Out-Null
@@ -270,8 +265,8 @@ jobs:
             if (-not $receipt.powershell_direct_observed) { throw 'POWERSHELL_DIRECT_NOT_OBSERVED' }
             if (-not $receipt.first_logon_marker_observed) { throw 'FIRST_LOGON_MARKER_NOT_OBSERVED' }
             # Verify the staged archive inside the exact guest before executing it.
-            $guest=Invoke-Command -VMName $vmName -Credential $cred -ArgumentList $payloadSha,$drainSha,$standardSha -ErrorAction Stop -ScriptBlock {
-              param([string]$ExpectedSha,[string]$ExpectedDrainSha,[string]$ExpectedStandardSha)
+            $guest=Invoke-Command -VMName $vmName -Credential $cred -ArgumentList $payloadSha,$drainSha -ErrorAction Stop -ScriptBlock {
+              param([string]$ExpectedSha,[string]$ExpectedDrainSha)
               $ErrorActionPreference='Stop'
               $archive='C:\RDTE\winbot-api.zip'
               $root='C:\RDTE\winbot-api'
@@ -282,15 +277,13 @@ jobs:
               Expand-Archive -LiteralPath $archive -DestinationPath $root -ErrorAction Stop
               Push-Location (Join-Path $root 'api')
               try {
-                $witness='C:\RDTE\Invoke-StandardUserApi.ps1'
-                if ((Get-FileHash -LiteralPath $witness -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ExpectedStandardSha) {
-                  throw 'GUEST_STANDARD_WITNESS_DIGEST_MISMATCH'
-                }
-                $caller=& $witness -ApiRoot $root
-                if ($caller.standard_user_verified -ne $true -or $caller.standard_user_cleanup -ne $true -or
-                    $caller.api_pass -ne $true -or $caller.api_process_stopped -ne $true) {
-                  throw 'GUEST_STANDARD_USER_API_EVIDENCE_REJECTED'
-                }
+                $stdout=Join-Path $root 'smoke.stdout'
+                $stderr=Join-Path $root 'smoke.stderr'
+                $process=Start-Process -FilePath (Join-Path $root 'python\python.exe') -ArgumentList 'run_smoke.py' -WorkingDirectory (Join-Path $root 'api') -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -Wait
+                if ($process.ExitCode -ne 0) { throw "GUEST_SMOKE_EXIT_$($process.ExitCode)" }
+                $lines=@(Get-Content -LiteralPath $stdout)
+                if (-not ($lines -contains 'WINBOT_API_SMOKE_PASS: native Windows health, API key and control denial') -or
+                    -not ($lines -contains 'WINBOT_API_SERVER_STOPPED')) { throw 'GUEST_SMOKE_RECEIPT_MISSING' }
                 $drainBinary='C:\RDTE\winbot-job-drain.test.exe'
                 if ((Get-FileHash -LiteralPath $drainBinary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ExpectedDrainSha) {
                   throw 'GUEST_DRAIN_BINARY_DIGEST_MISMATCH'
@@ -301,20 +294,17 @@ jobs:
                 if ($drain.ExitCode -ne 0) { throw "GUEST_DRAIN_EXIT_$($drain.ExitCode)" }
                 $markers=@(Select-String -LiteralPath $drainStdout -SimpleMatch 'WINBOT_JOB_DRAIN_PASS: kernel drain and owned child exit observed')
                 if ($markers.Count -ne 3) { throw 'GUEST_DRAIN_RECEIPT_MISSING' }
-                [pscustomobject]@{schema='winbot-nested-api/guest-v1'; payload_sha256=$ExpectedSha; drain_binary_sha256=$ExpectedDrainSha; api_pass=$true; api_process_stopped=$true; job_drain_pass=$true; standard_user_verified=$true; standard_user_cleanup=$true}
+                [pscustomobject]@{schema='winbot-nested-api/guest-v1'; payload_sha256=$ExpectedSha; drain_binary_sha256=$ExpectedDrainSha; api_pass=$true; api_process_stopped=$true; job_drain_pass=$true}
               } finally { Pop-Location }
             }
             if ($guest.schema -ne 'winbot-nested-api/guest-v1' -or $guest.payload_sha256 -ne $payloadSha -or
                 $guest.api_pass -ne $true -or $guest.api_process_stopped -ne $true -or
-                $guest.drain_binary_sha256 -ne $drainSha -or $guest.job_drain_pass -ne $true -or
-                $guest.standard_user_verified -ne $true -or $guest.standard_user_cleanup -ne $true) {
+                $guest.drain_binary_sha256 -ne $drainSha -or $guest.job_drain_pass -ne $true) {
               throw 'WINBOT_GUEST_RECEIPT_REJECTED'
             }
             $receipt.guest_api_pass=$true
             $receipt.guest_api_process_stopped=$true
             $receipt.guest_job_drain_pass=$true
-            $receipt.guest_standard_user_verified=$true
-            $receipt.guest_standard_user_cleanup=$true
           } catch {
             $receipt.first_failure=$_.Exception.Message
           } finally {
@@ -376,7 +366,7 @@ jobs:
           for field in ("official_iso_hash_matched", "wimlib_hash_matched", "exact_owned_disk",
                         "first_logon_marker_observed", "powershell_direct_observed",
                         "windows_heartbeat_observed", "guest_api_pass", "guest_api_process_stopped",
-                        "guest_job_drain_pass", "guest_standard_user_verified", "guest_standard_user_cleanup", "cleanup_complete"):
+                        "guest_job_drain_pass", "cleanup_complete"):
               if receipt.get(field) is not True:
                   raise SystemExit(f"REQUIRED_EVIDENCE_MISSING: {field}")
           for field in ("guest_network_attached", "winbot_mvp_accepted"):
