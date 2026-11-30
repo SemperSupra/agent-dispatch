@@ -66,7 +66,7 @@ jobs:
           bad=(o/'synthetic-invalid-header.bin').read_bytes()
           for name,fixture,expect in [('zero',None,bytes(len(good))),('malformed','synthetic-invalid-header.bin',bad),('empty-synthetic','synthetic-empty-header.bin',good),('empty-repeat','synthetic-empty-header.bin',good)]:
               sock=pathlib.Path('qmp-'+name+'.sock')
-              args=['qemu-system-aarch64','-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-serial','file:out/'+name+'.serial','-nic','none','-no-reboot','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','out/shared-memory-reference.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              args=['qemu-system-aarch64','-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-serial','file:out/'+name+'.serial','-nic','none','-action','reboot=reset,shutdown=poweroff','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','out/shared-memory-reference.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
               if fixture:args+=['-device','loader,file=out/'+fixture+',addr=0x81c60000,force-raw=on']
               events=[];r={'name':name,'argv':args}
               with (o/(name+'.stderr')).open('wb') as err:
@@ -99,6 +99,8 @@ jobs:
                               return dest.read_bytes()
                           before=dump('before')
                           assert 'return' in cmd('system_reset')
+                          while not any(e.get('event')=='RESET' for e in events):recv()
+                          assert not cmd('query-status')['return']['running']
                           after=dump('after-reset')
                           r.update({'before_sha256':hashlib.sha256(before).hexdigest(),'after_sha256':hashlib.sha256(after).hexdigest(),'bytes_match':before==expect==after,'magic_observed':before[4:8].hex(),'synthetic_magic_match':before[4:8]==good[4:8]})
                           assert 'return' in cmd('cont')
