@@ -25,31 +25,49 @@ def probe(mib):
            "-serial", "none", "-S", "-qtest", "stdio"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
-    records = []
+    records, lines = [], []
+    exited_before_cleanup = None
     try:
         for request in ("readl 0x70006014", "writel 0x70006004 0x00000001",
                         "readl 0x70006004"):
             if proc.poll() is not None:
-                raise RuntimeError(f"tegrax1 process terminated {proc.returncode}")
+                raise RuntimeError(f"tegrax1 process terminated before request: {proc.returncode}")
             proc.stdin.write(request + "\n")
             proc.stdin.flush()
-            with selectors.DefaultSelector() as sel:
-                sel.register(proc.stdout, selectors.EVENT_READ)
-                if not sel.select(timeout=12):
-                    raise RuntimeError("qtest response timeout: " + request)
-            response = proc.stdout.readline().strip()
-            if not response.startswith("OK"):
-                raise RuntimeError("qtest rejected command: " + response)
-            records.append({"command": request, "response": response})
+            for attempt in range(8):
+                with selectors.DefaultSelector() as sel:
+                    sel.register(proc.stdout, selectors.EVENT_READ)
+                    if not sel.select(timeout=12):
+                        raise RuntimeError(f"qtest timeout command={request} child={proc.poll()}")
+                raw = proc.stdout.readline()
+                lines.append({"request": request, "line": repr(raw)})
+                if raw == "":
+                    raise RuntimeError(f"qtest EOF command={request} child_exit={proc.poll()}")
+                response = raw.strip()
+                if not response:
+                    continue
+                if not response.startswith("OK"):
+                    raise RuntimeError(f"qtest non-OK command={request}: {response[:300]}")
+                records.append({"command": request, "response": response})
+                break
+            else:
+                raise RuntimeError("qtest produced only empty lines for " + request)
     finally:
-        if proc.poll() is None:
+        exited_before_cleanup = proc.poll()
+        if exited_before_cleanup is None:
             proc.terminate()
         try:
             _, err = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
             _, err = proc.communicate(timeout=5)
-        (OUT / "qemu-stderr.txt").write_text(err[-16000:])
+        (OUT / f"qemu-stderr-{mib}.txt").write_text(err[-16000:])
+        (OUT / f"qtest-{mib}-trace.json").write_text(json.dumps({
+            "command": cmd, "lines": lines,
+            "exited_before_cleanup": exited_before_cleanup,
+            "final_returncode": proc.returncode,
+            "stderr_tail": err[-1000:]
+        }, indent=2) + "\n")
     if len(records) != 3 or not re.search("0x[0-9a-fA-F]+", records[0]["response"]):
         raise RuntimeError("No real MMIO read response on T210 UART status register")
     return records
