@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cre-jfl-r20-disk-root.yml'
       - 'qualification/cre_jfl_r20/disk_root_qualify.py'
+      - 'qualification/cre_jfl_r20/disk_root_init.go'
       - 'qualification/cre_jfl_r19/sd_witness.go'
       - 'qualification/cre_jfl_r19/sd_cre_witness.py'
 permissions:
@@ -35,7 +36,7 @@ jobs:
           run-id: 46358419375
           github-token: ${{ github.token }}
           path: kernel
-      - name: Compile R19 original Go ARM64 read-only SD guest PID1 from exact source
+      - name: Compile original Go ARM64 disk-root PID1 directly, not initramfs probe
         env:
           GO111MODULE: 'off'
           CGO_ENABLED: '0'
@@ -48,7 +49,7 @@ jobs:
           mkdir -p stage out
           test "$(go env GOVERSION)" = 'go1.24.4'
           go build -trimpath -ldflags='-s -w -buildid=' \
-            -o stage/sd-guest-init qualification/cre_jfl_r19/sd_witness.go
+            -o stage/sd-guest-init qualification/cre_jfl_r20/disk_root_init.go
           test -s stage/sd-guest-init
       - name: Actual block-root boot positive / missing device / mutated host-marker negatives
         run: |
