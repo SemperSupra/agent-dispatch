@@ -1,0 +1,42 @@
+name: CRE JFL R3 exact QEMU binary audio replay
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-audio-replay.yml'
+      - 'qualification/cre_jfl_r3/audio_replay.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  donor-executable-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact previous public QEMU executable artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify executable provenance and installed dependencies
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          sha256sum replay/tegra-qemu-system-aarch64
+          test "$(cut -d' ' -f1 replay/executable-sha256.txt)" = \
+               "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)"
+          test "$(cat replay/donor-commit.txt)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          mkdir -p out
+          replay/tegra-qemu-system-aarch64 --version | tee out/qemu-version.txt
+      - name: Native UART transport with and without null audio backend
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r3/audio_replay.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r3-audio-replay-verdict
+          path: out/
+          retention-days: 7
