@@ -30,7 +30,7 @@ CCSR=GPU+0x00800000
 BAR1_BASE_REGISTER=GPU+0x2254
 USERD_GP_PUT=GPU+0x01000000+35*4
 USERD_GP_GET=GPU+0x01000000+34*4
-SYNCPOINT=0x50000000+0xF80+4  # channel0, syncpoint index 1
+SYNCPOINT=0x50000000+0x2100+0xF80+4  # X1 channel sync aperture 0x2100 + syncpt reg 0xf80, syncpoint index 1
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -122,7 +122,7 @@ def trial():
             # Control probe: direct Host1x syncpoint CPU increment. If it works,
             # the unsatisfied result is upstream in GPU channel/GMMU/command decoding.
             direct_before=rd(SYNCPOINT)
-            wr(0x50000000+0xF60,0x2)
+            wr(0x50000000+0x2100+0xF60,0x2)
             direct_after=rd(SYNCPOINT)
             raise RuntimeError("GPU FIFO missing host1x effect: before=%#x gpu_final=%#x direct_before=%#x direct_after=%#x userd_get=%#x userd_put=%#x ccsr=%#x bar1=%#x"%(initial,final,direct_before,direct_after,gp_get,rd(USERD_GP_PUT),rd(CCSR),rd(BAR1_BASE_REGISTER)))
         if gp_get!=1:
