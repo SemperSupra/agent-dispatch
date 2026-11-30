@@ -1,0 +1,71 @@
+name: CRE JFL R3 original BPMP test firmware build
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cre-jfl-r3-bpmp-firmware.yml
+      - qualification/cre_jfl_r3/bpmp_witness.S
+permissions:
+  contents: read
+jobs:
+  bpmp-assembly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble original ARM7TDMI test firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y binutils-arm-none-eabi
+          mkdir -p out
+          arm-none-eabi-as -mcpu=arm7tdmi -o out/bpmp-witness.o qualification/cre_jfl_r3/bpmp_witness.S
+          arm-none-eabi-ld -Ttext=0x40010000 -nostdlib -e _start -o out/bpmp-witness.elf out/bpmp-witness.o
+          arm-none-eabi-objcopy -O binary out/bpmp-witness.elf out/bpmp-witness.bin
+          arm-none-eabi-objdump -d out/bpmp-witness.elf > out/disassembly.txt
+          arm-none-eabi-readelf -h out/bpmp-witness.elf > out/elf-header.txt
+          sha256sum out/bpmp-witness.bin > out/binary-sha256.txt
+      - name: Verify positive and intentionally altered negative control
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+          source=pathlib.Path("qualification/cre_jfl_r3/bpmp_witness.S")
+          target=pathlib.Path("out/bpmp-witness.bin")
+          blob=target.read_bytes()
+          marker=b"\x31\x4c\x46\x4a"  # 0x4a464c31 little endian
+          def qualify(b):
+              return len(b)>12 and len(b)<4096 and marker in b and any(b)
+          valid=qualify(blob)
+          corrupted=blob.replace(marker,b"\x00"*4)
+          negative=not qualify(corrupted)
+          hdr=pathlib.Path("out/elf-header.txt").read_text()
+          addr=subprocess.run(["arm-none-eabi-nm","-n","out/bpmp-witness.elf"],text=True,capture_output=True,check=True).stdout
+          entry="40010000" in addr.lower() and "Machine:                           ARM" in hdr
+          verdict={
+            "schema":"cre.jfl.bpmp-build/1",
+            "fidelity":"F0_SYNTHETIC_BINARY_BUILD_ONLY",
+            "provenance":"original synthetic code, not NVIDIA firmware",
+            "expected_model":"yellows8/tegra_qemu, ARM7TDMI BPMP, IRAM bootloader path",
+            "donor_revision":"1e835d58bbf9ad818047ceba2257f1dcbda3911b",
+            "expected_load_address":"0x40010000",
+            "expected_marker_address":"0x40011000",
+            "marker_word":"0x4a464c31",
+            "bytes":len(blob),
+            "source_sha256":hashlib.sha256(source.read_bytes()).hexdigest(),
+            "binary_sha256":hashlib.sha256(blob).hexdigest(),
+            "positive":valid and entry,
+            "negative_corrupt_marker":negative,
+            "executed_in_qemu":False,
+            "executed_on_physical_jetson":False,
+            "pass":valid and negative and entry
+          }
+          pathlib.Path("out/verdict.json").write_text(json.dumps(verdict,indent=2)+"\n")
+          print(json.dumps(verdict,indent=2))
+          if not verdict["pass"]:sys.exit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r3-synthetic-bpmp
+          path: out/
+          retention-days: 7
