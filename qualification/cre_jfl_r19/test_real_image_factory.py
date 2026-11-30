@@ -72,11 +72,14 @@ def make_synthetic_image(root,image):
     cmd(["fdisk","-l",str(image)],timeout=30)
 
 def read_mount(image,callback):
-    # Real guestmount/native FUSE/libguestfs; do NOT monkeypatch.
+    # Real kernel loopback EXT4 read-only mount; no mock libguestfs. The
+    # source is a single-partition original synthetic MBR image, never a
+    # physical /dev/sdX target or real NVIDIA vendor payload.
     with tempfile.TemporaryDirectory(prefix="jfl-r19-ro-mount-") as m:
-        cmd(["guestmount","-a",str(image),"-m","/dev/sda1","--ro",m],timeout=100)
+        options="loop,offset="+str(START*SECTOR)+",sizelimit="+str(PART_BYTES)+",ro,nosuid,nodev,noexec"
+        cmd(["mount","-t","ext4","-o",options,str(image),m],timeout=60)
         try:return callback(Path(m))
-        finally:cmd(["guestunmount",m],timeout=100)
+        finally:cmd(["umount",m],timeout=60)
 
 def assert_stock(root):
     if (root/"boot/Image").read_bytes()!=SOURCE_BYTES:
@@ -121,7 +124,7 @@ def main():
                 beacon=a.arm64_beacon,collector=a.collector,
                 controller_ip="127.0.0.1",controller_port=45881,
                 private_host_dir=private,app_partition="/dev/sda1",
-                apply=False,ack="",root_mount=None
+                apply=False,ack="",root_mount=None,mount_backend="kernel-loop"
             )
             dry=factory.factory(ns)
             if not dry["pass"] or derived.exists() or private.exists():
@@ -175,12 +178,13 @@ def main():
                 raise RuntimeError("Already deployed image overwrite not refused")
             verdict.update({
                 "pass":True,
-                "fidelity":"REAL_SYNTHETIC_MBR_EXT4_GUESTMOUNT_AND_REMOUNT_NOT_NVIDIA",
+                "fidelity":"REAL_SYNTHETIC_MBR_EXT4_KERNEL_LOOP_MOUNT_AND_REMOUNT_NOT_NVIDIA",
                 "actual_mbr_partition_table_built":True,
                 "actual_ext4_app_partition_modified":True,
-                "actual_libguestfs_guestmount_executed":True,
-                "real_guestmount_readwrite_applied":True,
-                "real_guestmount_readonly_verification":True,
+                "actual_libguestfs_guestmount_executed":False,
+                "real_kernel_loopback_ext4_mount_executed":True,
+                "real_loopback_readwrite_applied":True,
+                "real_loopback_readonly_verification":True,
                 "original_source_disk_hash_unchanged":True,
                 "new_private_output_file_created":True,
                 "derived_disk_different_sha256":True,
