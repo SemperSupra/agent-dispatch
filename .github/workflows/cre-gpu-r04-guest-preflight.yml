@@ -1,0 +1,50 @@
+name: CRE GPU R04 fail-closed synthetic nvgpu guest initialization and protection preflight
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r04-guest-preflight.yml"
+      - "qualification/cre_gpu_r04/guest_probe/**"
+permissions:
+  contents: read
+jobs:
+  bounded-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model state-machine and hostile control tests
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -race -v -count=1 ./qualification/cre_gpu_r04/guest_probe
+          GO111MODULE=off go vet ./qualification/cre_gpu_r04/guest_probe
+      - name: Execute original synthetic nvgpu guest-driver control model
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r04/guest_probe/main.go -out out
+          test -s out/guest-preflight.json
+      - name: Independently inspect requested-versus-observed CRE and protection evidence
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          x=json.loads(pathlib.Path("out/guest-preflight.json").read_text())
+          assert x["schema"]=="cre.gpu.r04.synthetic-nvgpu-preflight/1"
+          assert x["live_CRE_control"] is False
+          assert x["driver_ioctl_numbers_implemented"] is False
+          assert x["backend_admitted"] is False
+          assert len(x["results"])==8
+          assert x["results"]["nominal"]["FinalVerdict"]=="REFUSED_EXECUTION_BACKEND_NOT_ADMITTED"
+          for name,r in x["results"].items():
+              assert r["HostMemoryWrites"] == 0 and r["ExecutedIOCTLs"] == 0
+              assert not r["PhysicalGPUObserved"] and not r["GuestDriverInitialized"]
+              assert r["Events"][-1]["Status"]=="DENIED"
+              assert all(not e["ObservedHostEffect"] and not e["GuestDriverExecuted"] and not e["CREAuthorized"] for e in r["Events"])
+          print("INDEPENDENT_GUEST_PROTECTION_PREFLIGHT_PASS eight receipts; zero unauthorized effects")
+          PY
+      - name: Retain only deterministic synthetic results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r04-guest-nvgpu-preflight
+          path: out/guest-preflight.json
+          retention-days: 7
