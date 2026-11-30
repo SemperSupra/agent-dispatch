@@ -30,14 +30,19 @@ def git(root):
         raise RuntimeError("Cannot read pinned GPL source revision "+p.stderr[-220:])
     return p.stdout.strip()
 
+def check_revision(name,actual):
+    if name not in PINS or actual!=PINS[name]:
+        raise RuntimeError("Unapproved source revision: "+name)
+
+def check_board_id(source):
+    if "NVIDIA Jetson Nano Developer Kit" not in source or "nvidia,p3450-0000" not in source:
+        raise RuntimeError("Wrong Nano board model/compatible")
+
 def memory_node(root):
     path=root/DT
     blob=path.read_bytes()
     src=blob.decode("utf-8")
-    if "NVIDIA Jetson Nano Developer Kit" not in src:
-        raise RuntimeError("Wrong Nano device-tree model")
-    if "nvidia,p3450-0000" not in src:
-        raise RuntimeError("Wrong Nano device-tree compatible")
+    check_board_id(src)
     region=re.search(r"memory@80000000\s*\{(.*?)\};",src,re.S)
     cells=re.search(r"reg\s*=\s*<([^>]+)>",region.group(1)) if region else None
     if cells is None:
@@ -86,6 +91,13 @@ def scan_source(root,parts,name):
             "source_examples":examples,
             "diagnostic_fidelity":"F0_CANDIDATE_SOURCE_ONLY"}
 
+def refuses(fn):
+    try:
+        fn()
+    except (ValueError,RuntimeError):
+        return True
+    return False
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for arg in ("uboot","qemu","linux","out"):
@@ -99,9 +111,8 @@ def main():
             "proprietary_source_identity_recovered":False,
             "source_code_modified":False}
     try:
-        for k,pin in PINS.items():
-            if git(getattr(a,k))!=pin:
-                raise RuntimeError("Unapproved source revision: "+k)
+        for k in PINS:
+            check_revision(k,git(getattr(a,k)))
         dts=memory_node(a.linux)
         ub=scan_source(a.uboot,["arch/arm/mach-tegra","board/nvidia/p3450-0000"],"uboot")
         qm=scan_source(a.qemu,["hw/arm/tegra2"],"qemu")
@@ -114,9 +125,9 @@ def main():
              "u_boot_reported_gib":8,
              "no_prompt_through_host_seconds":6},
           "negative_controls":{
-             "pin_mismatch_refusal":all(k+"-changed"!=v for k,v in PINS.items()),
-             "wrong_board_refusal":"NVIDIA AGX Xavier"!="NVIDIA Jetson Nano Developer Kit",
-             "no_physical_parity_inferred":True},
+             "pin_mismatch_refusal":refuses(lambda:check_revision("linux","0"*40)),
+             "wrong_board_refusal":refuses(lambda:check_board_id("NVIDIA AGX Xavier Developer Kit nvidia,tegra194")),
+             "no_physical_parity_inferred":result["physical_jetson_measured"] is False},
           "next_native_gate":"Instrument source-local U-Boot DRAM initialization and emulated Tegra memory-controller readbacks with independent positive/negative real QTest witnesses"})
         lines=["# Source-only Nano DRAM discrepancy investigation (F0)","",
           "Pinned GPL Nano Linux v6.12 DTS default memory = 4GiB from 0x80000000.",
