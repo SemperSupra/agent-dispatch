@@ -1,0 +1,51 @@
+name: CRE JFL R12 GPL Nano owner-controlled kernel and DTB build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-nano-linux.yml'
+      - 'qualification/cre_jfl_r12/nano_linux_build_receipt.py'
+permissions:
+  contents: read
+jobs:
+  nano-mainline-source-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install public AArch64 cross-compiler and Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bc bison flex \
+            make build-essential libssl-dev libelf-dev device-tree-compiler
+      - name: Acquire exact GPL Linux v6.12 upstream source
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --filter=blob:none --branch v6.12 https://github.com/torvalds/linux.git linux
+          test "$(git -C linux rev-parse HEAD)" = adc218676eef25575469234709c2d87185ca223a
+          test -s linux/COPYING
+          test -s linux/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000.dts
+      - name: Build real Linux AArch64 Image + Nano DTB from owner-controlled config
+        run: |
+          set -euo pipefail
+          make -C linux O=build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          linux/scripts/config --file linux/build/.config --set-str LOCALVERSION '-jfl-mvp-r12'
+          make -C linux O=build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C linux O=build -j2 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs
+          test -s linux/build/arch/arm64/boot/Image
+          test -s linux/build/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000.dtb
+      - name: Verify exact compiled ARM64 image, Nano compatible, and license/source provenance
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r12/nano_linux_build_receipt.py
+          python3 qualification/cre_jfl_r12/nano_linux_build_receipt.py --source linux --build linux/build --out out
+          test -s out/verdict.json
+      - name: Retain source-build products and exact machine verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          path: out/
+          retention-days: 7
