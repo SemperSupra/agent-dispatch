@@ -121,11 +121,14 @@ def admitted_stock_root(root,user):
         raise ValueError("existing local user must be provisioned first: "+user)
     try:uid=int(found[0][2])
     except ValueError:raise ValueError("unexpected local user UID")
-    if uid<1000 or uid>65000 or not (root/"home"/user).is_dir():
+    try:gid=int(found[0][3])
+    except ValueError:raise ValueError("unexpected local user GID")
+    if (uid<1000 or uid>65000 or gid<1000 or gid>65000 or
+        not (root/"home"/user).is_dir()):
         raise ValueError("local user/home not admitted")
     if not (root/"usr/bin/python3").exists() and not (root/"usr/bin/python3").is_symlink():
         raise ValueError("stock rootfs lacks required Python 3")
-    return {"l4t_release_head":release.splitlines()[0][:100],"username":user,"uid":uid,
+    return {"l4t_release_head":release.splitlines()[0][:100],"username":user,"uid":uid,"gid":gid,
             "stock_extlinux_intact":True}
 
 def public_key(path):
@@ -248,8 +251,15 @@ def provision(args):
             if target.exists() or target.is_symlink():
                 raise ValueError("Unexpected systemd activation link already exists")
             target.symlink_to(unit)
+        inventory_dir=path_inside(root,root/"var/lib/jfl-hil")
+        inventory_dir.mkdir(parents=True,exist_ok=True)
+        os.chmod(inventory_dir,0o700)
         sshdir.mkdir(mode=0o700,parents=True,exist_ok=True)
         os.chmod(sshdir,0o700)
+        if os.geteuid()==0:
+            os.chown(sshdir,stock["uid"],stock["gid"])
+        elif sshdir.stat().st_uid!=stock["uid"]:
+            raise ValueError("SSH directory requires root ownership correction; apply with sudo")
         if authorized.exists():
             existing=authorized.read_bytes()
             if owner not in existing.splitlines(keepends=True):
@@ -259,6 +269,10 @@ def provision(args):
         else:
             safe_write(root,("home/"+args.user+"/.ssh/authorized_keys"),owner,0o600)
         os.chmod(authorized,0o600)
+        if os.geteuid()==0:
+            os.chown(authorized,stock["uid"],stock["gid"])
+        elif authorized.stat().st_uid!=stock["uid"]:
+            raise ValueError("SSH key file ownership requires sudo on mounted rootfs")
         # Controller is explicitly local only. Enroll via pinned SSH host key
         # in a subsequent offline pairing step; never accept TOFU or send secrets
         # to GitHub Actions.
