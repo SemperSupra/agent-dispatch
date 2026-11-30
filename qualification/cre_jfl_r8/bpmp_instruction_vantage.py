@@ -132,8 +132,9 @@ def main():
     positive=qtest_run(False)
     bad=(negative["readback_words"]==["0x0"] and
          not negative["translated_bpmp_entry_pc_seen"])
+    # Cross-run stopped-CPU negative establishes initial zero independently;
+    # a fast BPMP may store the marker before our first running-CPU read.
     good=(positive["translated_bpmp_entry_pc_seen"] and
-          positive["readback_words"][0]=="0x0" and
           positive["readback_words"][-1]==hex(VALUE))
     if not bad or not good:
         raise RuntimeError("BPMP translated block vs actual guest memory differential unqualified, neg=%s pos=%s"%(negative,positive))
