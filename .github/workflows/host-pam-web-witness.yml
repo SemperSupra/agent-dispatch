@@ -1,0 +1,67 @@
+name: Live PAM protected HTTPS browser witness
+
+on:
+  push:
+    branches:
+      - exp/host-native-auth-witness-20261129
+    paths:
+      - '.github/workflows/host-pam-web-witness.yml'
+      - 'rdte/host-native-auth-witness/protected-web.py'
+      - 'rdte/host-native-auth-witness/web-browser.mjs'
+      - 'rdte/host-native-auth-witness/web/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/host-pam-web-witness.yml'
+      - 'rdte/host-native-auth-witness/protected-web.py'
+      - 'rdte/host-native-auth-witness/web-browser.mjs'
+      - 'rdte/host-native-auth-witness/web/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-pam-protected-https-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-pam-protected-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout public synthetic service only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/host-native-auth-witness
+      - name: Verify isolated hosted runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          openssl version
+          node --version
+          command -v google-chrome
+          test -f rdte/host-native-auth-witness/protected-web.py
+      - name: Install pinned public real-browser harness
+        working-directory: rdte/host-native-auth-witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.54.2
+      - name: Run PAM-backed HTTPS app with real Chrome
+        working-directory: rdte/host-native-auth-witness
+        shell: bash
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=CHROME_BIN python3 -B protected-web.py
+      - name: Upload real native auth browser screenshots and receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: real-pam-protected-web-browser-evidence
+          path: rdte/host-native-auth-witness/results/
+          retention-days: 7
+          if-no-files-found: error
