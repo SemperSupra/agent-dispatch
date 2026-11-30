@@ -1,6 +1,6 @@
 # Nano R32.7.6 nvgpu source-only MAF intake
 
-Owner: [private MAF #40](https://github.com/SemperSupra/model-artifact-foundry-private/issues/40) and [GPU R02 #27](https://github.com/mark-e-deyoung/ghidra-tools/issues/27). This is an original *public-source metadata+local Foundry candidate* probe on a standard public GitHub-hosted runner. Not a new registry/downloader.
+Owner: existing private MAF #40 and [GPU R02 #27](https://github.com/mark-e-deyoung/ghidra-tools/issues/27). This is an original *public-source metadata+local Foundry candidate* probe on a standard public GitHub-hosted runner. Not a new registry/downloader.
 
 Exact publicly mirrored NVIDIA nvgpu branch: [OE4T/linux-nvgpu](https://github.com/OE4T/linux-nvgpu/tree/l4t/l4t-r32.7.6) at commit 7fbefcbf4b39643ab414454e6e4154865b333757. The nine-donor R02 census is a separate source-only precedent. These eight R03 files are individual GPL-2.0 and MIT source references for the L4T 32.7.6 GPU UAPI, ioctl, channel, address-space, TSG and GM20B device model. The real NVIDIA original R32.7.6 public_sources.tbz2 archive has **not** been acquired or independently compared to this mirror.
 
