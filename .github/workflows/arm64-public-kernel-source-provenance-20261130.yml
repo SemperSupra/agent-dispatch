@@ -1,0 +1,73 @@
+name: ARM64 public kernel source provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-public-kernel-source-provenance-20261130.yml'
+permissions:
+  contents: read
+jobs:
+  source-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and verify exact public upstream commit
+        env:
+          PIN: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 --filter=blob:none origin "$PIN"
+          git -C upstream update-ref refs/heads/pinned FETCH_HEAD
+          git -C upstream symbolic-ref HEAD refs/heads/pinned
+          test "$(git -C upstream rev-parse HEAD)" = "$PIN"
+          git -C upstream ls-tree -r HEAD > out/upstream-tree.txt
+      - name: Preserve public board-source subset and deterministic identity receipts
+        env:
+          PIN: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tarfile
+          root = pathlib.Path("upstream")
+          out = pathlib.Path("out")
+          def git(*args):
+              return subprocess.check_output(["git", "-C", str(root), *args])
+          pin = os.environ["PIN"]
+          assert git("rev-parse","HEAD").decode().strip() == pin
+          names = git("ls-tree","-r","--name-only","-z","HEAD").decode().split("\0")
+          config = "arch/arm64/configs/vendor/oculus_eureka_defconfig"
+          assert config in names
+          selected = sorted(p for p in names if p in ("COPYING","Makefile",config) or p.startswith("LICENSES/") or
+              (("eureka" in p.lower() or "anorak" in p.lower()) and
+               (p.endswith((".dts",".dtsi",".h",".c",".txt",".yaml",".mk")) or p.endswith("/Makefile"))))
+          assert "COPYING" in selected
+          assert any(p.endswith((".dts",".dtsi")) for p in selected), "No matching board-source files; do not infer board topology"
+          archive = out / "public-board-source.tar.gz"
+          with archive.open("wb") as f:
+              subprocess.run(["git","-C",str(root),"archive","--format=tar.gz","HEAD",*selected],stdout=f,check=True)
+          rows = []
+          with tarfile.open(archive, "r:gz") as t:
+              for m in t.getmembers():
+                  if m.isfile():
+                      data=t.extractfile(m).read()
+                      rows.append({"path":m.name,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+          assert len(rows) > 3
+          assert any(r["path"] == config for r in rows)
+          assert "eureka" in git("show","HEAD:"+config).decode()
+          sha=hashlib.sha256(archive.read_bytes()).hexdigest()
+          receipt={"source":"https://github.com/facebookincubator/oculus-linux-kernel","commit":pin,
+                   "tree":git("rev-parse","HEAD^{tree}").decode().strip(),
+                   "archive_sha256":sha,"archive_bytes":archive.stat().st_size,
+                   "files":rows,"scope":"selected publicly published board source and license notices, not full kernel, OTA, executable, or runtime proof"}
+          (out/"source-receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          print("selected",len(rows),"archive sha256",sha,"bytes",archive.stat().st_size)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-public-kernel-source-provenance
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
