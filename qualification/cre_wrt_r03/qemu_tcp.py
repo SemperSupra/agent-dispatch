@@ -71,8 +71,11 @@ try:
         err = None
         for attempt in range(20):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=3) as response:
-                    got = response.read(1024)
+                with socket.create_connection(("127.0.0.1", PORT), timeout=3) as peer:
+                    peer.settimeout(3)
+                    peer.sendall(MARKER)
+                    peer.shutdown(socket.SHUT_WR)
+                    got = peer.recv(1024)
                 break
             except Exception as e:
                 err = repr(e)
