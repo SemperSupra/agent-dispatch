@@ -1,0 +1,65 @@
+name: CRE GPU R04 authentic nvgpu AArch64 ioctl value and layout check
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r04-arm64-ioctl.yml"
+      - "qualification/cre_gpu_r04/abi_native/**"
+permissions:
+  contents: read
+jobs:
+  native-aarch64-ioctl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install public GNU AArch64 compiler and user-mode emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu qemu-user binutils-aarch64-linux-gnu libc6-dev-arm64-cross
+          aarch64-linux-gnu-gcc --version | head -n 1
+          qemu-aarch64 --version | head -n 1
+      - name: Reacquire exact verified public GPL source with existing merged intake
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r03/nvgpu/source_intake.go -out working
+          test -s working/source-files/include/uapi/linux/nvgpu.h
+          test -s working/source-intake.json
+      - name: Compile and execute authentic AArch64 UAPI reference code
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -I working/source-files/include/uapi \
+            qualification/cre_gpu_r04/abi_native/reference.c -o out/nvgpu-abi-arm64
+          readelf -h out/nvgpu-abi-arm64 | tee out/arm64-elf-header.txt
+          readelf -h out/nvgpu-abi-arm64 | grep -q AArch64
+          qemu-aarch64 out/nvgpu-abi-arm64 | tee out/nvgpu-ioctls-native.txt
+          test "$(wc -l < out/nvgpu-ioctls-native.txt)" -eq 6
+      - name: Independently derive _IOC values and exercise falsification controls
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r04/abi_native/verify.py \
+            --header working/source-files/include/uapi/linux/nvgpu.h \
+            --native out/nvgpu-ioctls-native.txt --out out
+          python3 - <<'PY'
+          import json, pathlib
+          x=json.loads(pathlib.Path("out/aarch64-ioctl-abi.json").read_text())
+          assert x["schema"]=="cre.gpu.r04.nvgpu-aarch64-ioctl/1"
+          assert len(x["linux_aarch64_ioctl_records"]) == 6
+          assert x["changed_number_refused"] and x["missing_source_ioctl_refused"]
+          assert not x["guest_nvgpu_driver_executed"] and not x["physical_jetson_observed"]
+          assert not x["ioctl_backend_implemented"]
+          for r in x["linux_aarch64_ioctl_records"].values():
+              assert r["numeric_ioctl"] == ((r["direction"]<<30)|(r["argument_bytes_aarch64"]<<16)|(r["type"]<<8)|r["number"])
+          print("INDEPENDENT_ARM64_UAPI_CRITIC_PASS 6 authentic AArch64 results")
+          PY
+      - name: Retain bounded ABI evidence only, not compiled binaries or source
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r04-arm64-ioctl-layout-evidence
+          path: |
+            out/nvgpu-ioctls-native.txt
+            out/arm64-elf-header.txt
+            out/aarch64-ioctl-abi.json
+          retention-days: 7
