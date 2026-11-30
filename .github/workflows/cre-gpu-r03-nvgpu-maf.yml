@@ -1,0 +1,113 @@
+name: CRE GPU R03 actual L4T R32.7.6 nvgpu source adoption
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r03-nvgpu-maf.yml'
+      - 'qualification/cre_gpu_r03/nvgpu/**'
+permissions:
+  contents: read
+jobs:
+  exact-source-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run offline original Go tests and static analysis
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -race -count=1 -v ./qualification/cre_gpu_r03/nvgpu
+          GO111MODULE=off go vet ./qualification/cre_gpu_r03/nvgpu
+      - name: Acquire only fixed GPL/MIT mirrored nvgpu source in disposable workspace
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r03/nvgpu/source_intake.go -out out
+          test -s out/source-intake.json
+      - name: Reuse exact qualified public Model Artifact Foundry local adopter
+        run: |
+          set -euo pipefail
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo adopter.py https://raw.githubusercontent.com/SemperSupra/model-artifact-foundry/6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6/tools/adopt_local_artifact.py
+          test "$(git hash-object adopter.py)" = "edcf527f567759f03725af2db86a0b8d00702418"
+          cat > out/declaration.json <<'EOF'
+          {
+            "logical_id": "source/jetson-t210/nvgpu/oe4t-l4t-r32.7.6-subset-r03",
+            "source": {"provider": "github", "repository": "OE4T/linux-nvgpu"},
+            "access": {"mode": "local"},
+            "acquisition_policy": {
+              "mode": "consumer-authenticated-local",
+              "public_harvest": false,
+              "public_redistribution": false,
+              "public_package_publication": false
+            },
+            "local_identity": {
+              "require_exact_upstream_revision": true,
+              "digest_kind": "content-manifest",
+              "hash_algorithm": "sha256"
+            }
+          }
+          EOF
+          python3 adopter.py --declaration out/declaration.json --directory out/source-files --source-revision 7fbefcbf4b39643ab414454e6e4154865b333757 --output out/adoption-1.json
+          python3 adopter.py --declaration out/declaration.json --directory out/source-files --source-revision 7fbefcbf4b39643ab414454e6e4154865b333757 --output out/adoption-2.json
+          cmp out/adoption-1.json out/adoption-2.json
+      - name: Independent source identity, MAF manifest, wrong-byte and wrong-revision critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess
+          p=pathlib.Path("out")
+          a=json.loads((p/"adoption-1.json").read_text())
+          s=json.loads((p/"source-intake.json").read_text())
+          assert s["schema"]=="cre.gpu.nvgpu-source-intake/1" and s["all_source_bytes_verified"] is True
+          assert s["exact_revision"]==a["upstream"]["exact_revision"]=="7fbefcbf4b39643ab414454e6e4154865b333757"
+          assert len(a["files"])==len(s["members"])==8
+          bypath={m["path"]:m for m in s["members"]}
+          assert set(bypath)=={m["path"] for m in a["files"]}
+          for m in a["files"]:
+              n=bypath[m["path"]]
+              assert m["sha256"]==n["raw_sha256"] and m["size_bytes"]==n["size_bytes"]
+          assert a["redistribution"]["public_publish_allowed"] is False
+          assert a["artifact_identity"]["kind"]=="content-manifest"
+          assert s["negative_controls"]=={"wrong_git_blob_refused":True,"altered_license_refused":True}
+          # This simulates a corrupted original source byte: the adopter may hash the bytes
+          # but the independent expected-identity comparison MUST reject its new identity.
+          original=(p/"source-files"/"include/uapi/linux/nvgpu.h")
+          original.write_bytes(original.read_bytes()+b"X")
+          subprocess.run(["python3","adopter.py","--declaration","out/declaration.json",
+             "--directory","out/source-files","--source-revision",s["exact_revision"],
+             "--output","out/tampered.json"],check=True,capture_output=True)
+          bad=json.loads((p/"tampered.json").read_text())
+          assert bad["artifact_identity"]!=a["artifact_identity"],"changed source admitted"
+          # A coherent but incorrect revision must also give a *distinct* identity.
+          original.write_bytes(original.read_bytes()[:-1])
+          subprocess.run(["python3","adopter.py","--declaration","out/declaration.json",
+             "--directory","out/source-files","--source-revision","wrong-release-32.7.5",
+             "--output","out/wrong-release.json"],check=True,capture_output=True)
+          wrong=json.loads((p/"wrong-release.json").read_text())
+          assert wrong["artifact_identity"]!=a["artifact_identity"]
+          # Missing file must not be confused with original 8-file candidate identity.
+          original.unlink()
+          subprocess.run(["python3","adopter.py","--declaration","out/declaration.json",
+             "--directory","out/source-files","--source-revision",s["exact_revision"],
+             "--output","out/missing.json"],check=True,capture_output=True)
+          assert json.loads((p/"missing.json").read_text())["artifact_identity"]!=a["artifact_identity"]
+          q={"schema":"cre.gpu.r03.source-custody-qualification/1",
+             "scope":"GIT_SHA1_SOURCE_BYTES_AND_LOCAL_UNAPPROVED_MAF_CANDIDATE_ONLY",
+             "verified_files":8,"adoption_repeat_byte_identical":True,
+             "wrong_source_refused":True,"wrong_revision_refused":True,"missing_source_refused":True,
+             "official_nvidia_bsp_archive_verified":False,"physical_jetson_hil":False,
+             "original_nvidia_firmware_acquired":False,
+             "content_manifest_digest":a["artifact_identity"]["digest"],
+             "source_repository":"OE4T/linux-nvgpu","source_revision":s["exact_revision"],
+             "approved":False,"selected":False}
+          (p/"qualification.json").write_text(json.dumps(q,sort_keys=True,indent=2)+"\n")
+          print("INDEPENDENT_NVPGU_MAF_CRITIC_PASS "+q["content_manifest_digest"])
+          PY
+      - name: Retain only approved source metadata and foundry candidate receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r03-nvgpu-source-maf-candidate
+          path: |
+            out/source-intake.json
+            out/adoption-1.json
+            out/qualification.json
+          retention-days: 7
