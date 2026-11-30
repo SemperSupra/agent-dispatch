@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import verify_guest_seed as check
 
@@ -148,6 +149,11 @@ class SeedVerifier(unittest.TestCase):
         self.assertEqual(neg.returncode, 2)
         self.assertFalse(json.loads(neg.stdout)["provider_accepted"])
 
+
+    def test_nonblocking_open_is_mandatory(self):
+        with patch.object(check.os, "O_NONBLOCK", 0):
+            with self.assertRaisesRegex(check.Refused, "LINUX_HOST_REQUIRED"):
+                self.verify()
 
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "mkfifo"), "Linux FIFO negative")
     def test_fifo_at_expected_file_never_blocks_open(self):
