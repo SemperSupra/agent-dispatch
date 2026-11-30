@@ -1,0 +1,50 @@
+name: CRE R08 MPIC first-fault compatibility probe
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r08-mpic.yml'
+      - 'qualification/cre_wrt_r08/mpic/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mpic-fault-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision QEMU ARM and device-tree compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler gcc
+      - name: Build actual public board DTB
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CRE_BOARD_WORK: ${{ runner.temp }}/cre-wrt-r08-mpic/target
+        run: timeout 145 python3 qualification/cre_wrt_r04/inventory.py
+      - name: Reproduce original GIC panic and observe the MPIC successor fault
+        env:
+          CRE_GIC_OUTPUT: ${{ runner.temp }}/cre-wrt-r08-mpic
+        run: timeout 170 python3 qualification/cre_wrt_r08/gic/probe.py
+      - name: Falsify MPIC as the next boot barrier by disabling only that DT node
+        env:
+          CRE_MPIC_OUTPUT: ${{ runner.temp }}/cre-wrt-r08-mpic
+        run: timeout 110 python3 qualification/cre_wrt_r08/mpic/probe.py
+      - name: Preserve all three serial perspectives and causal verdicts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r08-mpic-causal-evidence
+          path: |
+            ${{ runner.temp }}/cre-wrt-r08-mpic/gic-probe.json
+            ${{ runner.temp }}/cre-wrt-r08-mpic/mpic-probe.json
+            ${{ runner.temp }}/cre-wrt-r08-mpic/original-rango.serial.log
+            ${{ runner.temp }}/cre-wrt-r08-mpic/adapted-gic.serial.log
+            ${{ runner.temp }}/cre-wrt-r08-mpic/mpic-disabled.serial.log
+          retention-days: 7
+          if-no-files-found: warn
