@@ -1,0 +1,44 @@
+name: CRE WRT R17 actual CESA/XOR donor source and MAF local identity
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r17-accelerator-maf.yml'
+      - 'qualification/cre_wrt_r17/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-provenance-foundry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Checkout existing approved MAF offline local adopter at immutable source revision
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+      - name: Acquire pinned public CESA/XOR sources and adopt with real Foundry local CLI
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CRE_FOUNDRY_ROOT: foundry
+          CRE_CESA_FOUNDRY_EVIDENCE: ${{ runner.temp }}/cre-wrt-r17
+        run: timeout 210 python3 qualification/cre_wrt_r17/accelerator_maf_sources.py
+      - name: Retain only canonical MAF receipt and derived accelerator contract
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r17-cesa-xor-maf-evidence
+          path: |
+            ${{ runner.temp }}/cre-wrt-r17/accelerator-source-receipt.json
+            ${{ runner.temp }}/cre-wrt-r17/foundry-adoption.json
+          if-no-files-found: warn
+          retention-days: 7
