@@ -38,11 +38,16 @@ def main():
                 "--output-on-failure","--timeout","45","-j","2"],timeout=210)
     (out/"ctest-native.txt").write_text(native.stdout+"\n"+native.stderr)
     print("CTEST_DIAGNOSTIC rc=%d stdout=%r stderr=%r"%(native.returncode,native.stdout[-6000:],native.stderr[-2500:]))
-    counts=re.search(r"(\d+)% tests passed, (\d+) tests failed out of (\d+)",native.stdout)
+    # Modern CTest summarizes success as "100% tests passed out of N".
+    # Earlier versions include ", 0 tests failed"; accept both but require
+    # observed per-test PASS records so a vacuous success never qualifies.
+    counts=re.search(r"100% tests passed(?:, 0 tests failed)? out of (\d+)",native.stdout)
+    observed_passes=len(re.findall(r"\bTest\s+#\d+:\s+aot_native_\S+\s+\.+\s+Passed",native.stdout))
     if counts:
-        passed_percent, failed, total=map(int,counts.groups())
+        passed_percent, failed, total=100,0,int(counts.group(1))
     else:
         passed_percent, failed, total=-1,-1,0
+    print("CTEST_COUNTS total=%d observed_native_passes=%d returncode=%d"%(total,observed_passes,native.returncode))
     translated=run([str(build/"ptx2ir"),str(ptx),str(out/"vadd.ll")])
     (out/"translator-stdout.txt").write_text(translated.stdout+"\n"+translated.stderr)
     compiled=run(["clang","-O2","-c",str(out/"vadd.ll"),"-o",str(out/"vadd.o")]) if translated.returncode==0 else None
@@ -52,7 +57,7 @@ def main():
     bad.write_text("This is deliberately not valid PTX.\n!@\n")
     refused=run([str(build/"ptx2ir"),str(bad),str(out/"invalid.ll")])
     (out/"invalid-stdout.txt").write_text(refused.stdout+"\n"+refused.stderr)
-    native_pass=native.returncode==0 and passed_percent==100 and failed==0 and total>=3
+    native_pass=native.returncode==0 and passed_percent==100 and failed==0 and total>=3 and observed_passes==total
     compile_pass=translated.returncode==0 and compiled is not None and compiled.returncode==0 and (out/"vadd.o").is_file()
     negative_pass=refused.returncode!=0
     result={
