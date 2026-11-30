@@ -1,0 +1,39 @@
+# CRE Jetson firmware and accelerator qualification entrypoints
+
+This directory is the discoverability index for **public-safe, bounded experiments**, not a separate product registry or acceptance authority. The experiment source code, workflow files, native public GHA results, and their machine-readable `out/verdict.json` or other named output remain the authoritative observed evidence. No workflow here takes private device firmware, user secrets, recovery images, or physical board access.
+
+## Use and inspect
+
+For a **human**: open the linked workflow and its test source, inspect positive and negative results, and distinguish the declared fidelity from actual hardware functionality. The workflow artifacts retain structured JSON and relevant transcripts for seven days; permanent source is in Git. Read results in the GitHub Actions interface or extract the artifact locally.
+
+For **deterministic automation**: invoke only the documented workflow after a source change in its declared paths; read the corresponding versioned JSON output and check `pass`, `fidelity`, `source`/`revision`, binary hashes when present, and observed conditions. A runner conclusion alone is not hardware or firmware qualification. Fail closed on missing/malformed evidence and compare the exact workflow head SHA.
+
+For **reasoning agents**: follow the current repository working instructions and governing work item; inspect published experiment source and native evidence before proposing an actuator. A source inventory is not an executable model. Unknown or unsupported device actions must remain ineligible for real-target mutation. Do not copy confidential targets into these public workcells.
+
+## Capabilities and tests
+
+| Experiment | Source | Public workflow | Proven scope |
+| --- | --- | --- | --- |
+| Nvidia GPU 3D class method vocabulary | `qualification/cre_jfl_r5/gpu_class_census.go` | `.github/workflows/cre-jfl-r5-gpu-classes.yml` | **F0:** numerical macro inventory, source hashes, missing/duplicate/bitfield negative controls |
+| Tegra X1 GPU BAR0, FIFO IRQ and control-register witness | `qualification/cre_jfl_r5/gpu_native_qtest.py` | `.github/workflows/cre-jfl-r5-gpu-qtest.yml` | **F1:** native modeled MMIO reset/read-only/IRQ latch and clear; host1x/TSEC transport |
+| Tegra X1 GPU FIFO/GMMU semaphore DMA | `qualification/cre_jfl_r6/gpfifo_semaphore_probe.py` | `.github/workflows/cre-jfl-r6-gpfifo-semaphore.yml` | **F2:** synthetic GPFIFO→GMMU→guest-memory payload 0xBEEFCAFE, BAR1-disabled negative |
+| Tegra X1 GPU FIFO/host1x synchronization | `qualification/cre_jfl_r6/gpfifo_host1x_probe.py` | `.github/workflows/cre-jfl-r6-gpfifo-host1x.yml` | **F2:** one synthetic SyncptAction increments modeled syncpoint 0→1; BAR1-disabled negative |
+| Selected PTX to CPU code execution | `qualification/cre_jfl_r5/ptx_native_bakeoff.py` | `.github/workflows/cre-jfl-r5-ptx-bakeoff.yml` | **F3 software reference only:** selected PTX AOT native tests, object compilation, invalid-input negative |
+| Synthetic Tegra X1 BPMP firmware instructions | `qualification/cre_jfl_r4/bpmp_execution_probe.py` | `.github/workflows/cre-jfl-r4-bpmp-execution.yml` | **F2 embedded processor:** independently authored ARM7 synthetic instructions produce a measured marker |
+| Real Tegra X1/ X1+ model build and UART | `qualification/cre_jfl_r3/tegraqemu_probe.py` | `.github/workflows/cre-jfl-r3-tegraqemu.yml` | **F1:** pinned QEMU binary build, native UART QTest, provenance |
+| NVDLA public IP source survey | `qualification/cre_jfl_r3/nvdla_audit.py` | `.github/workflows/cre-jfl-r3-nvdla.yml` | **F0:** source, license and build dependency evidence; no NVDLA/Jetson equivalence |
+| NVIDIA GPU/Tegra hardware topology | `qualification/cre_jfl_r3/accelerator_census.py` | `.github/workflows/cre-jfl-r3-accelerators.yml` | **F0:** compiled Linux device-tree candidate nodes; no peripheral behavior |
+
+## Reproduce and operate
+
+Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
+
+The Go class catalog can also be reproduced with `go run qualification/cre_jfl_r5/gpu_class_census.go -root <public-open-gpu-doc-classes-3d-directory> -out out`, after checking the pinned NVIDIA source revision described in its workflow. Expected output: `gpu-class-source.json`, `gpu-class-source.md`.
+
+Hardware/software status is not monotonic across domains. **F0/F1/F2/F3 labels in these experiments describe their specific evidence contract only**: an F3 PTX CPU result is not stronger hardware fidelity than an F2 QEMU GPU command result. Exact unsupported commands, missing DMA/IRQ/clock behavior, GPU shader ISA, full rendering and original NVIDIA firmware execution are **not qualified** by these sources.
+
+## Safety and error boundaries
+
+All experiments use public, redistributable donor source and independently authored synthetic test inputs. They neither exercise physical Jetson recovery/flash nor alter security fuses; no private images or platform keys may be uploaded to public CI. Native software backends are execution references, not replacements for NVIDIA proprietary GPU firmware. Preserve failed runs with source/trace/version and correct the test/model; never relabel a failure as a success.
+
+Do not introduce a separate scheduler, provider catalog, identity broker, long-running agent or incompatible user interface for these capabilities. Reuse CRE's observability/VHE/evidence contracts when integrating into the full runtime. Human-readable summaries derive from the same experiment evidence as automation and agent consumption.
