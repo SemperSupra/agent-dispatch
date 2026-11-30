@@ -75,6 +75,9 @@ jobs:
           ninja -j"$(nproc)" qemu-system-aarch64 > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
           ./qemu-system-aarch64 --version > ../../out/qemu-version.txt
           sha256sum ./qemu-system-aarch64 > ../../out/qemu-binary.sha256
+          cp ./qemu-system-aarch64 ../../out/qemu-system-aarch64
+          ldd ./qemu-system-aarch64 > ../../out/qemu-binary-dependencies.txt
+          dpkg-query -W > ../../out/build-packages.txt
       - name: Check generated DTB and actual secondary CPU bringup
         run: |
           set -euo pipefail
@@ -119,7 +122,14 @@ jobs:
           args=[q,'-machine','virt,gic-version=3','-accel','tcg','-cpu','cortex-a57','-smp','2','-m','1024','-display','none','-monitor','none','-nic','none','-L',str(pathlib.Path('qemu/pc-bios').resolve())]
           rc=invoke(args,env,o/'invalid-profile.log',10)
           negative=rc not in (0,124) and 'requires exactly six possible CPUs' in (o/'invalid-profile.log').read_text(errors='replace')
-          (o/'affinity-runtime.json').write_text(json.dumps({'runs':rows,'invalid_profile_rejected':negative,'scope':'modified QEMU virt, not Eureka board/CPU microarchitecture or stock OS'},indent=2)+'\n')
+          env=os.environ.copy();env['RDTE_EUREKA_AFFINITY']='1'
+          args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-serial','file:out/board-dtb-diagnostic.serial','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','board/eureka.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/board-dtb-diagnostic.trace']
+          rc=invoke(args,env,o/'board-dtb-diagnostic.stderr',12)
+          trace=(o/'board-dtb-diagnostic.trace').read_text(errors='replace') if (o/'board-dtb-diagnostic.trace').exists() else ''
+          serial=(o/'board-dtb-diagnostic.serial').read_text(errors='replace') if (o/'board-dtb-diagnostic.serial').exists() else ''
+          diagnostic={'argv':args,'exit':rc,'ready':'RDTE_INIT_READY' in serial,'unknown_cpu_ids':re.findall(r'Requesting unknown CPU (\d+)',trace),'trace_bytes':len(trace.encode()),'scope':'incompatible original board DTB diagnostic only; absence of log not proof of device behavior'}
+          print(diagnostic,flush=True)
+          (o/'affinity-runtime.json').write_text(json.dumps({'runs':rows,'invalid_profile_rejected':negative,'original_board_dtb_diagnostic':diagnostic,'scope':'modified QEMU virt, not Eureka board/CPU microarchitecture or stock OS'},indent=2)+'\n')
           raise SystemExit(0 if all(r['pass'] for r in rows) and negative else 1)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
