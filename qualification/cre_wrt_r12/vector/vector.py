@@ -87,17 +87,33 @@ def execute(actual_version,group_no,records):
         for addr,blob in relevant if addr<=vector_load and vector_load+4<=addr+len(blob)
     ),"little")
     u=new_cpu(records)
-    observed=[]
+    observed=[];executed=[];positive_fetch_unmapped=[]
     def memory(uc,kind,address,size,value,_):
         if kind==UC_MEM_READ:
             observed.append({"kind":"read","physical_address":hex(address),"size":size})
+    def instruction(uc,address,size,_):
+        if len(executed)<5:executed.append(hex(address))
+    def missing_positive(uc,access,address,size,value,_):
+        positive_fetch_unmapped.append({"address":hex(address),"size":size,"access":access})
+        return False
     u.hook_add(UC_HOOK_MEM_READ,memory)
-    u.emu_start(begin,SENTINEL,timeout=600_000,count=1)
+    u.hook_add(UC_HOOK_CODE,instruction)
+    u.hook_add(UC_HOOK_MEM_FETCH_UNMAPPED,missing_positive)
+    positive_error=None
+    try:
+        u.emu_start(begin,SENTINEL,timeout=600_000,count=1)
+    except Exception as exc:
+        positive_error={"type":type(exc).__name__,"detail":str(exc)[:180]}
     actual=u.reg_read(UC_ARM_REG_PC)
-    if actual!=expected or not any(
-        x["physical_address"]==hex(vector_load) and x["size"]==4 for x in observed
-    ):
-        raise RuntimeError("actual ARM vector load/branch contradicts encoded literal")
+    first_instruction_witness=bool(
+        executed and executed[0]==hex(begin) and
+        actual==expected and
+        any(x["physical_address"]==hex(vector_load) and x["size"]==4 for x in observed))
+    # A vector whose next target is not in this exact payload image can still
+    # establish one executed ARM LDR-PC. It cannot qualify any further code.
+    fetch_boundary_ok=(positive_error is None or
+        ("UC_ERR_FETCH_UNMAPPED" in positive_error["detail"] and
+         positive_fetch_unmapped and positive_fetch_unmapped[0]["address"]==hex(expected)))
     if actual%4!=0:
         raise RuntimeError("actual vector target not ARM word-aligned")
     # One-instruction negative test: corrupt only ephemeral memory literal to an
@@ -127,12 +143,16 @@ def execute(actual_version,group_no,records):
         "literal_address":hex(vector_load),
         "encoded_branch_target":hex(expected),
         "actual_next_pc":hex(actual),
-        "actual_instruction_count":1,
+        "actual_instruction_count_witness":len(executed),
+        "first_instruction_witness":first_instruction_witness,
+        "positive_error":positive_error,
+        "positive_fetch_unmapped":positive_fetch_unmapped[:3],
+        "fetch_boundary_consistent":bool(fetch_boundary_ok),
         "memory_read_witnesses":observed[:12],
         "negative_branch_target":hex(INVALID_TARGET),
         "negative_fetch_unmapped_witness":invalid[:3],
         "negative_error":err,
-        "claim":"Actual pinned ARM vector LDR PC instruction, not any broader firmware ISA, entry sequence or interface."
+        "claim":"Actual pinned ARM vector LDR PC instruction only if first_instruction_witness and fetch_boundary_consistent are true; next target may be unmodeled."
     }
 
 try:
@@ -149,14 +169,19 @@ try:
             REPORT["group_execution_receipts"].append(execute(label,idx,group))
     if len(REPORT["group_execution_receipts"])!=5:
         raise RuntimeError("expected five group vectors across three pinned revisions")
-    REPORT["verdict"]="PASS_ACTUAL_SD8887_VECTOR_INSTRUCTIONS_ONLY"
+    if not all(r["first_instruction_witness"] and r["fetch_boundary_consistent"]
+               and r["negative_error"] and r["negative_fetch_unmapped_witness"]
+               for r in REPORT["group_execution_receipts"]):
+        raise RuntimeError("one or more real instruction/boundary witnesses failed")
+    REPORT["verdict"]="PASS_BOUNDED_ACTUAL_SD8887_VECTOR_ONLY"
 except Exception as exc:
     REPORT["verdict"]="BLOCKED_OR_FALSIFIED"
     REPORT["error"]={"type":type(exc).__name__,"detail":str(exc)[:550]}
 (ROOT/"sd8887-arm-vector-evidence.json").write_text(json.dumps(REPORT,indent=2,sort_keys=True)+"\n")
 print(json.dumps({"verdict":REPORT["verdict"],"groups":[{
     "version":r["version"],"group":r["group_index"],"vector":r["first_opcode"],
-    "target":r["actual_next_pc"],"deny":bool(r["negative_error"])
+    "target":r["actual_next_pc"],"deny":bool(r["negative_error"]),
+    "executed":r["first_instruction_witness"],"next_fetch_unmapped":r["positive_fetch_unmapped"]
     } for r in REPORT["group_execution_receipts"]],
     "error":REPORT.get("error")}))
-sys.exit(0 if REPORT["verdict"]=="PASS_ACTUAL_SD8887_VECTOR_INSTRUCTIONS_ONLY" else 1)
+sys.exit(0 if REPORT["verdict"]=="PASS_BOUNDED_ACTUAL_SD8887_VECTOR_ONLY" else 1)
