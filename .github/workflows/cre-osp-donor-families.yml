@@ -1,0 +1,68 @@
+name: CRE OSP public donor families
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/cre-osp-donor-families.yml
+      - qualification/cre_osp_donor_families/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic source-name census and refusal tests
+        run: |
+          set -euo pipefail
+          cd qualification/cre_osp_donor_families
+          python3 -m unittest -v test_scan.py
+  public-osp:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch independently pinned official GPL source ephemerally
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/osp-donor-XXXXXX")"
+          mkdir -p "$RUNNER_TEMP/osp-donor-receipt"
+          echo "$work" > "$RUNNER_TEMP/osp-donor-tmpdir"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --max-redirs 4 --max-time 360 --retry 1 --max-filesize 633140613 \
+            --silent --show-error \
+            --output "$work/source.tar.gz" \
+            'https://osp.avm.de/fritzbox/fritzbox-7590/source-files-FRITZ.Box_7590-grx5-08.25.tar.gz'
+      - name: Check original bytes then census nested public source only
+        run: |
+          set -euo pipefail
+          work="$(cat "$RUNNER_TEMP/osp-donor-tmpdir")"
+          python3 qualification/cre_osp_donor_families/scan.py \
+            "$work/source.tar.gz" \
+            "$RUNNER_TEMP/osp-donor-receipt/receipt.json" \
+            "$(git rev-parse HEAD)"
+      - name: Upload only bounded source-category counts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-public-osp-donor-families
+          path: ${{ runner.temp }}/osp-donor-receipt/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Delete source from disposable public runner
+        if: always()
+        run: |
+          set -euo pipefail
+          if test -f "$RUNNER_TEMP/osp-donor-tmpdir"; then
+            work="$(cat "$RUNNER_TEMP/osp-donor-tmpdir")"
+            case "$work" in "$RUNNER_TEMP"/osp-donor-*) rm -rf -- "$work" ;; *) exit 2 ;; esac
+          fi
