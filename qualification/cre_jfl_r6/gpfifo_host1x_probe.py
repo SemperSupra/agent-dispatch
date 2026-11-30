@@ -15,7 +15,7 @@ import sys
 
 OUT=pathlib.Path("out")
 QEMU=pathlib.Path("replay/tegra-qemu-system-aarch64")
-SHA="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf7d2414ef751c2e"
+SHA="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e"
 
 DRAM=0x80000000
 INSTANCE=DRAM+0x1000
