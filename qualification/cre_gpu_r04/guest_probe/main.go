@@ -114,6 +114,7 @@ func execute(sc Scenario) Result {
   SupportedMode:"SYNTHETIC_GUEST_PREFLIGHT_ONLY",
   ProtectionMode:"DETERMINISTIC_PLAN_GUARDS_NOT_CRE_OR_HOST_ENFORCEMENT"}
  if sc.Schema!=schema || sc.Profile!=profile || sc.Incarnation!=incarnation || sc.Epoch!=epoch || len(sc.Steps)==0 || len(sc.Steps)>24 {
+  result.FinalVerdict="REFUSED_SCENARIO_IDENTITY_OR_BUDGET"
   result.Events=append(result.Events,Evidence{Ordinal:0,Operation:"PREFLIGHT",Status:"DENIED",Reason:"SCENARIO_IDENTITY_OR_BUDGET"})
   return result
  }
