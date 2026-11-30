@@ -1,0 +1,49 @@
+name: CRE R19 portable accelerator cross-vantage evidence qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r19-portability.yml'
+      - 'qualification/cre_wrt_r19/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  heterogeneous-accelerators:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Retrieve exact already-qualified public GPU QTest and CESA source/simulation receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cre-r19/gpu" "$RUNNER_TEMP/cre-r19/cesa" "$RUNNER_TEMP/cre-r19/maf"
+          gh run download 46340322154 --repo SemperSupra/agent-dispatch \
+            --name cre-jfl-r8-maf-cross-vantage-evidence --dir "$RUNNER_TEMP/cre-r19/gpu"
+          gh run download 46348495869 --repo SemperSupra/agent-dispatch \
+            --name cre-wrt-r18-cesa-multi-vantage-receipt --dir "$RUNNER_TEMP/cre-r19/cesa"
+          gh run download 46348190614 --repo SemperSupra/agent-dispatch \
+            --name cre-wrt-r17-cesa-xor-maf-evidence --dir "$RUNNER_TEMP/cre-r19/maf"
+          test -s "$RUNNER_TEMP/cre-r19/gpu/out/cross-vantage-verdict.json"
+          test -s "$RUNNER_TEMP/cre-r19/cesa/cesa-vantage.json"
+          test -s "$RUNNER_TEMP/cre-r19/maf/foundry-adoption.json"
+      - name: Validate actual QEMU GPU QTest and synthetic CESA reports under distinct fidelity classes
+        run: |
+          python3 qualification/cre_wrt_r19/accelerator_projection.py \
+            --gpu "$RUNNER_TEMP/cre-r19/gpu" --cesa "$RUNNER_TEMP/cre-r19/cesa" \
+            --maf "$RUNNER_TEMP/cre-r19/maf" --out "$RUNNER_TEMP/cre-r19/qualified"
+      - name: Publish bounded normalized vantages only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-r19-heterogeneous-accelerator-vantages
+          path: ${{ runner.temp }}/cre-r19/qualified/portable-accelerator-vantages.json
+          retention-days: 7
+          if-no-files-found: warn
