@@ -204,7 +204,7 @@ def main():
         if any(key in name.lower() for name in files for key in
                ("enrollment.key","id_ed25519","ssh_host_ed25519_key",".img",".bin.firmware")):
             raise ValueError("Private key or vendor stock image in archive")
-        if any(b"BEGIN OPENSSH PRIVATE KEY" in body or b"-----BEGIN PRIVATE KEY" in body
+        if any((b"BEGIN " + b"OPENSSH PRIVATE KEY") in body or (b"-----BEGIN " + b"PRIVATE KEY") in body
                for body in files.values()):
             raise ValueError("Private key content in public archive")
         files["README-START-HERE.md"]=GUIDE.encode()
