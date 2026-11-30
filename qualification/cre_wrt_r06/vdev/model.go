@@ -88,11 +88,14 @@ func (d *Device) Snapshot() Snapshot {
     d.append(Event{Operation:"snapshot"})
     return Snapshot{Tick:d.tick,Registers:clone(d.registers)}
 }
-func (d *Device) Restore(s Snapshot) {
+func (d *Device) Restore(s Snapshot) error {
     d.mu.Lock();defer d.mu.Unlock()
     // In-memory only; a RESTORE cannot reach a physical device or disk.
+    if s.Tick!=d.tick && !d.caps.VirtualTime {d.append(Event{Operation:"restore",Denied:true});return ErrDenied}
+    for a,v:=range s.Registers {old,exists:=d.registers[a];if (!exists || old!=v) && (a%4!=0 || !allowed(d.caps.WriteRanges,a)) {d.append(Event{Operation:"restore",Address:a,Denied:true});return ErrDenied}}
+    for a:=range d.registers {if _,exists:=s.Registers[a];!exists && (a%4!=0 || !allowed(d.caps.WriteRanges,a)) {d.append(Event{Operation:"restore",Address:a,Denied:true});return ErrDenied}}
     d.tick=s.Tick;d.registers=clone(s.Registers)
-    d.append(Event{Operation:"restore"})
+    d.append(Event{Operation:"restore"});return nil
 }
 func (d *Device) Events() []Event {
     d.mu.Lock();defer d.mu.Unlock()
