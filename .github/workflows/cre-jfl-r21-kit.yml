@@ -1,0 +1,56 @@
+name: CRE JFL R21 refreshed Nano GPT/UART owner-local HIL public kit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r21-kit.yml'
+      - 'qualification/cre_jfl_r21/unified_kit.py'
+      - 'qualification/cre_jfl_r20/nano_gpt_app.py'
+      - 'qualification/cre_jfl_r20/local_uart.py'
+      - 'qualification/cre_jfl/README.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-pinned-owner-local-gpt-uart-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire previously qualified original public compiled ARM64/AMD64 bootstrap kit
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r15-public-safe-nano-local-hil-kit
+          run-id: 46364309529
+          github-token: ${{ github.token }}
+          path: existing
+      - name: Verify raw original kit and merged source identities of Nano GPT and UART
+        run: |
+          set -euo pipefail
+          echo 'c3c0c9117ae28b13092fda6c9a66a951b51abfdaa700186644eb8e1411d26090  existing/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz' | sha256sum -c -
+          test "$(git hash-object qualification/cre_jfl_r17/stock_sd_factory.py)" = 057c5fd070b3252a8a6945c70eb4adf5030e19b9
+          test "$(git hash-object qualification/cre_jfl_r20/nano_gpt_app.py)" = c0db107eee3e26dd35c6f2c3abfb4c7b9035dc01
+          test "$(git hash-object qualification/cre_jfl_r20/local_uart.py)" = d67216a2603271d5ed52584f22e28b986da2a8b0
+          python3 -m py_compile \
+            qualification/cre_jfl_r17/stock_sd_factory.py \
+            qualification/cre_jfl_r20/nano_gpt_app.py \
+            qualification/cre_jfl_r20/local_uart.py \
+            qualification/cre_jfl_r21/unified_kit.py
+      - name: Build source-only reproducible R21 bootstrap kit with board GPT and physical UART support
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 qualification/cre_jfl_r21/unified_kit.py \
+            --old-kit existing --repo . --out out
+          test -s out/jfl-nano-LOCAL-HIL-R21-GPT-UART-NO-VENDOR-IMAGE.tar.gz
+          test -s out/verdict.json
+          tar -tzf out/jfl-nano-LOCAL-HIL-R21-GPT-UART-NO-VENDOR-IMAGE.tar.gz | grep '^qualification/cre_jfl_r20/nano_gpt_app.py$'
+          tar -tzf out/jfl-nano-LOCAL-HIL-R21-GPT-UART-NO-VENDOR-IMAGE.tar.gz | grep '^qualification/cre_jfl_r20/local_uart.py$'
+          tar -tzf out/jfl-nano-LOCAL-HIL-R21-GPT-UART-NO-VENDOR-IMAGE.tar.gz | grep '^README-START-HERE.md$'
+          tar -tzf out/jfl-nano-LOCAL-HIL-R21-GPT-UART-NO-VENDOR-IMAGE.tar.gz | grep '^MANIFEST-R21.json$'
+      - name: Retain only public binary/source HIL kit and truthful fidelity receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r21-public-local-hil-gpt-uart-kit
+          path: out/
+          retention-days: 7
