@@ -118,7 +118,7 @@ def trial():
         final=rd(SYNCPOINT)
         gp_get=rd(USERD_GP_GET)
         if final!=initial+1:
-            raise RuntimeError("GPFIFO did not increment host1x syncpoint: before=%#x final=%#x"%(initial,final))
+            raise RuntimeError("GPFIFO did not increment host1x syncpoint: before=%#x final=%#x userd_get=%#x userd_put=%#x ccsr=%#x bar1=%#x"%(initial,final,gp_get,rd(USERD_GP_PUT),rd(CCSR),rd(BAR1_BASE_REGISTER)))
         if gp_get!=1:
             raise RuntimeError("GPFIFO consumption index mismatch: "+hex(gp_get))
         result={
@@ -165,7 +165,10 @@ def main():
         "trial":trial_result,"pass":trial_result["pass"]
     }
     OUT.joinpath("verdict.json").write_text(json.dumps(verdict,indent=2)+"\n")
-    print(json.dumps({"pass":verdict["pass"],"fidelity":verdict["fidelity"],"trial":trial_result},indent=2))
+    trace=json.loads(OUT.joinpath("qtest-gpfifo-trace.json").read_text())
+    print(json.dumps({"pass":verdict["pass"],"fidelity":verdict["fidelity"],"trial":trial_result,
+                      "stderr_tail":trace.get("stderr_tail","")[-2500:],
+                      "last_qtest_events":trace.get("events",[])[-18:]},indent=2))
     if not verdict["pass"]:sys.exit(1)
 
 if __name__=="__main__":
