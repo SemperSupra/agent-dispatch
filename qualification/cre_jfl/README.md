@@ -85,8 +85,10 @@ Jetson image as loadable, reversible or production-ready.
 | **GPU/Host1x causal critic hardening** | `qualification/cre_jfl_r8/accelerator_vantage_reduce.py`, `qualification/cre_jfl_r12/causal_holdout.py`; existing `.github/workflows/cre-jfl-r8-accelerator-vantages.yml` | Two independent actual native GPU models, 52 DMA+41 Host1x QTest events; 16 forged/omitted/extra control negatives rejected; exact model/MAF verified. **Source-specific**, not generic VHE importer or physical GPU claim. |
 | **Evidence/CRE flywheel checkpoint** | `qualification/cre_jfl_r12/flywheel_evidence.py`; `.github/workflows/cre-jfl-r12-flywheel.yml` | Actual R9–R11 no-banner→documented X0 handoff→UART correction and QMP-versus-firmware DRAM contradiction independently replayed; 9 evidence mutations refused. Cross-target and generic CRE/runtime improvement **NOT_RUN/NOT_ADMITTED**. |
 | **Fail-closed read-only owner HIL collector** | `qualification/cre_jfl_r12/readonly_hil.py`, `qualification/cre_jfl_r12/README-hil.md`; `.github/workflows/cre-jfl-r12-hil-readonly.yml` | Local-only private 0600 JSON, overwrite/absent/wrong hardware rejection, collects no serial/MAC/keys/fuses. Public CI is **SYNTHETIC_FIXTURE_ONLY**, no real Jetson was touched. |
-| **Original source-controlled arm64 PID1 and initramfs; Foundry local candidate** | `qualification/cre_jfl_r12/minirootfs/main.go`, `qualification/cre_jfl_r12/minirootfs/package.py`; `.github/workflows/cre-jfl-r12-minirootfs.yml`; existing `qualification/cre_jfl_r8/maf_local_adoption.py` and `.github/workflows/cre-jfl-r12-maf-rootfs.yml` | Actual source-built Go 1.24.4 Linux/arm64 PID1 QEMU **user-mode** selftest and deterministic 748,218-byte newc initramfs; raw SHA256 `1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6`. Existing Foundry local repeated adoption content-manifest `sha256:161fd7fcbce03f26d8de461e414bf9e548ac7db639f927b90eb5718212238d76`. **Unapproved candidate only**; no booted guest PID1, kernel/DTB integration, OCI or actual Jetson/rollback. |
-| **Source-controlled Nano Linux Image / DTB candidate** | `qualification/cre_jfl_r12/nano_linux_build_receipt.py`; `.github/workflows/cre-jfl-r12-nano-linux.yml` | GPL Linux v6.12 source pin, `CONFIG_LOCALVERSION=-jfl-mvp-r12` and actual arm64 Image + `tegra210-p3450-0000.dtb` build workcell. **Source build acceptance remains pending until native terminal receipt and artifact identity are inspected.** No physical boot/rollback. |
+| **Original source-controlled arm64 PID1 and initramfs; Foundry local candidate** | `qualification/cre_jfl_r12/minirootfs/main.go`, `qualification/cre_jfl_r12/minirootfs/package.py`; `.github/workflows/cre-jfl-r12-minirootfs.yml`; existing `qualification/cre_jfl_r8/maf_local_adoption.py` and `.github/workflows/cre-jfl-r12-maf-rootfs.yml` | Actual source-built Go 1.24.4 Linux/arm64 PID1 QEMU **user-mode** selftest and deterministic 748,218-byte newc initramfs; raw SHA256 `1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6`. Existing Foundry local repeated adoption content-manifest `sha256:161fd7fcbce03f26d8de461e414bf9e548ac7db639f927b90eb5718212238d76`. **Unapproved candidate only**; subsequent combined software boot was qualified on generic ARM virt, not a Tegra210 motherboard, OCI, actual Jetson or rollback. |
+| **Source-built Nano Linux Image + DTB** | `qualification/cre_jfl_r12/nano_linux_build_receipt.py`; `.github/workflows/cre-jfl-r12-nano-linux.yml` | Actual GPL Linux v6.12 pinned cross-build **public GHA #46358419375 PASS**, custom `CONFIG_LOCALVERSION=-jfl-mvp-r12`; `Image` 38,246,912B SHA256 `d4aa33597718fdd36a4d880ccedbebcf5607d6924d512a810ef9ba3315625ec5`, Nano DTB 84,229B SHA256 `794ae01e050356edabd6e9748758a9c2c25bddb22f640da3d61bb2964587dca0`; source/architecture/board negative controls PASS. **Not physically booted on Nano; loadability/rollback UNKNOWN.** |
+| **Native generic ARM software ABI integration** | `qualification/cre_jfl_r12/arm64_composition_probe.py`; `.github/workflows/cre-jfl-r12-arm64-composition.yml` | Actual public **GHA #46361002475 PASS**: exact compiled 6.12.0-jfl-mvp-r12 kernel boots under QEMU **generic ARM virt**, original AArch64 Go PID1 starts and emits typed JSON; without-initramfs negative does not. Nano DTB identity verified but **not applied to generic virt**; no Tegra, GPU, physical boot, secure-boot or recovery claim. |
+| **Pinned GPL DRAM source discrepancy** | `qualification/cre_jfl_r12/dram_source_audit.py`; `.github/workflows/cre-jfl-r12-dram-source.yml` | Actual public **GHA #46360507039 PASS**: exact GNU GPL U-Boot, Tegra QEMU and upstream Linux v6.12 source; Nano source-DTS default memory node 4GiB versus previously observed R11 QMP 512/1024MiB and U-Boot 8GiB report. Source F0 candidates only; virtual controller cause and actual physical memory UNKNOWN. |
 
 ### Original minimal source-controlled rootfs entrypoint
 
@@ -106,6 +108,16 @@ nor Foundry admission establishes a Nano secure-boot-compatible image, a
 physically booted Jetson, OCI production selection or rollback. Keep raw
 source/binary SHA, Foundry content manifest and OCI identity distinct.
 
+### R12 native software-composition acceptance ceiling
+
+Actual source-built kernel and original PID1 can run together, with observed
+serial output and structured evidence, under ordinary QEMU ARM virt. The
+current public workflow intentionally does NOT supply the Jetson Nano DTB
+to a generic virt machine because doing so would conflate hardware buses
+and virtual peripherals. Source-built Nano kernel and DTB provenance are
+independently qualified, but the physical B01/A02 carrier, boot ROM/MB1,
+stock recovery/rollback and actual board device drivers remain untested.
+An ordinary QEMU virt boot must not advance physical Jetson release status.
 ### Next physical admission step
 
 An admitted local actor, not a public GHA runner, must independently read the
