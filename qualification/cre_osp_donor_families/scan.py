@@ -48,6 +48,7 @@ EXACT_PATH_CANDIDATES={
  'platform_dts':re.compile(r'(?:arch/mips/boot/dts/.*(?:grx|xrx|lantiq)|grx500.*\.dts)',re.I),
 }
 MAX_DETAILS=128
+MAX_DETAILS_PER_FAMILY=16
 MAX_DETAIL_BYTES=2*1024*1024
 def source_candidate_family(name):
  if not name.lower().endswith(('.c','.h','.dts','.dtsi')):return None
@@ -67,7 +68,7 @@ def classify(path):
  return [k for k,(prefix,pattern) in COMPILED.items() if prefix in name and pattern.search(name)]
 
 def scan_tar(fp,*,nested=False):
- counts=Counter(); source=Counter();details=[]
+ counts=Counter(); source=Counter();details=[]; retained_per_family=Counter()
  with tarfile.open(fileobj=fp,mode='r|*') as tf:
   for m in tf:
    counts['entries']+=1
@@ -83,11 +84,14 @@ def scan_tar(fp,*,nested=False):
    family=source_candidate_family(m.name)
    if family:
     counts['sourcePathCandidatesSeen']+=1
-    if len(details)<MAX_DETAILS and m.size<=MAX_DETAIL_BYTES:
+    counts['sourceFamilySeen_'+family]+=1
+    if (len(details)<MAX_DETAILS and retained_per_family[family]<MAX_DETAILS_PER_FAMILY
+        and m.size<=MAX_DETAIL_BYTES):
      with tf.extractfile(m) as f:
       h=hashlib.sha256()
       for chunk in iter(lambda:f.read(65536),b''):
        h.update(chunk)
+     retained_per_family[family]+=1
      details.append({'family':family,'path':m.name,'sha256':h.hexdigest(),
                      'bytes':m.size,'archiveLayer':'nested-kernel' if nested else 'osp-outer',
                      'licensePerFile':'NOT_YET_REVIEWED','moduleBinaryMatched':False})
