@@ -27,7 +27,18 @@ INPUTS={
    "license":"GPL-2.0-only (U-Boot project-level; review bundled file headers)",
    "license_ref":"https://github.com/u-boot/u-boot/blob/v2026.10/Licenses/README"
  },
- "tegra-qemu":{
+ "nano-rootfs":{
+   "logical_id":"rootfs/jetson-nano/source-controlled-pid1-r12",
+   "source_repository":"SemperSupra/agent-dispatch",
+   "source_revision":"8a45cf509adef8f10e675113fa04f6e69cd5a995",
+   "filename":"initramfs.cpio.gz",
+   "sha256":"1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6",
+   "size":748218,
+   "source_run_id":46359517488,
+   "license":"Original Go PID1 source SPDX MIT; Go standard library retained licensing",
+   "license_ref":"https://github.com/SemperSupra/agent-dispatch/blob/8a45cf509adef8f10e675113fa04f6e69cd5a995/qualification/cre_jfl_r12/minirootfs/main.go"
+ },
+  "tegra-qemu":{
    "logical_id":"runtime/qemu/tegrax1/native-fork-qualified",
    "source_repository":"yellows8/tegra_qemu",
    "source_revision":"1e835d58bbf9ad818047ceba2257f1dcbda3911b",

@@ -1,0 +1,46 @@
+name: CRE JFL R12 original Nano rootfs existing Foundry local adoption
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-maf-rootfs.yml'
+      - 'qualification/cre_jfl_r8/maf_local_adoption.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  unapproved-local-rootfs-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact existing source-built original AArch64 initramfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: payload
+      - name: Fetch exact public source of existing Model Artifact Foundry adopter
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test -s foundry/tools/adopt_local_artifact.py
+      - name: Verify original compiled rootfs exact bytes and repeated Foundry content identity
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r8/maf_local_adoption.py
+          python3 qualification/cre_jfl_r8/maf_local_adoption.py \
+            --kind nano-rootfs --input payload --foundry foundry --out out/rootfs
+          test -s out/rootfs/maf-identity.json
+          test -s out/rootfs/foundry-adoption.json
+      - name: Publish only identity and source receipts, never rootfs payload bytes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-original-rootfs-maf-candidate
+          path: out/
+          retention-days: 7
