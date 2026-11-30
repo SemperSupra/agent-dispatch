@@ -60,6 +60,16 @@ The [independent GPL U-Boot handoff experiment](../cre_jfl_r10/boot_handoff_prob
 
 The scripts/workflows and structured native artifacts are the only source of current experimental truth; private CRE JFL #26 remains owning DLE, CRE VHE #12 owns a general importer, and the existing Foundry owns artifact promotion and rights. No new registry, scheduler or privileged runner is introduced.
 
+## R11: QEMU memory configuration versus unchanged GPL U-Boot DRAM reporting
+
+The read-only [R11 native UART and QMP census](../cre_jfl_r11/post_banner_census.py) runs in two independent standard public GitHub-hosted [matrix jobs](../../.github/workflows/cre-jfl-r11-post-banner.yml), one with `-m 512`, the other `-m 1024`. Both use **the same exact published and verified GNU GPL Nano U-Boot and GPL Tegra QEMU binary bytes**, with the source-defined R10 X0 handoff shim. Neither job injects guest console commands or modifies hardware. Native QMP `query-memory-size-summary`, QTest firmware-image readback, QMP sampled CPU PC and the serial file are independent observation layers *within the same virtual machine provider*, not physical sensors.
+
+Actual native result: QMP reports 536,870,912 versus 1,073,741,824 bytes corresponding to the requested RAM sizes, while the original GPL Nano U-Boot reports **`DRAM: 8 GiB (total 7.5 GiB)` in both cases**. The UART has **165 bytes** in both cases at 0.3, 1, 3, and 6 seconds; no `Tegra210 (P3450-0000) #` interactive U-Boot prompt was observed within six seconds. This demonstrates a source/model/firmware DRAM-report discrepancy. It does **not** establish RAM aliases, real silicon capacity, a completed boot, guest-clock timing, a hardware fault or the precise line of code responsible for the 8 GiB report.
+
+The [independent existing-workflow comparator](../cre_jfl_r11/compare_memory.py) admits only the two actual native source-pinned machine `verdict.json` receipts and requires QMP base-memory, real U-Boot banner, original source revisions and explicit non-physical fidelity; it rejects changed QEMU source identity and missing QMP records. The output is `comparison.json`; all three native/critic receipts are retained by the workflow. An earlier 2 GiB public-runner candidate failed with a broken QTest pipe after QMP had returned 2 GiB, with **no accepted post-banner result or established underlying exit cause**. It is preserved as a failed bounded iteration, not silently called 2 GiB-compatible or physical hardware evidence.
+
+Next frontier is the exact source-backed DRAM reporter/board-memory mapping and the earliest boot-stage where UART output stops, with targeted additional virtual peripherals only after a missing behavior is actually isolated. Existing Foundry identities remain unapproved local candidates; CRE VHE retains the sole generic importer. No new scheduler, artifact registry or publication gate is created.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.

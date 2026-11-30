@@ -1,0 +1,74 @@
+name: CRE JFL R11 post-banner and QMP guest RAM census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r11-post-banner.yml'
+      - 'qualification/cre_jfl_r11/**'
+      - 'qualification/cre_jfl/README.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        memory_mib: [512, 1024]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact existing GPL Nano source-built ELF/BIN
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-nano
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: firmware
+      - name: Acquire exact existing GPL Tegra QEMU donor model
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Measure source-backed U-Boot UART and QMP base-memory without guest injection
+        env:
+          MEMORY_MIB: ${{ matrix.memory_mib }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r11/post_banner_census.py
+          python3 qualification/cre_jfl_r11/post_banner_census.py --memory-mib "$MEMORY_MIB" --out "out/$MEMORY_MIB"
+          test -s "out/$MEMORY_MIB/verdict.json"
+      - name: Retain bounded native QMP/UART observation receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r11-post-banner-${{ matrix.memory_mib }}
+          path: out/
+          retention-days: 7
+  independent-comparison:
+    needs: native-census
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire both actual same-run native receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cre-jfl-r11-post-banner-*
+          path: combined
+          merge-multiple: true
+      - name: Compare real QMP and UART results with two deliberate mutations
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r11/compare_memory.py
+          python3 qualification/cre_jfl_r11/compare_memory.py --root combined --out summary
+          test -s summary/comparison.json
+      - name: Retain independent machine comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r11-multi-memory-critic
+          path: summary/
+          retention-days: 7
