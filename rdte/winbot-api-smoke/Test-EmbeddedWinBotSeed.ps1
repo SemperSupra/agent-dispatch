@@ -94,6 +94,7 @@ Assert-ExactHash (Join-Path $seed.FullName 'winbot-job-drain.test.exe') $DrainSh
 $baseScratch = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $baseScratch = [IO.Path]::GetFullPath($baseScratch)
 if ($EvidenceFile) {
+    if (-not [IO.Path]::IsPathRooted($EvidenceFile)) { throw 'EVIDENCE_PATH_NOT_ABSOLUTE' }
     # Opt-in sanitized evidence persists OUTSIDE the deleted working directory
     # and must not overwrite any existing operator artifact.
     $expectedParent = Split-Path -Path ([IO.Path]::GetFullPath($EvidenceFile)) -Parent
@@ -215,10 +216,10 @@ $summaryJson = $summary | ConvertTo-Json -Depth 3 -Compress
 if ($EvidenceFile) {
     # No overwrite or shared mutable evidence path: sanitized result survives
     # even when the actual probe failed; caller owns subsequent artifact upload.
-    $stream = New-Object IO.FileStream($EvidenceFile, [IO.FileMode]::CreateNew,
+    $stream = [IO.File]::Open($EvidenceFile, [IO.FileMode]::CreateNew,
         [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
-        $writer = New-Object IO.StreamWriter($stream, (New-Object Text.UTF8Encoding($false)))
+        $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
         try {
             $writer.WriteLine($summaryJson)
             $writer.Flush()
