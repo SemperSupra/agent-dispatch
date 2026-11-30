@@ -1,0 +1,46 @@
+name: CRE WRT R20 independently authored ARM firmware-function replacement
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r20-replacement.yml'
+      - 'qualification/cre_wrt_r20/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r20-replacement-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  actual-original-code:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install ARM cross-assembler and isolated exact Unicorn runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/cre-r20-venv"
+          "$RUNNER_TEMP/cre-r20-venv/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Build independent ARM code and execute bounded differential with pinned real firmware
+        env:
+          CRE_R20_OUT: ${{ runner.temp }}/cre-wrt-r20
+        run: |
+          timeout 180 "$RUNNER_TEMP/cre-r20-venv/bin/python" qualification/cre_wrt_r20/replacement/compare.py
+      - name: Preserve only original independent ARM code and comparison evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r20-original-arm-helper-replacement
+          path: |
+            ${{ runner.temp }}/cre-wrt-r20/firmware-replacement-receipt.json
+            ${{ runner.temp }}/cre-wrt-r20/bbp-replacement.elf
+            ${{ runner.temp }}/cre-wrt-r20/bbp-replacement.bin
+          if-no-files-found: warn
+          retention-days: 7
