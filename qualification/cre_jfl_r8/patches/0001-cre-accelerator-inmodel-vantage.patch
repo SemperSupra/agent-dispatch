@@ -1,0 +1,33 @@
+diff --git a/hw/arm/tegra2/ahb/gpu/gpu.c b/hw/arm/tegra2/ahb/gpu/gpu.c
+--- a/hw/arm/tegra2/ahb/gpu/gpu.c
++++ b/hw/arm/tegra2/ahb/gpu/gpu.c
+@@ -254,5 +254,9 @@
+                           data, size,
+                           dir,
+                           MEMTXATTRS_UNSPECIFIED);
++    qemu_log_mask(LOG_GUEST_ERROR,
++                  "CRE_ACCEL_V1|phase=gmmu_dma|gpu_va=0x%" PRIx64 "|pa=0x%" PRIx64 "|bytes=%zu|direction=%d|status=%d\n",
++                  (uint64_t)(*gva_tmp), (uint64_t)((*ptr) | ((*gva_tmp) & 0xFFF)),
++                  size, (int)dir, (int)res);
+     return res;
+ }
+@@ -268,5 +268,8 @@
+ {
+     MemTxResult res = MEMTX_OK;
+     uint32_t addr = cmdhdr.method_address;
++    qemu_log_mask(LOG_GUEST_ERROR,
++                  "CRE_ACCEL_V1|phase=pb_cmd|method=0x%x|argc=%zu\n",
++                  addr, argscount);
+     dma_addr_t gva = 0, iova = 0, ptr = 0;
+ 
+@@ -481,5 +481,10 @@
+     tegra_gpu *s = opaque;
+ 
+     TRACE_WRITE(s->iomem.addr, offset, 0, value);
++    if (offset == 0x2254 || offset == 0x100008c || offset == 0x2638) {
++        qemu_log_mask(LOG_GUEST_ERROR,
++                      "CRE_ACCEL_V1|phase=gpu_mmio_write|offset=0x%" PRIx64 "|value=0x%" PRIx64 "\n",
++                      (uint64_t)offset, (uint64_t)value);
++    }
+ 
+     // NOTE: Mailbox-ret values for sizes below are dummy values, not the proper values from hardware.
