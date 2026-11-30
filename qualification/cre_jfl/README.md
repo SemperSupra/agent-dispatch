@@ -28,6 +28,22 @@ For **reasoning agents**: follow the current repository working instructions and
 | **Low-level open firmware source donors** | `qualification/cre_jfl_r7/open_donor_census.py` | `.github/workflows/cre-jfl-r7-source-donors.yml` | **F0 source evidence:** exact Hekate, Atmosphère, NVIDIA EDK2 and U-Boot revision/role/license/file hashes, not proven Jetson implementation |
 | **Real GPL U-Boot raw-binary reverse benchmark** | `qualification/cre_jfl_r7/opensource_binary_groundtruth.py` | `.github/workflows/cre-jfl-r7-open-binary-groundtruth.yml` | **F0 open-source firmware analysis:** blind raw AArch64 disassembly and ELF source-labeled function-address ground truth for TX1/Nano/TX2 |
 
+## Accelerator observability as a CRE vantage (R8)
+
+These are actual, bounded observations on **emulated** Tegra devices. QTest read responses (sensors), submitted MMIO/guest-memory writes (controlled actuators), QEMU GPU-internal source instrumentation, and ARM7 TCG instruction-block observations are different layers. None alone proves physical hardware parity, firmware trust-chain release or actual GPU shader execution.
+
+| Accepted experiment | Source and workflow | Proven scope |
+| --- | --- | --- |
+| Model Artifact Foundry exact artifact acquisition | qualification/cre_jfl_r8/maf_local_adoption.py; .github/workflows/cre-jfl-r8-maf-adoption.yml | Existing MAF content-manifest adoption of previously verified GNU GPL U-Boot Nano and Tegra X1 QEMU. Real canonical identity, no OCI promotion or selection. |
+| External QTest observation and independent critic | qualification/cre_jfl_r8/accelerator_vantage_correlator.py; .github/workflows/cre-jfl-r8-vantage.yml | 93 observed events; 47 read sensors and 46 controlled write actuators from two native GPU/GMMU/DMA/host1x experiments; four tampered/omitted-input negatives refused. |
+| In-model GPU observation from source patch | qualification/cre_jfl_r8/patches/0001-cre-accelerator-inmodel-vantage.patch and qualification/cre_jfl_r8/inmodel_accelerator_probe.py; .github/workflows/cre-jfl-r8-inmodel-sensor.yml | Real source-patched Tegra QEMU emits CRE_ACCEL_V1 GPU MMIO/command and GMMU DMA log events; independently verified guest memory output and derived MAF artifact identity. |
+| Embedded BPMP instruction/firmware visibility | qualification/cre_jfl_r8/bpmp_instruction_vantage.py; .github/workflows/cre-jfl-r8-bpmp-cpu-vantage.yml | Actual ARM7 TCG instruction-block observation paired with external QTest SRAM write; stopped-CPU negative; separate MAF synthetic-firmware identity. |
+
+Evidence semantics: all event order is local to its originating observation source. TCG translation-block logs are not instruction-retirement counts. QEMU source logs and QTest readbacks are different vantages within **one virtual hardware provider**, not independent physical instruments. The source actor does not authenticate the outcome. Actual device/clock correlation requires further evidence.
+
+Source-derived emitter format CRE_ACCEL_V1 has phase, register/method or address and operation-specific fields. Do not treat its test-only format as a generic CRE/CLIP/Observatory API; the owning VHE/CRE adapters must independently qualify mapping and source-event identity. Backends should preserve unknown clock or loss data as UNKNOWN rather than inventing observed rates.
+
+Model Artifact Foundry owns exact input and derived binary identity, not experiments or model hardware fidelity. Base QEMU and sensor-patched QEMU have **different** MAF content-manifest candidate digests. Local adoption is reproducible, hash-verified, not approval or GHCR publication.
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
