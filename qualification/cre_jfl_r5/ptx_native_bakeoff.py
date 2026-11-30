@@ -37,6 +37,7 @@ def main():
     native=run(["ctest","--test-dir",str(build),"-R","^aot_native_",
                 "--output-on-failure","--timeout","45","-j","2"],timeout=210)
     (out/"ctest-native.txt").write_text(native.stdout+"\n"+native.stderr)
+    print("CTEST_DIAGNOSTIC rc=%d stdout=%r stderr=%r"%(native.returncode,native.stdout[-6000:],native.stderr[-2500:]))
     counts=re.search(r"(\d+)% tests passed, (\d+) tests failed out of (\d+)",native.stdout)
     if counts:
         passed_percent, failed, total=map(int,counts.groups())
