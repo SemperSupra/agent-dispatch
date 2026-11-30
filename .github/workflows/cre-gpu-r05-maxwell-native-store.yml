@@ -1,0 +1,121 @@
+name: CRE GPU R05 native Maxwell LDG IADD STG real QEMU guest-RAM effect
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r05-maxwell-native-store.yml"
+      - "qualification/cre_gpu_r05/native_store/**"
+permissions:
+  contents: read
+jobs:
+  native-maxwell-in-qemu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 36
+    env:
+      DONOR_REVISION: 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+      FIXTURE_DIR: qualification/cre_gpu_r01/qemu
+      R05_DIR: qualification/cre_gpu_r05/native_store
+      COMPAT_PATCH: qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable parent GPU source and new code syntax
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r05/evidence"
+          test "$(git hash-object --no-filters "$FIXTURE_DIR/pcas_baseline.py")" = a96af6e9daccfcfc345720484506485567565e6e
+          test "$(git hash-object --no-filters "$FIXTURE_DIR/pcas_compute.py")" = c1c1f1f1e555c2bef5d931e587dbd859e300eed8
+          test "$(git hash-object --no-filters "$FIXTURE_DIR/pcas_fixture.inc")" = 00aefda17413dd092952b16c73367a922b601e91
+          test "$(git hash-object --no-filters "$FIXTURE_DIR/prepare_compute_donor.py")" = 81b478c26e6f2c64c683358d5c2a474be50a9d2a
+          test "$(git hash-object --no-filters "$COMPAT_PATCH")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          python3 -m py_compile "$R05_DIR/instrument_native_store.py" "$R05_DIR/native_store_probe.py"
+          git rev-parse HEAD > "$RUNNER_TEMP/r05/evidence/actual-checkout.txt"
+      - name: Install existing JFL native GPL QEMU build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential meson ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          cat /etc/os-release > "$RUNNER_TEMP/r05/evidence/os-release.txt"
+          cc --version > "$RUNNER_TEMP/r05/evidence/compiler-version.txt"
+      - name: Rehydrate exact Tegra QEMU donor and add model-only native SM53 instruction engine
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05/donor"
+          mkdir -p "$donor"
+          git init -q "$donor"
+          git -C "$donor" remote add origin https://github.com/yellows8/tegra_qemu.git
+          git -C "$donor" fetch --depth=1 origin "$DONOR_REVISION"
+          git -C "$donor" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$donor" rev-parse HEAD)" = "$DONOR_REVISION"
+          test -s "$donor/LICENSE"
+          python3 "$FIXTURE_DIR/prepare_compute_donor.py" "$donor" |
+            tee "$RUNNER_TEMP/r05/evidence/parent-fixture-source.txt"
+          python3 "$R05_DIR/instrument_native_store.py" "$donor" |
+            tee "$RUNNER_TEMP/r05/evidence/native-instruction-patch.txt"
+          git -C "$donor" apply --check "$GITHUB_WORKSPACE/$COMPAT_PATCH"
+          git -C "$donor" apply "$GITHUB_WORKSPACE/$COMPAT_PATCH"
+          git -C "$donor" diff --check
+          sha256sum "$donor/hw/arm/tegra2/ahb/gpu/cre_pcas_fixture.inc" |
+            tee "$RUNNER_TEMP/r05/evidence/native-engine-source-sha256.txt"
+          git -C "$donor" rev-parse HEAD > "$RUNNER_TEMP/r05/evidence/donor-source-revision.txt"
+      - name: Build actual native GPL Tegra system QEMU
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05/donor"
+          evidence="$RUNNER_TEMP/r05/evidence"
+          mkdir "$donor/build"
+          cd "$donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt \
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers 2>&1 | tee "$evidence/configure.log"
+          ninja -j4 qemu-system-aarch64 2>&1 | tee "$evidence/build.log"
+          test -x qemu-system-aarch64
+          sha256sum qemu-system-aarch64 > "$evidence/qemu-executable-sha256.txt"
+          ldd qemu-system-aarch64 > "$evidence/qemu-executable-ldd.txt"
+      - name: Run real GPU FIFO QTest native LDG IADD STG program with independent readback
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/r05/evidence"
+          binary="$RUNNER_TEMP/r05/donor/build/qemu-system-aarch64"
+          read -r sha _ < "$evidence/qemu-executable-sha256.txt"
+          python3 "$R05_DIR/native_store_probe.py" "$binary" "$evidence/guest-qtest" --sha256 "$sha" |
+            tee "$evidence/native-sm53-stdout.txt"
+          test -s "$evidence/guest-qtest/r05-native-sm53-receipt.json"
+      - name: Independently compare actual QTest guest effects and protected guards
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, os
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'r05/evidence/guest-qtest'
+          rec=json.loads((root/'r05-native-sm53-receipt.json').read_text())
+          assert rec['schema']=='cre.gpu.r05.native-sm53-memory/1'
+          assert rec['pass'] and rec['model_stg_wrote_guest_ram'] and rec['native_sm53_program_subset_verified']
+          assert rec['source_fixture_only'] and not rec['actual_guest_driver'] and not rec['real_vendor_gpu_executed'] and not rec['actual_cre_admission']
+          assert len(rec['arms'])==7
+          assert rec['arms']['valid']['result']==1
+          assert rec['arms']['changed_operand']['result']==3
+          for name in ('bad_qmd','bad_iadd','read_only_store','plain_pcas','native_disabled'):
+              assert rec['arms'][name]['result']==0xd15ca4d0,(name,rec['arms'][name])
+          for name, arm in rec['arms'].items():
+              assert arm['exit']==0 and arm['qtest_closed'] and arm['event_count']>30
+              raw=json.loads((root/(name+'-qtest.json')).read_text())
+              assert raw['guest_ram_independent_readback']['before_guard']==0xd15ca4d0
+              assert raw['guest_ram_independent_readback']['after_guard']==0xd15ca4d0
+              assert raw['guest_ram_independent_readback']['gpfifo_get']==1
+              assert raw['qtest_events'][-1]['command']=='readl 0x58000088'
+              assert raw['qtest_events'][-1]['response'].lower().endswith('0000000000000001')
+              if name in ('valid','changed_operand'):
+                  assert raw['qemu_device_markers'][-1]=='executed_stg va=0x7008'
+              else:
+                  assert 'executed_stg va=0x7008' not in raw['qemu_device_markers']
+          print('INDEPENDENT_SM53_NATIVE_STG_QTEST_PASS 2 real model stores and 5 guarded negatives')
+          PY
+      - name: Retain immutable build and raw device/QTest source evidence, no vendor binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r05-native-maxwell-stg-qtest
+          path: ${{ runner.temp }}/r05/evidence/
+          retention-days: 7
+          if-no-files-found: warn
