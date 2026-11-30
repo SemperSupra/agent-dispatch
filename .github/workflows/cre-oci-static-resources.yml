@@ -1,0 +1,41 @@
+name: CRE public static OCI resource qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-oci-static-resources.yml'
+      - 'qualification/cre/oci_resources/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-static-resources-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  bounded-resource:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [cpu, pid, memory-small, memory-pressure]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify ordinary runner prerequisites
+        run: |
+          test "$(id -u)" -ne 0
+          gcc --version
+          python3 --version
+          docker version
+          test -f /sys/fs/cgroup/cgroup.controllers
+          git rev-parse HEAD
+          sha256sum qualification/cre/oci_resources/static_resources.py
+      - name: Execute fixed bounded workload and external observer
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          timeout 180 python3 qualification/cre/oci_resources/static_resources.py "$ARM"
