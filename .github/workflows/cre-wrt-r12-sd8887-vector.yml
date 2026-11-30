@@ -1,0 +1,36 @@
+name: CRE WRT R12 actual SD8887 ARM vector instruction qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r12-sd8887-vector.yml'
+      - 'qualification/cre_wrt_r12/vector/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  five-real-sd8887-vectors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install exact approved emulation engine in isolated environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cre-r12-unicorn"
+          "$RUNNER_TEMP/cre-r12-unicorn/bin/pip" install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute actual pinned 8887 vector instructions with denied-target control
+        env:
+          CRE_8887_VECTOR_EVIDENCE: ${{ runner.temp }}/cre-wrt-r12-vector
+        run: timeout 190 "$RUNNER_TEMP/cre-r12-unicorn/bin/python" qualification/cre_wrt_r12/vector/vector.py
+      - name: Preserve only derived target-PC and negative fetch evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r12-actual-sd8887-vector
+          path: ${{ runner.temp }}/cre-wrt-r12-vector/sd8887-arm-vector-evidence.json
+          retention-days: 7
+          if-no-files-found: warn
