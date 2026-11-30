@@ -53,7 +53,11 @@ jobs:
           git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
           cp upstream/COPYING out/
           cp upstream/arch/arm64/configs/vendor/oculus_eureka_defconfig out/
-          printf '%s\n' 'Source-built kernel with generic ARM64 defconfig and explicit virtual-platform options. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
+          test "$(grep -c 'array_index_nospec' upstream/kernel/sched/autogroup.c)" -gt 0
+          sed -i '2i #include <linux/nospec.h>' upstream/kernel/sched/autogroup.c
+          git -C upstream diff -- kernel/sched/autogroup.c > out/compat.patch
+          test -s out/compat.patch
+          printf '%s\n' 'Source-built kernel with generic ARM64 defconfig, explicit virtual-platform options and recorded minimal scheduler include compatibility patch. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
           upstream/scripts/config --file upstream/.config -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE -e PROC_FS -e SYSFS -e BINFMT_ELF -e ARM_PSCI_FW -e POWER_RESET -e POWER_RESET_SYSCON -d MODULE_SIG -d WERROR --set-str SYSTEM_TRUSTED_KEYS ""
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang olddefconfig >> out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
@@ -102,7 +106,7 @@ jobs:
           (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/initramfs.cpio.gz
           mkdir -p empty
           (cd empty && printf '.\n' | cpio -o -H newc --reproducible 2>/dev/null | gzip -n) > out/negative-initramfs.cpio.gz
-          qemu-system-aarch64 -machine virt,dumpdtb=out/virt.dtb -cpu cortex-a57 -smp 2 -m 1024 -nographic > out/dumpdtb.log 2>&1
+          qemu-system-aarch64 -machine virt,dumpdtb=out/virt.dtb -cpu cortex-a57 -smp 2 -m 1024 -nographic -nic none > out/dumpdtb.log 2>&1 || { cat out/dumpdtb.log; exit 1; }
           dtc -I dtb -O dts out/virt.dtb > out/virt.dts 2> out/dtc.log
           python3 - <<'PY'
           import hashlib, json, pathlib, subprocess, time
