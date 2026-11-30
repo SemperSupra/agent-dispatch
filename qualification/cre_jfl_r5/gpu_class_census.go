@@ -86,20 +86,15 @@ func parseContent(src []byte, prefix string) (map[string]uint64, error) {
     return values, nil
 }
 func selfTest() error {
-    good := []byte("#define NVB197_SET_OBJECT 0x0000
-#define NVB197_SET_NOTIFY_A 0x0104
-#define NVB197_BAD 15:0
-")
-    vals, err := parseContent(good, "NVB197")
+    good := []byte("#define NVB197_SET_OBJECT 0x0000\n#define NVB197_SET_NOTIFY_A 0x0104\n#define NVB197_BAD 15:0\n")
+        vals, err := parseContent(good, "NVB197")
     if err != nil || len(vals) != 2 || vals["SET_NOTIFY_A"] != 0x104 {
         return fmt.Errorf("positive parser check failed: %v / %v", vals, err)
     }
     if _, ok := vals["BAD"]; ok { return errors.New("bitfield parsed as numeric macro") }
     if _, ok := vals["DOES_NOT_EXIST"]; ok { return errors.New("missing method must be unknown") }
-    _, err = parseContent([]byte("#define NVB197_X 0x4
-#define NVB197_X 0x5
-"), "NVB197")
-    if err == nil { return errors.New("conflicting duplicate macro was accepted") }
+    _, err = parseContent([]byte("#define NVB197_X 0x4\n#define NVB197_X 0x5\n"), "NVB197")
+        if err == nil { return errors.New("conflicting duplicate macro was accepted") }
     return nil
 }
 func main() {
@@ -163,8 +158,7 @@ func main() {
     }
     output,err:=json.MarshalIndent(catalog,"","  ")
     if err!=nil {panic(err)}
-    if err:=os.WriteFile(filepath.Join(*out,"gpu-class-source.json"),append(output,'
-'),0644);err!=nil {panic(err)}
+    if err:=os.WriteFile(filepath.Join(*out,"gpu-class-source.json"),append(output,'\n'),0644);err!=nil {panic(err)}
     rows:=[]string{
         "# NVIDIA GPU class macro inventory (F0)",
         "",
@@ -180,8 +174,6 @@ func main() {
     }
     rows=append(rows,"",fmt.Sprintf("Common macro names in all four headers: **%d**; same numeric values: **%d**; differing: **%d**.",catalog.CommonNumericDefineCount,catalog.CommonSameValueCount,catalog.CommonDifferentValueCount),"")
     rows=append(rows,"Positive anchor tests: SET_OBJECT=0x0, SET_NOTIFY_A=0x104 and SET_NOTIFY_B=0x108; conflicting duplicate, missing method, and bitfield parsing are rejected.","")
-    if err:=os.WriteFile(filepath.Join(*out,"gpu-class-source.md"),[]byte(strings.Join(rows,"
-")),0644);err!=nil {panic(err)}
-    fmt.Printf("GPU_CLASS_CENSUS_PASS %s common=%d equal=%d diff=%d
-",upstream,catalog.CommonNumericDefineCount,catalog.CommonSameValueCount,catalog.CommonDifferentValueCount)
+    if err:=os.WriteFile(filepath.Join(*out,"gpu-class-source.md"),[]byte(strings.Join(rows,"\n")),0644);err!=nil {panic(err)}
+    fmt.Printf("GPU_CLASS_CENSUS_PASS %s common=%d equal=%d diff=%d\n",upstream,catalog.CommonNumericDefineCount,catalog.CommonSameValueCount,catalog.CommonDifferentValueCount)
 }
