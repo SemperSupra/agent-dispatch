@@ -26,7 +26,7 @@ jobs:
           clang --version
           cmake -S donor/software/rouge-compiler -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j2
-          test -x build/rouge-compiler/ptx2ir
+          test -x build/ptx2ir
       - name: Execute real PTX AOT native tests and invalid-input control
         run: |
           set -euo pipefail
