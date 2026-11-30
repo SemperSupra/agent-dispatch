@@ -1,0 +1,52 @@
+name: CRE JFL R12 real Linux and original ARM64 PID1 ABI composition
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-arm64-composition.yml'
+      - 'qualification/cre_jfl_r12/arm64_composition_probe.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generic-arm64-abi-acceptance-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact accepted source-built GNU GPL Nano Linux Image and DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: kernel
+      - name: Download exact accepted original AArch64 Go PID1 initramfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: rootfs
+      - name: Install public QEMU AArch64 system emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          command -v qemu-system-aarch64
+          qemu-system-aarch64 --version | head -1
+      - name: Boot actual source-built AArch64 kernel and original PID1 under generic ARM virt
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r12/arm64_composition_probe.py
+          python3 qualification/cre_jfl_r12/arm64_composition_probe.py \
+            --kernel kernel --rootfs rootfs --out out
+          test -s out/verdict.json
+          test -s out/positive-virt-uart.log
+      - name: Preserve bounded actual generic virt logs and machine verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-generic-arm64-source-composition
+          path: out/
+          retention-days: 7
