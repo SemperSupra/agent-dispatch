@@ -1,0 +1,51 @@
+name: CRE JFL R8 MAF-bound GPU accelerator vantage correlation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-vantage.yml'
+      - 'qualification/cre_jfl_r8/accelerator_vantage_correlator.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  correlate-vantages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact public GPU GPFIFO to DMA proof
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r6-semaphore-dma
+          run-id: 46335863342
+          github-token: ${{ github.token }}
+          path: semaphore
+      - name: Acquire exact public GPU GPFIFO to host1x proof
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r6-gpfifo-host1x-evidence
+          run-id: 46336069081
+          github-token: ${{ github.token }}
+          path: host1x
+      - name: Acquire existing MAF canonical identity from verified public adoption
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r8-maf-identity-tegra-qemu
+          run-id: 46338424204
+          github-token: ${{ github.token }}
+          path: maf
+      - name: Independently reconstruct external GPU sensor and actuator observations
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/accelerator_vantage_correlator.py \
+            --semaphore semaphore --host1x host1x \
+            --maf maf/tegra-qemu --out out
+          test -s out/accelerator-observations.json
+          test -s out/accelerator-correlation.json
+          cat out/accelerator-correlation.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r8-external-accelerator-vantage
+          path: out/
+          retention-days: 7
