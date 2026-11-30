@@ -1,0 +1,55 @@
+name: CRE GPU R01 unknown-semantic flywheel and critic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-flywheel.yml'
+      - 'qualification/cre_gpu_r01/flywheel/**'
+      - 'qualification/cre_gpu_r01/translate/**'
+permissions:
+  contents: read
+jobs:
+  r01-flywheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run original Go fail-closed adversarial tests
+        run: |
+          set -euo pipefail
+          cd qualification/cre_gpu_r01/flywheel
+          GO111MODULE=off go test -count=1 -v .
+      - name: Capture actual unsupported synthetic guest operation and generate research case
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/unknown.json --out out/unknown --backend cpu; then
+            echo 'Unexpectedly accepted unsupported operation'; exit 1
+          fi
+          go run qualification/cre_gpu_r01/flywheel/main.go --receipt out/unknown/receipt.json --reproducer out/unknown/synthetic-reproducer.json --out out/flywheel
+          go run qualification/cre_gpu_r01/flywheel/main.go --receipt out/unknown/receipt.json --reproducer out/unknown/synthetic-reproducer.json --out out/flywheel-repeat
+          cmp out/flywheel/unknown-case.json out/flywheel-repeat/unknown-case.json
+      - name: Independent failure-first and no-auto-promotion critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('out')
+          q=(p/'unknown/synthetic-reproducer.json').read_bytes()
+          r=json.loads((p/'unknown/receipt.json').read_text())
+          c=json.loads((p/'flywheel/unknown-case.json').read_text())
+          assert r['request_sha256']==hashlib.sha256(q).hexdigest()
+          assert c['reproducer_sha256']==hashlib.sha256(q).hexdigest()
+          assert r['failure']['reason']=='UNKNOWN_OPCODE' and r['status']=='REFUSED'
+          assert c['failure_reason']=='UNKNOWN_OPCODE' and c['state']=='RESEARCH_REQUIRED'
+          assert not c['promoted'] and not c['automatic_patch']
+          assert c['observed_scope']=='harness-created-synthetic-IR-only'
+          assert len(c['next_experiments'])>=4
+          print('INDEPENDENT_FLYWHEEL_CRITIC_PASS '+c['id'])
+          PY
+      - name: Retain immutable research-case evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-unknown-research-case
+          path: out/
+          retention-days: 7
