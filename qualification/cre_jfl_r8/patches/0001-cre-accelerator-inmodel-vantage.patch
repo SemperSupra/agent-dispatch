@@ -1,16 +1,16 @@
 diff --git a/hw/arm/tegra2/ahb/gpu/gpu.c b/hw/arm/tegra2/ahb/gpu/gpu.c
 --- a/hw/arm/tegra2/ahb/gpu/gpu.c
 +++ b/hw/arm/tegra2/ahb/gpu/gpu.c
-@@ -255,5 +255,9 @@
+@@ -254,5 +254,9 @@
+                           data, size,
                            dir,
                            MEMTXATTRS_UNSPECIFIED);
-     return res;
 +    qemu_log_mask(LOG_GUEST_ERROR,
 +                  "CRE_ACCEL_V1|phase=gmmu_dma|gpu_va=0x%" PRIx64 "|pa=0x%" PRIx64 "|bytes=%zu|direction=%d|status=%d\n",
 +                  (uint64_t)(*gva_tmp), (uint64_t)((*ptr) | ((*gva_tmp) & 0xFFF)),
 +                  size, (int)dir, (int)res);
+     return res;
  }
- 
 @@ -268,5 +268,8 @@
  {
      MemTxResult res = MEMTX_OK;
