@@ -46,6 +46,8 @@ func fixture(t *testing.T) string {
 	link(t,r,nic+"/iommu_group","../../../../kernel/iommu_groups/3")
 	dir(t,r,"sys/class/drm/renderD128")
 	dir(t,r,"sys/block/mmcblk0")
+	write(t,r,"sys/block/mmcblk0/device/type","MMC\n")
+	write(t,r,"sys/block/mmcblk0/removable","0\n")
 	dir(t,r,"sys/block/sda")
 	link(t,r,"sys/block/sda/device","../../devices/pci0000:00/ata1/host1")
 	write(t,r,"sys/class/dmi/id/product_serial","PRIVATE-SERVICE-TAG-LEAK\n")
@@ -112,4 +114,71 @@ func TestPentiumJ5005UHD605IsNotAutomaticVGPUQualification(t *testing.T) {
 	if !strings.Contains(s.CPUModel,"J5005")||s.GPUs[0].Device!="0x3184" {t.Fatal("J5005/UHD605 not observed")}
 	if s.GPUs[0].MdevTypes!=0||s.SharingPolicy!="NOT_QUALIFIED" {t.Fatal("fabricated iGPU sharing support")}
 	if s.HostMode!="FIXTURE_NOT_HARDWARE" {t.Fatal("fixture labeled HIL")}
+}
+
+func TestMMCClassificationNeverMistakesSDForEMMC(t *testing.T) {
+	cases := []struct {
+		name, mediaType, removable string
+		removeType, removeRemovable bool
+		emmc, sd, unknown int
+	}{
+		{name:"nonremovable-emmc",mediaType:"MMC",removable:"0",emmc:1},
+		{name:"removable-sd",mediaType:"SD",removable:"1",sd:1},
+		{name:"removable-sdio",mediaType:"SDIO",removable:"1",sd:1},
+		{name:"removable-mmc-contradiction",mediaType:"MMC",removable:"1",unknown:1},
+		{name:"fixed-sd-contradiction",mediaType:"SD",removable:"0",unknown:1},
+		{name:"unknown-media",mediaType:"UNKNOWN",removable:"0",unknown:1},
+		{name:"missing-media-type",removeType:true,removable:"0",unknown:1},
+		{name:"missing-removable",mediaType:"MMC",removeRemovable:true,unknown:1},
+		{name:"malformed-removable",mediaType:"MMC",removable:"maybe",unknown:1},
+	}
+	for _,tc:=range cases {
+		t.Run(tc.name,func(t *testing.T) {
+			root:=fixture(t)
+			if tc.removeType {
+				if err:=os.Remove(filepath.Join(root,"sys/block/mmcblk0/device/type"));err!=nil {t.Fatal(err)}
+			}else{
+				write(t,root,"sys/block/mmcblk0/device/type",tc.mediaType+"\n")
+			}
+			if tc.removeRemovable {
+				if err:=os.Remove(filepath.Join(root,"sys/block/mmcblk0/removable"));err!=nil {t.Fatal(err)}
+			}else{
+				write(t,root,"sys/block/mmcblk0/removable",tc.removable+"\n")
+			}
+			s,err:=Collect(root);if err!=nil{t.Fatal(err)}
+			if s.EMMCBlockCount!=tc.emmc ||
+				s.RemovableMMCCandidates!=tc.sd ||
+				s.UnknownMMCCandidates!=tc.unknown {
+				t.Fatalf("unsafe MMC storage classification: emmc=%d removable=%d unknown=%d",
+					s.EMMCBlockCount,s.RemovableMMCCandidates,s.UnknownMMCCandidates)
+			}
+			if s.HostMode!="FIXTURE_NOT_HARDWARE" || s.Scope!="READ_ONLY_CAPABILITY_PROBE_NOT_PHYSICAL_ATTESTATION" {
+				t.Fatal("synthetic block classification claimed physical admission")
+			}
+		})
+	}
+}
+
+func TestMMCMixedMediaDoesNotCountBootRPMBOrRemovable(t *testing.T) {
+	root:=fixture(t)
+	dir(t,root,"sys/block/mmcblk0boot0")
+	write(t,root,"sys/block/mmcblk0boot0/device/type","MMC\n")
+	write(t,root,"sys/block/mmcblk0boot0/removable","0\n")
+	dir(t,root,"sys/block/mmcblk0rpmb")
+	write(t,root,"sys/block/mmcblk0rpmb/device/type","MMC\n")
+	write(t,root,"sys/block/mmcblk0rpmb/removable","0\n")
+	dir(t,root,"sys/block/mmcblk1")
+	write(t,root,"sys/block/mmcblk1/device/type","SD\n")
+	write(t,root,"sys/block/mmcblk1/removable","1\n")
+	dir(t,root,"sys/block/mmcblk2")
+	write(t,root,"sys/block/mmcblk2/device/type","SDIO\n")
+	write(t,root,"sys/block/mmcblk2/removable","0\n")
+	s,err:=Collect(root);if err!=nil{t.Fatal(err)}
+	if s.EMMCBlockCount!=1 || s.RemovableMMCCandidates!=1 || s.UnknownMMCCandidates!=1 {
+		t.Fatalf("mixed MMC counts did not fail closed: %+v",s)
+	}
+	data,err:=json.Marshal(s);if err!=nil{t.Fatal(err)}
+	for _,secret:=range []string{"PRIVATE-SERVICE-TAG-LEAK","PRIVATE-NIC-MAC-LEAK","PRIVATE-DMI-UUID-LEAK","PRIVATE-DISK-SERIAL-LEAK"} {
+		if strings.Contains(string(data),secret) {t.Fatal("private identity in synthetic MMC receipt")}
+	}
 }
