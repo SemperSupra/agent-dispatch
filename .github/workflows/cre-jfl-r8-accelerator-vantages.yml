@@ -5,6 +5,7 @@ on:
       - '.github/workflows/cre-jfl-r8-accelerator-vantages.yml'
       - 'qualification/cre_jfl_r8/accelerator_vantage_reduce.py'
       - 'qualification/cre_jfl_r12/causal_holdout.py'
+      - 'qualification/cre_jfl_r22/terminal_holdout.py'
 permissions:
   contents: read
   actions: read
@@ -43,6 +44,20 @@ jobs:
           python3 qualification/cre_jfl_r6/gpfifo_host1x_probe.py
           test -s out/qtest-gpfifo-trace.json
           mv out host1x
+      - name: Inspect bounded source-defined native QTest process terminal fields
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          for name,field in (
+              ("dma/qtest-transcript.json","final_returncode"),
+              ("host1x/qtest-gpfifo-trace.json","final_exit")):
+              with open(name) as f:
+                  record=json.load(f)
+              print("JFL_NATIVE_TERMINAL",name,field,
+                    repr(record.get(field)),type(record.get(field)).__name__,
+                    "tail_last_line",repr(record.get("stderr_tail","").splitlines()[-1:]))
+          PY
       - name: Independently correlate vantages under immutable MAF content identity
         run: |
           set -euo pipefail
@@ -57,6 +72,13 @@ jobs:
           python3 -m py_compile qualification/cre_jfl_r8/accelerator_vantage_reduce.py qualification/cre_jfl_r12/causal_holdout.py
           python3 qualification/cre_jfl_r12/causal_holdout.py --dma dma --host host1x --out out
           test -s out/r12-critic-holdout.json
+      - name: Independently refuse R36 missing terminal, raw-close and last effect-forgery controls
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r22/terminal_holdout.py
+          python3 qualification/cre_jfl_r22/terminal_holdout.py \
+            --dma dma --host1x host1x --out out
+          test -s out/r22-terminal-holdout.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
