@@ -1,0 +1,40 @@
+name: CRE JFL R5 PTX CPU backend qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r5-ptx-bakeoff.yml'
+      - 'qualification/cre_jfl_r5/ptx_native_bakeoff.py'
+permissions:
+  contents: read
+jobs:
+  rouge-cpu-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact public PTX translator source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none https://github.com/MrModelOS/ROUGE-V.git donor
+          test "$(git -C donor rev-parse HEAD)" = cceaf08d7111c5dcb9089cd84125ba6daaf45ebf
+          test -s donor/LICENSE
+          test -s donor/software/rouge-compiler/tests/kernels/vadd.ptx
+      - name: Build bounded PTX translator and CPU test fixtures
+        run: |
+          set -euo pipefail
+          cmake --version
+          clang --version
+          cmake -S donor/software/rouge-compiler -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j2
+          test -x build/ptx2ir
+      - name: Execute real PTX AOT native tests and invalid-input control
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r5/ptx_native_bakeoff.py --donor donor --build build --out out
+      - name: Retain bounded CPU-only PTX evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r5-ptx-cpu-bakeoff
+          path: out/
+          retention-days: 7
