@@ -40,6 +40,12 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3-websocket
           sudo -n python3 -c 'import websocket; assert callable(websocket.create_connection)'
+      - name: Validate synthetic RPC observer before guest boot
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n python3 -B stock_auth_hil.py
       - name: Pin public Playwright driver against existing hosted Chrome
         shell: bash
         run: |
