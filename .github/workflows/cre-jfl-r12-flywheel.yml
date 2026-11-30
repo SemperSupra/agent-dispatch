@@ -1,0 +1,60 @@
+name: CRE JFL R12 real failure-to-fix flywheel evidence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-flywheel.yml'
+      - 'qualification/cre_jfl_r12/flywheel_evidence.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-evidence-flywheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact native pre-handoff no-banner negative
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r9-nano-uboot-entry-evidence
+          run-id: 46348013027
+          github-token: ${{ github.token }}
+          path: input/r9
+      - name: Fetch exact native source-defined handoff and real UART positive
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r10-uboot-spl-handoff
+          run-id: 46349110453
+          github-token: ${{ github.token }}
+          path: input/r10
+      - name: Fetch native 512MiB memory discrepancy
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r11-post-banner-512
+          run-id: 46349541678
+          github-token: ${{ github.token }}
+          path: input/r11-512
+      - name: Fetch independent native 1024MiB memory discrepancy
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r11-post-banner-1024
+          run-id: 46349541678
+          github-token: ${{ github.token }}
+          path: input/r11-1024
+      - name: Replay real source and effect evidence with nine forged-causality negatives
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r12/flywheel_evidence.py
+          python3 qualification/cre_jfl_r12/flywheel_evidence.py \
+            --r9 input/r9 --r10 input/r10 \
+            --r11-512 input/r11-512 --r11-1024 input/r11-1024 \
+            --out out
+          test -s out/flywheel-evidence.json
+      - name: Retain bounded machine learning receipt, not a full CRE adoption claim
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-flywheel-evidence
+          path: out/
+          retention-days: 7
