@@ -1,0 +1,7 @@
+# R14 actual WRT3200 target OpenWrt firmware and driver binary corpus
+
+Public, read-only firmware archive inspection using the **official OpenWrt 25.12.5** `mvebu/cortexa9` release. The actual target `linksys_wrt3200acm` squashfs sysupgrade image is verified byte-for-byte against the release's published `sha256sums`. Its tar members and embedded squashfs rootfs are inventoried without ever extracting untrusted tar member paths to the host. Actual kernel and rootfs SHA256 are recorded; any loadable `.ko` driver or packaged `lib/firmware` file is inventoried by path. Selected target-related executable/module bytes are hashed in memory only; raw images are removed from the runner before artifact publication.
+
+This is especially relevant for crosschecking `mvneta`, `mvmdio`, `mv88e6xxx`, `mwlwifi`, `mwifiex`, NAND, SDHCI and board-management drivers against their original Linux/Marvell source donors. **Not all drivers ship as `.ko`; built-in kernel features must not be marked ABSENT merely because no module file exists.** The official sha256sums is an origin-controlled integrity list, not a separately validated GPG signature; that distinction is preserved.
+
+The output is a bounded provenance and binary catalog for subsequent ARM static analysis and model tests. It does **not** execute target firmware or prove Linksys OEM identity, driver correctness, Wi-Fi radio firmware behavior, GPIO, NAND or switch hardware fidelity. No private repo payload, raw firmware or executable is uploaded; no physical router, RF transmission or flash effects.
