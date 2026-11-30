@@ -83,6 +83,10 @@ fi
 
 UDHCPC_SCRIPT="$PWD/qualification/network_r2_l2bridge/udhcpc-hook.sh"
 sudo ip netns exec "$NS_STA" busybox udhcpc -q -n -t 6 -T 1 -i sta0 -s "$UDHCPC_SCRIPT"
+echo "Client link IPv4 after DHCP (isolated, synthetic):"
+sudo ip -n "$NS_STA" -4 -o addr show dev sta0
+echo "Client routes after DHCP (isolated, synthetic):"
+sudo ip -n "$NS_STA" route show
 sudo ip -n "$NS_STA" -4 -o addr show dev sta0 | grep -Eq '198\.18\.41\.1[0-2][0-9]/24'
 sudo ip -n "$NS_STA" route show default | grep -q '198.18.41.1'
 sudo ip netns exec "$NS_STA" ping -c 2 -W 2 198.18.41.1 >/dev/null
