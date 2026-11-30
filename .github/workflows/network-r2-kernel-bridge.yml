@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iproute2 dnsmasq-base busybox iputils-ping
+          sudo apt-get install -y --no-install-recommends iproute2 dnsmasq-base iputils-ping
       - name: Exercise actual namespace-to-namespace kernel network path and synthetic link fault
         shell: bash
         run: |
