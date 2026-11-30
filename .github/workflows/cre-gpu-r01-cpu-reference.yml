@@ -1,0 +1,53 @@
+name: CRE GPU R01 CPU-only compute and pixel reference
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-cpu-reference.yml'
+      - 'qualification/cre_gpu_r01/reference/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-oracles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Run real Go source tests with no GPU dependency
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -count=1 -v ./qualification/cre_gpu_r01/reference
+          go vet qualification/cre_gpu_r01/reference/main.go
+      - name: Execute numerical kernels and render actual pixels
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r01/reference/main.go -out out/gpu-ref
+          test -s out/gpu-ref/vector.json
+          test -s out/gpu-ref/matrix.json
+          test -s out/gpu-ref/triangle.ppm
+          printf '%s  %s\n' cc65f325dfdcea861ed5f344ed3e6a19945cf3f4c4aac8a398b3941cc2cdb837 out/gpu-ref/triangle.ppm | sha256sum -c -
+      - name: Run independently implemented numerical and full-pixel oracle
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r01/reference/verify.py out/gpu-ref
+          test -s out/gpu-ref/independent-verdict.json
+      - name: Retain immutable provenance and raw output hashes
+        if: always()
+        run: |
+          mkdir -p out/gpu-ref
+          printf 'repository=%s\nref=%s\nsha=%s\nrun=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" > out/gpu-ref/runner-identity.txt
+          find out/gpu-ref -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > out/gpu-ref/file-sha256.txt
+          cat out/gpu-ref/file-sha256.txt
+      - name: Retain bounded public-safe actual image and compute artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-cpu-reference
+          path: out/gpu-ref/
+          retention-days: 7
+          if-no-files-found: warn
