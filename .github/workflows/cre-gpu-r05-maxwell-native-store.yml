@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 36
     env:
       DONOR_REVISION: 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+      SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FIXTURE_DIR: qualification/cre_gpu_r01/qemu
       R05_DIR: qualification/cre_gpu_r05/native_store
       COMPAT_PATCH: qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
@@ -30,6 +31,7 @@ jobs:
           test "$(git hash-object --no-filters "$COMPAT_PATCH")" = b640556a314055cf259c268e06a4bb98e6d28ee5
           python3 -m py_compile "$R05_DIR/instrument_native_store.py" "$R05_DIR/native_store_probe.py"
           git rev-parse HEAD > "$RUNNER_TEMP/r05/evidence/actual-checkout.txt"
+          printf '%s\n' "$SOURCE_HEAD_SHA" > "$RUNNER_TEMP/r05/evidence/source-head.txt"
       - name: Install existing JFL native GPL QEMU build prerequisites
         run: |
           set -euo pipefail
@@ -138,7 +140,7 @@ jobs:
             }
           }
           EOF
-          revision="$(git rev-parse HEAD)"
+          revision="$SOURCE_HEAD_SHA"
           python3 "$RUNNER_TEMP/r05/maf-adopter.py" \
             --declaration "$RUNNER_TEMP/r05/maf-declaration.json" \
             --directory "$RUNNER_TEMP/r05/maf-bytes" --source-revision "$revision" \
@@ -159,7 +161,7 @@ jobs:
           python3 "$RUNNER_TEMP/r05/maf-adopter.py" \
             --declaration "$RUNNER_TEMP/r05/maf-declaration.json" \
             --directory "$RUNNER_TEMP/r05/maf-tampered" \
-            --source-revision "$(git rev-parse HEAD)" \
+            --source-revision "$SOURCE_HEAD_SHA" \
             --output "$RUNNER_TEMP/r05/maf-tampered.json"
           python3 - <<'PY'
           import hashlib,json,os,pathlib
@@ -169,7 +171,8 @@ jobs:
           raw=(root/'maf-bytes/qemu-system-aarch64').read_bytes()
           digest=hashlib.sha256(raw).hexdigest()
           recorded=(root/'evidence/qemu-executable-sha256.txt').read_text().split()[0]
-          expected=(root/'evidence/actual-checkout.txt').read_text().strip()
+          expected=(root/'evidence/source-head.txt').read_text().strip()
+          assert expected==os.environ['SOURCE_HEAD_SHA']
           assert a['logical_id']=='runtime/qemu/tegrax1/cre-r05-native-sm53-ldg-iadd-stg'
           assert a['artifact_identity']['kind']=='content-manifest'
           assert a['upstream']['exact_revision']==expected
