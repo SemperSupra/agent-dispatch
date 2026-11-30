@@ -1,0 +1,67 @@
+name: CRE R11 QEMU A9 private-peripheral relocation to Rango MMIO
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r11-a9-relocate.yml'
+      - 'qualification/cre_wrt_r11/a9-relocate/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r11-a9-relocate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  patched-a9-donor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Checkout exact QEMU 8.2.2 source commit independently
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qemu/qemu
+          ref: 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          path: qemu-src
+          persist-credentials: false
+      - name: Install bounded QEMU ARM compile dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build meson pkg-config \
+            libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv
+      - name: Patch exact A9 private-controller base with source hash receipt
+        run: |
+          mkdir -p "$RUNNER_TEMP/cre-wrt-r11-a9"
+          python3 qualification/cre_wrt_r11/a9-relocate/patch_qemu.py \
+            qemu-src/hw/arm/vexpress.c "$RUNNER_TEMP/cre-wrt-r11-a9/patch.json"
+          git -C qemu-src diff --check
+          git -C qemu-src diff --stat
+      - name: Configure and compile exact-source modified QEMU ARM (public runner only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/qemu-r11-build"
+          cd "$RUNNER_TEMP/qemu-r11-build"
+          "$GITHUB_WORKSPACE/qemu-src/configure" --target-list=arm-softmmu \
+            --disable-werror --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-tools
+          timeout 620 ninja -j 2 qemu-system-arm
+      - name: Exercise relocated SCU physical MMIO on actual patched QEMU
+        env:
+          CRE_RELOCATED_QEMU: ${{ runner.temp }}/qemu-r11-build/qemu-system-arm
+          CRE_A9_RELOCATION_EVIDENCE: ${{ runner.temp }}/cre-wrt-r11-a9
+        run: timeout 100 python3 qualification/cre_wrt_r11/a9-relocate/probe.py
+      - name: Preserve source patch, MMIO receipts and build provenance only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r11-qemu-a9-relocated-scu
+          path: |
+            ${{ runner.temp }}/cre-wrt-r11-a9/patch.json
+            ${{ runner.temp }}/cre-wrt-r11-a9/relocated-scu-receipt.json
+            ${{ runner.temp }}/cre-wrt-r11-a9/qemu-stderr.log
+          if-no-files-found: warn
+          retention-days: 7
