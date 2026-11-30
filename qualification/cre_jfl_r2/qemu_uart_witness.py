@@ -17,7 +17,7 @@ def run(*args, timeout=30):
     p = subprocess.run(list(args), text=True, capture_output=True, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError(f"Command failed {args}: exit={p.returncode} stderr={p.stderr[:900]}")
-    return p.stdout + p.stderr
+    return p.stdout
 
 def qtest_uarta():
     cmd = [QEMU, "-machine", "virt", "-m", "128M", "-cpu", "cortex-a57",
