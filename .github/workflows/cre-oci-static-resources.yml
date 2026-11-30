@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/cre-oci-static-resources.yml'
-      - 'qualification/cre/oci_resources/**'
+      - 'qualification/cre/oci_resources/static_resources.py'
 
 permissions:
   contents: read
