@@ -6,8 +6,11 @@ observations remain the responsibility of each provider's evidence gate.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import stat
+import sys
 
 
 MAX_BYTES = 4096
@@ -55,17 +58,60 @@ def classify(raw, nonce, payload_sha256, drain_sha256):
     return "DIAGNOSTIC_RECEIPT_MATCHED_INDEPENDENT_EVIDENCE_REQUIRED"
 
 
+def read_linux_receipt(path):
+    """Read at most MAX_BYTES + 1 through no-follow, pinned descriptors."""
+    path = path.absolute()
+    if len(path.parts) < 2 or ".." in path.parts:
+        raise OSError("UNSAFE_RECEIPT_PATH")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory_flags = flags | os.O_DIRECTORY
+
+    parent = os.open(path.anchor, directory_flags)
+    try:
+        for name in path.parts[1:-1]:
+            child = os.open(name, directory_flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        descriptor = os.open(path.name, flags, dir_fd=parent)
+        try:
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                raise OSError("RECEIPT_NOT_SINGLE_LINK_REGULAR_FILE")
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            after = os.fstat(descriptor)
+            if any(getattr(before, field) != getattr(after, field) for field in (
+                "st_dev", "st_ino", "st_mode", "st_nlink", "st_size",
+                "st_mtime_ns", "st_ctime_ns",
+            )) or len(raw) != min(before.st_size, MAX_BYTES + 1):
+                raise OSError("RECEIPT_CHANGED_DURING_READ")
+            return raw
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(parent)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("nonce")
     parser.add_argument("payload_sha256")
     parser.add_argument("drain_sha256")
+    parser.add_argument(
+        "--trusted-windows-host-receipt", action="store_true",
+        help="Read only a receipt created in caller-owned Windows host scratch; "
+             "not supported for untrusted provider paths",
+    )
     args = parser.parse_args()
     try:
-        with args.receipt.open("rb") as stream:
-            result = classify(stream.read(MAX_BYTES + 1), args.nonce,
-                              args.payload_sha256, args.drain_sha256)
+        if sys.platform.startswith("linux"):
+            raw = read_linux_receipt(args.receipt)
+        elif os.name == "nt" and args.trusted_windows_host_receipt:
+            with args.receipt.open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+        else:
+            raise OSError("RECEIPT_CUSTODY_UNAVAILABLE")
+        result = classify(raw, args.nonce, args.payload_sha256, args.drain_sha256)
     except OSError:
         result = "UNREADABLE_RECEIPT"
     print(json.dumps({"classification": result, "provider_accepted": False,
