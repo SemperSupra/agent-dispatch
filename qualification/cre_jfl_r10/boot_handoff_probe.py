@@ -17,7 +17,7 @@ import boot_stall_differential as d
 import uboot_execution_probe as base
 
 OUT=Path("out")
-SHIM=0x80090000
+SHIM=0x80200000
 UBOOT=0x80080000
 SENTINEL=0x13578642
 SOURCE_MACRO_BLOB="5078d7525abbd57c62c8d6368f763e14f19c1c7f"
@@ -41,7 +41,7 @@ def handoff_arm(qemu,fw,sh,stopped):
           "-serial","file:"+str(uart),"-no-reboot",
           "-qmp","unix:%s,server=on,wait=off"%monitor,
           "-d","in_asm,guest_errors","-D",str(tcg),
-          "-dfilter","0x80080000+0x4000,0x80090000+0x100",
+          "-dfilter","0x80080000+0x4000,0x80200000+0x100",
           "-global","driver=tegra.evp,property=cpu-reset-vector,value=0x%x"%SHIM,
           "-device","loader,file=%s,addr=0x%x,force-raw=true"%(fw,UBOOT),
           "-device","loader,file=%s,addr=0x%x,force-raw=true"%(sh,SHIM)]
@@ -67,6 +67,7 @@ def handoff_arm(qemu,fw,sh,stopped):
             proc.kill()
             _,stderr=proc.communicate(timeout=5)
         (OUT/(label+"-qemu-stderr.txt")).write_text(stderr[-6000:])
+        if monitor.exists(): monitor.unlink()
     if not tcg.exists() or tcg.stat().st_size>2000000:
         raise RuntimeError("Missing or unbounded shim TCG trace")
     raw=tcg.read_text(errors="replace")
