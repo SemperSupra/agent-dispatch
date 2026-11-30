@@ -1,0 +1,47 @@
+name: CRE JFL NVDLA reference accelerator source audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-nvdla.yml'
+      - 'qualification/cre_jfl_r3/nvdla_audit.py'
+permissions:
+  contents: read
+jobs:
+  nvdla-adoption-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: vp
+            pin: f7ce663b95adf4f381de186b665becae28df26ed
+          - role: hw
+            pin: 8e06b1b9d85aab65b40d43d08eec5ea4681ff715
+          - role: sw
+            pin: 79538ba1b52b040a4a4645f630e457fa01839e90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream model source, pinned and public-safe
+        env:
+          ROLE: ${{ matrix.role }}
+          PIN: ${{ matrix.pin }}
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --no-checkout "https://github.com/nvdla/${ROLE}.git" donor
+          test "$(git -C donor rev-parse HEAD)" = "$PIN"
+          mkdir -p out
+      - name: Produce source/license and legacy dependency inventory
+        env:
+          ROLE: ${{ matrix.role }}
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r3/nvdla_audit.py "$ROLE" donor out
+          test -s out/verdict.json
+          cat out/README.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-nvdla-${{ matrix.role }}
+          path: out/
+          retention-days: 7
