@@ -22,7 +22,7 @@ def capture(*args, timeout=20):
 def probe(mib):
     cmd = [str(QEMU), "-machine", "tegrax1", "-m", str(mib),
            "-nodefaults", "-display", "none", "-monitor", "none",
-           "-serial", "none", "-S", "-qtest", "stdio"]
+           "-serial", "none", "-audio", "driver=none", "-S", "-qtest", "stdio"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
     records, lines = [], []
