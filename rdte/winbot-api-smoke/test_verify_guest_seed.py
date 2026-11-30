@@ -149,5 +149,29 @@ class SeedVerifier(unittest.TestCase):
         self.assertFalse(json.loads(neg.stdout)["provider_accepted"])
 
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "mkfifo"), "Linux FIFO negative")
+    def test_fifo_at_expected_file_never_blocks_open(self):
+        """Full verifier CLI must reject a FIFO before its first read/fstat."""
+        for logical in ("manifest.json", "winbot-api.zip", "runtime/python.exe"):
+            with self.subTest(logical=logical):
+                target = self.seed / logical
+                original = target.read_bytes()
+                target.unlink()
+                os.mkfifo(target, 0o600)
+                try:
+                    cmd = [sys.executable, str(Path(check.__file__)), str(self.seed),
+                           self.nonce, self.manifest_sha, self.expected, self.drained]
+                    # This timeout deliberately bounds any regression of O_NONBLOCK
+                    # and ensures no hung verifier survives a failed assertion.
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                    self.assertEqual(result.returncode, 2, (logical, result.stdout, result.stderr))
+                    self.assertEqual(json.loads(result.stdout)["classification"],
+                                     "UNOWNED_OR_UNBOUNDED_FILE")
+                finally:
+                    target.unlink()
+                    target.write_bytes(original)
+
+
+
 if __name__ == "__main__":
     unittest.main()
