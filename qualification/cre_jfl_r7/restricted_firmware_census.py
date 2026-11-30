@@ -62,7 +62,7 @@ def main():
     dst=pathlib.Path("out")
     dst.mkdir(exist_ok=True)
     whence=text("WHENCE")
-    license_txt=text("LICENCE.nvidia")
+    license_txt=text("LICENSES/LICENCE.nvidia")
     if "No Reverse Engineering" not in license_txt:
         raise RuntimeError("Legal veto missing or license format changed; refuse unknown")
     if "No Translation" not in license_txt:
@@ -91,7 +91,7 @@ def main():
                 "git_tree_type":item.get("type"),
                 "whence_listed":True,
                 "version_nearby":version.group(1).strip() if version else "UNKNOWN",
-                "license_document":"LICENCE.nvidia",
+                "license_document":"LICENSES/LICENCE.nvidia",
                 "license_status":"RESTRICTED_REVERSE_ENGINEERING",
                 "downloaded_binary":False,
                 "sha256_of_binary":"NOT_COMPUTED_LICENSE_GATE",
