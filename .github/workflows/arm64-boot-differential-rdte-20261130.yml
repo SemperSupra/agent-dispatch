@@ -102,7 +102,7 @@ jobs:
           (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/initramfs.cpio.gz
           mkdir -p empty
           (cd empty && printf '.\n' | cpio -o -H newc --reproducible 2>/dev/null | gzip -n) > out/negative-initramfs.cpio.gz
-          qemu-system-aarch64 -machine virt,dumpdtb=out/virt.dtb -cpu cortex-a57 -smp 2 -m 1024 -nographic > out/dumpdtb.log 2>&1
+          qemu-system-aarch64 -machine virt,dumpdtb=out/virt.dtb -cpu cortex-a57 -smp 2 -m 1024 -nographic -nic none > out/dumpdtb.log 2>&1 || { cat out/dumpdtb.log; exit 1; }
           dtc -I dtb -O dts out/virt.dtb > out/virt.dts 2> out/dtc.log
           python3 - <<'PY'
           import hashlib, json, pathlib, subprocess, time
