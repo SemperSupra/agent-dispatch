@@ -1,0 +1,48 @@
+name: CRE GPU R03 official Nano archive origin metadata and negative controls
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r03-nvidia-origin-census.yml'
+      - 'qualification/cre_gpu_r03/origins/**'
+permissions:
+  contents: read
+jobs:
+  official-nvidia-release-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source-only origin selection and security boundary
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -count=1 -v ./qualification/cre_gpu_r03/origins
+          GO111MODULE=off go vet ./qualification/cre_gpu_r03/origins
+      - name: Request read-only HTTP HEAD metadata from official NVIDIA archive links
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r03/origins/main.go -out out
+          test -s out/origin-head-receipt.json
+      - name: Independently refuse false byte acquisition or release promotion
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          x=json.loads(pathlib.Path("out/origin-head-receipt.json").read_text())
+          assert x["schema"]=="cre.gpu.r03.nvidia-origins/1"
+          assert x["wrong_board_refused"] and x["wrong_release_refused"]
+          assert x["files_downloaded"]==0 and not x["archive_sha256_verified"] and not x["maf_content_manifest_created"]
+          ids=[m["id"] for m in x["observations"]]
+          assert len(ids)==len(set(ids))==4
+          assert x["observations"][3]["version"]=="4.6.1"
+          assert all(m["payload_bytes_downloaded"] is False and m["actual_raw_sha256"] is None for m in x["observations"])
+          allowed={"HEAD_METADATA_AVAILABLE_NOT_BYTE_VERIFIED","HTTP_METADATA_INCONCLUSIVE","HEAD_REQUEST_FAILED_OR_REDIRECT_REFUSED","REQUEST_BUILD_FAILED"}
+          assert all(m["state"] in allowed for m in x["observations"])
+          print("INDEPENDENT_ORIGIN_METADATA_CRITIC_PASS 4 attempted; 2 adversarial refusals; zero NVIDIA payload bytes")
+          PY
+      - name: Retain bounded origin/rights preflight metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r03-nvidia-official-origin-metadata
+          path: out/origin-head-receipt.json
+          retention-days: 7
