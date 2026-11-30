@@ -14,7 +14,7 @@ import sys
 from urllib.request import Request,urlopen
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_MODE_LITTLE_ENDIAN
-from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_READ, UC_MEM_WRITE
 from unicorn import UC_HOOK_MEM_READ_UNMAPPED,UC_HOOK_MEM_WRITE_UNMAPPED
 from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3,UC_ARM_REG_SP,UC_ARM_REG_LR,UC_ARM_REG_PC
 
@@ -92,8 +92,8 @@ def simulate(chunks,entry,index,value,initial,label):
     def memory(u,access,address,size,value,_):
         if MMIO_BASE<=address<MMIO_BASE+0x1000:
             accesses.append({"address":hex(address),"size":size,
-                            "type":"write" if access==UC_HOOK_MEM_WRITE else "read",
-                            "value":value if access==UC_HOOK_MEM_WRITE else None})
+                            "type":"write" if access==UC_MEM_WRITE else "read",
+                            "value":value if access==UC_MEM_WRITE else None})
     def invalid(u,access,address,size,value,_):
         unknown.append({"address":hex(address),"size":size,"access":access})
         return False # Never invent unknown peripheral read responses.
@@ -133,7 +133,8 @@ try:
     ready=(all(x["returned_to_sentinel"] and x["error"] is None for x in (r1,r2,w))
         and r1["r0_final"]=="0x1b" and r2["r0_final"]=="0x9b"
         and w["mmio_final"]=="0x9b"
-        and all(any(m["address"]==hex(MMIO_REG) for m in x["mmio_accesses"]) for x in (r1,r2,w)))
+        and all(any(m["address"]==hex(MMIO_REG) and m["type"]=="read" for m in x["mmio_accesses"]) for x in (r1,r2))
+        and any(m["address"]==hex(MMIO_REG) and m["type"]=="write" and m["value"]==0x9b for m in w["mmio_accesses"]))
     evidence["verdict"]="PASS_REAL_W8964_BBP_HELPERS_ONLY" if ready else "FAIL_HELPER_CONTRACT_NEEDS_DIAGNOSIS"
 except Exception as exc:
     evidence["verdict"]="BLOCKED"
