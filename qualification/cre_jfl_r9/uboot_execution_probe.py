@@ -86,6 +86,7 @@ def arm(qemu, fw, layout, stopped):
             "-audio", "driver=none", "-nodefaults", "-display", "none",
             "-monitor", "none", "-serial", "file:" + str(serial),
             "-no-reboot", "-d", "in_asm", "-D", str(trace),
+            "-dfilter", "0x%x+0x1000" % layout["entry"],
             "-global", "driver=tegra.evp,property=cpu-reset-vector,value=0x%x" % layout["entry"],
             "-device", "loader,file=%s,addr=0x%x,force-raw=true" % (fw, layout["base"]) ]
     if stopped:
@@ -125,7 +126,7 @@ def arm(qemu, fw, layout, stopped):
     if not trace.exists():
         raise RuntimeError("Missing native QEMU TCG trace: " + stderr[-500:])
     if trace.stat().st_size > 8_000_000:
-        raise RuntimeError("Unbounded translated-block trace")
+        raise RuntimeError("Unbounded entry-filtered translated-block trace: %d bytes" % trace.stat().st_size)
     log = trace.read_text(errors="replace")
     entry_seen = trace_contains_pc(log, layout["entry"])
     # Retain at most 64 KiB from the actual software trace; full trace is not
