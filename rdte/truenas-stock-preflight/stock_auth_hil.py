@@ -123,6 +123,132 @@ def observed_role_shape(value):
     return result
 
 
+def strict_local_identity(info):
+    """Return native UID only on an explicitly local, empty-role identity."""
+    if not isinstance(info, dict) or info.get("local") is not True:
+        return None
+    uid = info.get("pw_uid")
+    priv = info.get("privilege")
+    if (type(uid) is not int or not isinstance(priv, dict)
+            or not empty_native_role_set(priv.get("roles"))
+            or priv.get("allowlist") != []
+            or priv.get("web_shell") is not False
+            or priv.get("webui_access") is not False):
+        return None
+    return uid
+
+
+def observe_stock_token_lifecycle(port, pinned_fingerprint, synthetic_password):
+    """Bounded synthetic session lifecycle observation, not policy acceptance.
+
+    Only called after the baseline stock experiment passes. At most one
+    short-lived, origin-bound, single-use credential; never serialize it.
+    All connections and the enclosing disposable guest are torn down.
+    """
+    result = {"state": "INCOMPLETE", "parent_login": "NOT_RUN",
+              "issuance": "NOT_RUN", "parent_logout": "NOT_RUN",
+              "parent_post_logout": "NOT_RUN", "fresh_connection": "NOT_RUN",
+              "child_identity_boundary": "NOT_RUN", "child_negative": {},
+              "child_logout": "NOT_RUN", "connections_closed": False,
+              "production_policy_accepted": False}
+    parent = child = None
+    token = None
+    child_authenticated = False
+    try:
+        parent = StockRPC(port, pinned_fingerprint)
+        auth = parent.call("auth.login_ex", {
+            "mechanism": "PASSWORD_PLAIN",
+            "username": "hlib_probe_user", "password": synthetic_password,
+            "login_options": {"user_info": True},
+        })
+        if not isinstance(auth, dict) or auth.get("response_type") != "SUCCESS":
+            raise HILBoundary("token_parent_login_not_success")
+        uid = strict_local_identity(auth.get("user_info"))
+        if uid is None or strict_local_identity(parent.call("auth.me")) != uid:
+            raise HILBoundary("token_parent_identity_boundary")
+        result["parent_login"] = "STRICT_ZERO_ROLE"
+        try:
+            token = parent.call("auth.generate_token", 120, {}, True, True)
+        except APIRefusal:
+            result["issuance"] = "RPC_REFUSED"
+        else:
+            if not isinstance(token, str) or not 1 <= len(token) <= 1024:
+                raise HILBoundary("invalid_token_result_shape")
+            result["issuance"] = "RETURNED"
+        if parent.call("auth.logout") is not True:
+            raise HILBoundary("token_parent_logout_not_confirmed")
+        result["parent_logout"] = "CONFIRMED"
+        try:
+            parent.call("auth.me")
+        except APIRefusal:
+            result["parent_post_logout"] = "RPC_REFUSED"
+        else:
+            result["parent_post_logout"] = "UNEXPECTED_ALLOWED"
+            raise HILBoundary("token_parent_post_logout_access")
+        if token is None:
+            result["state"] = "ISSUANCE_REFUSAL_OBSERVED"
+        else:
+            child = StockRPC(port, pinned_fingerprint)
+            try:
+                reply = child.call("auth.login_with_token", token)
+            except APIRefusal:
+                result["fresh_connection"] = "RPC_REFUSED"
+                result["state"] = "POST_LOGOUT_REFUSAL_OBSERVED"
+            else:
+                if reply is False:
+                    result["fresh_connection"] = "LOGIN_FALSE"
+                    result["state"] = "POST_LOGOUT_FALSE_OBSERVED"
+                elif reply is True:
+                    child_authenticated = True
+                    result["fresh_connection"] = "LOGIN_TRUE"
+                    if strict_local_identity(child.call("auth.me")) != uid:
+                        result["child_identity_boundary"] = "FAIL"
+                        raise HILBoundary("token_child_identity_boundary")
+                    result["child_identity_boundary"] = "STRICT_ZERO_ROLE"
+                    for method, params in (("user.query", ([],)),
+                                           ("privilege.query", ([],)),
+                                           ("system.info", ())):
+                        try:
+                            child.call(method, *params)
+                        except APIRefusal:
+                            result["child_negative"][method] = "RPC_REFUSED"
+                        else:
+                            result["child_negative"][method] = "UNEXPECTED_ALLOWED"
+                    if any(v != "RPC_REFUSED" for v in result["child_negative"].values()):
+                        raise HILBoundary("token_child_management_access")
+                    result["state"] = "POST_LOGOUT_LOGIN_OBSERVED_ZERO_ROLE"
+                else:
+                    raise HILBoundary("token_login_result_shape")
+    except (APIRefusal, HILBoundary, TimeoutError, OSError, ValueError,
+            websocket.WebSocketException) as exc:
+        result["first_failure_class"] = type(exc).__name__
+        result["state"] = "INCOMPLETE_OR_BOUNDARY_FAILURE"
+    finally:
+        if child_authenticated:
+            try:
+                result["child_logout"] = ("CONFIRMED" if child.call("auth.logout") is True
+                                          else "NOT_CONFIRMED")
+            except Exception:
+                result["child_logout"] = "UNKNOWN"
+            if result["child_logout"] != "CONFIRMED":
+                result["state"] = "INCOMPLETE_OR_BOUNDARY_FAILURE"
+        closed = True
+        for connection in (child, parent):
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    closed = False
+        result["connections_closed"] = closed
+        if not closed:
+            result["state"] = "INCOMPLETE_OR_BOUNDARY_FAILURE"
+        if isinstance(token, str) and token and token in json.dumps(result):
+            result = {"state": "FAIL_SECRET_IN_RECEIPT", "connections_closed": closed,
+                      "production_policy_accepted": False}
+        token = None
+    return result
+
+
 def test_stock_host_login(port, pinned_fingerprint):
     """Apply at most once; all mutation confined to throwaway guest."""
     receipt = {
@@ -356,6 +482,19 @@ def test_stock_host_login(port, pinned_fingerprint):
             # even with zero management roles. This is never an automatic
             # production admission or a credentialless IdP conclusion.
             receipt["candidate"] = "PENDING_EXPLICIT_SECURITY_ACCEPTANCE"
+        # Separate from the baseline: a new bounded stock lifecycle observation.
+        if qualified:
+            receipt["token_lifecycle_observation"] = observe_stock_token_lifecycle(
+                port, pinned_fingerprint, user_password)
+            lifecycle_state = receipt["token_lifecycle_observation"]["state"]
+            if lifecycle_state not in (
+                "ISSUANCE_REFUSAL_OBSERVED", "POST_LOGOUT_REFUSAL_OBSERVED",
+                "POST_LOGOUT_FALSE_OBSERVED", "POST_LOGOUT_LOGIN_OBSERVED_ZERO_ROLE",
+            ):
+                receipt["state"] = "INCOMPLETE_OR_NEGATIVE"
+                receipt["semantic_auth_policy"] = "UNSUPPORTED_OR_FAIL"
+        else:
+            receipt["token_lifecycle_observation"] = {"state": "BASELINE_NOT_QUALIFIED"}
     finally:
         if rpc_admin:
             cleaned = []
