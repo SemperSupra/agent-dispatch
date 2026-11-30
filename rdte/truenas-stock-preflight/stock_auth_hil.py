@@ -80,6 +80,37 @@ class StockRPC:
         raise HILBoundary("rpc_timeout_uncertain")
 
 
+def observed_role_shape(value):
+    """Bounded structural-only witness; never serialize role keys or values."""
+    result = {"container_type": type(value).__name__, "explicitly_empty": False}
+    if isinstance(value, list):
+        result["container_count"] = min(len(value), 256)
+        result["explicitly_empty"] = len(value) == 0
+    elif isinstance(value, dict):
+        result["container_count"] = min(len(value), 256)
+        result["explicitly_empty"] = len(value) == 0
+        # Distinguish an actual map from a nested JSON set envelope without
+        # ever publishing string keys, role names or authorization payloads.
+        result["inner_types"] = sorted(
+            {type(item).__name__ for item in value.values()}
+        )[:8]
+        result["empty_nested_sequences"] = sum(
+            isinstance(item, (list, tuple, set, dict)) and len(item) == 0
+            for item in value.values()
+        )
+        result["nonempty_nested_sequences"] = sum(
+            isinstance(item, (list, tuple, set, dict)) and len(item) != 0
+            for item in value.values()
+        )
+        result["known_set_envelope"] = (
+            len(value) == 1
+            and next(iter(value), None) in ("__set__", "$set", "set", "items")
+            and isinstance(next(iter(value.values()), None), (list, tuple))
+            and len(next(iter(value.values()), [])) == 0
+        )
+    return result
+
+
 def test_stock_host_login(port, pinned_fingerprint):
     """Apply at most once; all mutation confined to throwaway guest."""
     receipt = {
@@ -197,8 +228,9 @@ def test_stock_host_login(port, pinned_fingerprint):
                                 receipt["login_ex_roles_present"] = "roles" in privilege_info
                                 receipt["login_ex_roles_type"] = type(roles).__name__
                                 receipt["login_ex_roles_count"] = len(roles) if isinstance(roles, (list, tuple, set)) else None
+                                receipt["login_ex_role_container"] = observed_role_shape(roles)
                                 receipt["session_management_roles_empty"] = (
-                                    isinstance(roles, list) and len(roles) == 0
+                                    receipt["login_ex_role_container"]["explicitly_empty"]
                                 )
                         for method, params in (
                             ("user.query", ([],)),
@@ -221,7 +253,10 @@ def test_stock_host_login(port, pinned_fingerprint):
                                     receipt["auth_me_roles_present"] = "roles" in privilege_me
                                     receipt["auth_me_roles_type"] = type(me_roles).__name__
                                     receipt["auth_me_roles_count"] = len(me_roles) if isinstance(me_roles, (list, tuple, set)) else None
-                                    receipt["auth_me_roles_empty"] = isinstance(me_roles, list) and len(me_roles) == 0
+                                    receipt["auth_me_role_container"] = observed_role_shape(me_roles)
+                                    receipt["auth_me_roles_empty"] = (
+                                        receipt["auth_me_role_container"]["explicitly_empty"]
+                                    )
                         except APIRefusal:
                             receipt["self_service_auth_me"] = "DENIED"
                         try:
