@@ -142,6 +142,67 @@ An unknown or unqualified actuator must remain unavailable. Rate/loss,
 clock-domain reconciliation, shader execution, silicon behavior and full CRE
 native runtime admission remain separately gated.
 
+## R13–R14: actual GNU GPL ARM64 Linux + original PID1 execution and source component evaluation
+
+R12 produced an **actual** source-controlled GNU GPL Linux v6.12 Nano-target
+arm64 `Image` (38,246,912B, raw SHA256
+`d4aa33597718fdd36a4d880ccedbebcf5607d6924d512a810ef9ba3315625ec5`)
+and `tegra210-p3450-0000.dtb` (84,229B, raw SHA256
+`794ae01e050356edabd6e9748758a9c2c25bddb22f640da3d61bb2964587dca0`),
+plus original static AArch64 Go PID1 initramfs (748,218B, raw SHA256
+`1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6`).
+All are source-built/pinned real public artifacts; no raw NVIDIA firmware was
+acquired, and no owner device or BSP boot path has been tested.
+
+**Native full-system software integration [R13 source](../cre_jfl_r13/systemboot.py),
+[public workflow](../../.github/workflows/cre-jfl-r13-systemboot.yml):**
+public free GHA #46361000880 PASS. Actual Linux kernel and Go PID1 started on
+**generic QEMU ARM `virt` / Cortex-A57 / TCG / PL011 UART**, not on a Tegra210
+motherboard. The positive arm printed both Linux-version and
+`JFL source-controlled PID1 jfl-mvp-r12 (arm64) online` plus typed guest JSON.
+The negative arm kept Linux booting but specified a nonexistent `rdinit`;
+no original PID1 marker appeared and a guest panic was observed. The first
+failed attempt and its ROM lookup error remained intact; corrected by disabling
+default QEMU ROM-requiring devices without relaxing acceptance. Artifact is
+`cre-jfl-r13-arm64-linux-pid1-virt-native` (GHA #46361000880, artifact
+#15350114101). **The separately compiled Nano DTB was not injected into
+the generic QEMU `virt` board**, which generates its own device tree.
+
+**Existing Model Artifact Foundry [R13 source](../cre_jfl_r8/maf_local_adoption.py),
+[workflow](../../.github/workflows/cre-jfl-r13-maf-kernel.yml):**
+public GHA #46361295674 PASS, two distinct **UNAPPROVED/UNSELECTED**
+content-manifest candidates, no OCI release. Kernel:
+`sha256:04f8a2abee6da7b8e3a55263bdcf7171a47aeef196b17e3918469bf21925311e`.
+Nano DTB:
+`sha256:71aec1a66172855ef60d85240a6fc2f3e80289ea45abbee81717ec60b4a90610`.
+Original Go initramfs existing MAF content-manifest remains
+`sha256:161fd7fcbce03f26d8de461e414bf9e548ac7db639f927b90eb5718212238d76`.
+These are distinct content-manifest digests, not raw SHA256 or OCI digests.
+Foundry owns custody and rights; this directory does not own selectors.
+
+**Source evaluation staging [R14 source](../cre_jfl_r14/stage_components.py),
+[workflow](../../.github/workflows/cre-jfl-r14-stage-components.yml):**
+public GHA #46361597447 PASS, six forged/altered/missing input negatives
+rejected, repeated deterministic archive construction and independent archive
+member readback PASS. The archived bundle is called
+`jetson-nano-SOURCE-EVAL-NOT-FLASHABLE.tar.gz` (14,703,417B raw SHA256
+`49983f2c1942b5f812f5a133b220f1f711616eb76f39ecb3352a7141c36c7b38`).
+Its public CI artifact is `cre-jfl-r14-nano-nonflashable-source-eval` (GHA
+#46361597447, artifact #15350861352). It contains actual source-built
+kernel, Nano DTB and initramfs, original GPL notice/source DTS, versioned
+machine manifest and prominent non-flashable disclaimer. **No board-specific
+NVIDIA bootloader packaging, flash commands, secure-boot loadability, GPU
+firmware, board identity, physical backup or rollback** is included or proven.
+
+The first physical acceptance still requires an independently connected
+authorized *owned* Nano with verified board and carrier revision, current
+boot trust, read-only inventory, stock backup and supported recovery. The
+existing [local-only read-only HIL source](../cre_jfl_r12/readonly_hil.py)
+and [operator instructions](../cre_jfl_r12/README-hil.md) provide a minimal
+private-data-safe first observation; passing its synthetic free-tier CI is
+**not** evidence of a real owner Jetson. Do not flash a staged source bundle,
+promote artifact selectors, or advertise real hardware boot from this index.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
