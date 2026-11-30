@@ -1,0 +1,36 @@
+name: CRE WRT R13 SD8887 address normalization real instruction witness
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r13-sd8887-rebase.yml'
+      - 'qualification/cre_wrt_r13/rebase/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-vector-successor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pin independent emulator runtime
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cre-r13-unicorn"
+          "$RUNNER_TEMP/cre-r13-unicorn/bin/pip" install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute actual SD8887 vector successor with rebase and negative unrebased control
+        env:
+          CRE_8887_REBASE_EVIDENCE: ${{ runner.temp }}/cre-wrt-r13-rebase
+        run: timeout 160 "$RUNNER_TEMP/cre-r13-unicorn/bin/python" qualification/cre_wrt_r13/rebase/normalize.py
+      - name: Preserve derived instruction addresses and denial receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r13-sd8887-loader-rebase
+          path: ${{ runner.temp }}/cre-wrt-r13-rebase/8887-rebase.json
+          retention-days: 7
+          if-no-files-found: warn
