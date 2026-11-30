@@ -29,8 +29,12 @@ MAX_BYTES = 256 * 1024 * 1024
 RUNTIME_MANDATORY = frozenset({"python.exe", "python312.dll", "python312.zip",
                                "python312._pth", "portable_guest_receipt.py",
                                "payload_zip_contract.py"})
+# O_NONBLOCK must be present at open(), not applied after fstat(): an
+# attacker-supplied FIFO would otherwise block forever before it can be denied.
+# This verifier never writes to the inspected seed. Nonblocking reads on
+# ordinary regular files retain ordinary file semantics.
 FLAGS_FILE = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) |
-              getattr(os, "O_NOFOLLOW", 0))
+              getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 FLAGS_DIR = FLAGS_FILE | getattr(os, "O_DIRECTORY", 0)
 
 
