@@ -1,0 +1,50 @@
+name: CRE protected recovery preview
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-protected-recovery-preview.yml'
+      - 'qualification/cre/protected_recovery/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-protected-recovery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  produce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision ordinary signed distribution cross-assembler
+        run: |
+          timeout 120 sudo apt-get update -qq
+          timeout 120 sudo apt-get install -y --no-install-recommends binutils-mips-linux-gnu
+          dpkg-query -W binutils-mips-linux-gnu
+          git rev-parse HEAD
+          sha256sum qualification/cre/protected_recovery/{recover.S,produce.py,verify.py}
+      - name: Produce original fixture image and exercise real protected recovery
+        run: timeout 360 python3 qualification/cre/protected_recovery/produce.py
+      - name: Independently verify recovered bytes and artifact manifest
+        run: python3 qualification/cre/protected_recovery/verify.py "$RUNNER_TEMP/cre-protected-recovery" "$(git rev-parse HEAD)"
+      - name: Upload original-only image and evaluable recovery package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-protected-recovery-preview
+          path: |
+            ${{ runner.temp }}/cre-protected-recovery/cre-recovery-fixture.tar.gz
+            ${{ runner.temp }}/cre-protected-recovery/receipt.json
+            ${{ runner.temp }}/cre-protected-recovery/recover-mips
+            ${{ runner.temp }}/cre-protected-recovery/recover.S
+            ${{ runner.temp }}/cre-protected-recovery/LICENSE
+            ${{ runner.temp }}/cre-protected-recovery/Dockerfile.workcell
+            ${{ runner.temp }}/cre-protected-recovery/base-build-identities.txt
+            ${{ runner.temp }}/cre-protected-recovery/base-qemu-copyright.txt
+          if-no-files-found: error
+          retention-days: 14
