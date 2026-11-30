@@ -81,4 +81,20 @@ class ScanTests(unittest.TestCase):
   self.assertEqual(rows,[])
   self.assertEqual(cnt['sourcePathCandidatesSeen'],0)
 
+ def test_family_budget_preserves_rare_driver_candidates(self):
+  entries={}
+  for i in range(19):
+   entries[f'sources/kernel/linux/drivers/net/datapath/dpm/gswip30/gswip_{i}.c']=b'generic switch'
+  entries['sources/kernel/linux/drivers/net/ethernet/intel/vrx518/vrx518.c']=b'pcie'
+  entries['sources/kernel/linux/drivers/crypto/eip97.c']=b'crypto'
+  with patch.object(scan,'MAX_DETAILS_PER_FAMILY',2):
+   counts,fam,rows=scan.scan_tar(io.BytesIO(tar_bytes(entries)))
+  self.assertEqual(counts['sourcePathCandidatesSeen'],21)
+  self.assertEqual(counts['sourcePathCandidatesNotRetained'],17)
+  self.assertEqual(counts['sourceFamilySeen_ethernet_ppe'],19)
+  self.assertEqual(counts['sourceFamilySeen_vrx518'],1)
+  self.assertEqual(counts['sourceFamilySeen_crypto_eip'],1)
+  self.assertEqual({x['family'] for x in rows},{'ethernet_ppe','vrx518','crypto_eip'})
+  self.assertEqual(len(rows),4)
+
 if __name__=='__main__':unittest.main()
