@@ -37,6 +37,24 @@ FAMILIES={
 }
 COMPILED={k:(prefix,re.compile(term)) for k,(prefix,term) in FAMILIES.items()}
 
+# Exact source-path candidates from pinned official public OSP; not ABI matches.
+EXACT_PATH_CANDIDATES={
+ 'vrx518':re.compile(r'vrx518|smartphy',re.I),
+ 'serial_asc':re.compile(r'(?:drivers/tty/serial/.*lantiq|lantiq.*asc)',re.I),
+ 'ethernet_ppe':re.compile(r'(?:drivers/net/ethernet/.*(?:lantiq|xrx500|ppe|gsw)|gswip|xrx500.*eth|ltq_eth)',re.I),
+ 'crypto_eip':re.compile(r'(?:eip97|eip123|safexcel|crypto.*xrx500)',re.I),
+ 'qca_host':re.compile(r'(?:qca_ol|ath10k|drivers/net/wireless/.*(?:qca|ath_))',re.I),
+ 'nand_controller':re.compile(r'(?:drivers/mtd/.*(?:lantiq|xrx|grx)|ltq.*nand)',re.I),
+ 'platform_dts':re.compile(r'(?:arch/mips/boot/dts/.*(?:grx|xrx|lantiq)|grx500.*\.dts)',re.I),
+}
+MAX_DETAILS=128
+MAX_DETAIL_BYTES=2*1024*1024
+def source_candidate_family(name):
+ if not name.lower().endswith(('.c','.h','.dts','.dtsi')):return None
+ for family,matcher in EXACT_PATH_CANDIDATES.items():
+  if matcher.search(name):return family
+ return None
+
 class Refusal(ValueError):pass
 
 def require(ok,reason):
@@ -49,7 +67,7 @@ def classify(path):
  return [k for k,(prefix,pattern) in COMPILED.items() if prefix in name and pattern.search(name)]
 
 def scan_tar(fp,*,nested=False):
- counts=Counter(); source=Counter();depth=1 if nested else 0
+ counts=Counter(); source=Counter();details=[]
  with tarfile.open(fileobj=fp,mode='r|*') as tf:
   for m in tf:
    counts['entries']+=1
@@ -62,15 +80,28 @@ def scan_tar(fp,*,nested=False):
    if m.name.lower().endswith(('.dts','.dtsi')): counts['deviceTrees']+=1
    if m.name.lower().endswith(SOURCE_SUFFIX): counts['sourceFiles']+=1
    source.update(classify(m.name))
+   family=source_candidate_family(m.name)
+   if family:
+    counts['sourcePathCandidatesSeen']+=1
+    if len(details)<MAX_DETAILS and m.size<=MAX_DETAIL_BYTES:
+     with tf.extractfile(m) as f:
+      h=hashlib.sha256()
+      for chunk in iter(lambda:f.read(65536),b''):
+       h.update(chunk)
+     details.append({'family':family,'path':m.name,'sha256':h.hexdigest(),
+                     'bytes':m.size,'archiveLayer':'nested-kernel' if nested else 'osp-outer',
+                     'licensePerFile':'NOT_YET_REVIEWED','moduleBinaryMatched':False})
+    else:counts['sourcePathCandidatesNotRetained']+=1
    if not nested and re.search(r'(?:^|/)(?:linux|kernel)[-_][^/]+\.tar(?:\.(?:gz|bz2|xz))?$',m.name.lower()):
     counts['nestedKernelCandidates']+=1
     require(counts['nestedKernelCandidates']<=12,'NESTED_CAP')
     with tf.extractfile(m) as child:
-     inner, fam=scan_tar(child,nested=True)
+     inner, fam, nested_details=scan_tar(child,nested=True)
     counts['nestedScanned']+=1
     for key,val in inner.items(): counts['nested_'+key]+=val
     source.update(fam)
- return counts,source
+    details.extend(nested_details)
+ return counts,source,details
 
 def verify_source(path):
  require(path.is_file() and not path.is_symlink(),'SOURCE_MISSING_OR_LINK')
@@ -81,12 +112,14 @@ def verify_source(path):
 
 def receipt(path,source_sha):
  digest=verify_source(path)
- with path.open('rb') as fh: counts,families=scan_tar(fh)
+ with path.open('rb') as fh: counts,families,details=scan_tar(fh)
  return {'schema':'cre-public-osp-donor-census/v1','sourceRevision':source_sha,
          'sourceBytes':EXPECTED_BYTES,'sourceSha256':digest,
          'sourceKind':'OFFICIAL_PUBLIC_OSP_SOURCE_ARCHIVE',
          'observedCounts':dict(sorted(counts.items())),
          'sourceNameFamilyCounts':{k:families[k] for k in sorted(FAMILIES)},
+         'exactSourcePathCandidates':sorted(details,key=lambda d:(d['archiveLayer'],d['family'],d['path'])),
+         'exactPathCountsArePartial':bool(counts['sourcePathCandidatesNotRetained']),
          'mode':'F0_FILENAME_CENSUS_ONLY','modinfoMatched':False,
          'modelAdmission':False,'runtimeValidated':False,'physicalParity':False,
          'proprietaryBytesPublished':False}
