@@ -1,0 +1,43 @@
+name: CRE JFL R8 GMMU invalid page fault vantage
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-gmmu-fault.yml'
+      - 'qualification/cre_jfl_r8/gmmu_fault_vantage.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  invalid-page-injection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact existing qualified public QEMU binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Acquire existing MAF content-manifest provenance
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r8-maf-identity-tegra-qemu
+          run-id: 46338424204
+          github-token: ${{ github.token }}
+          path: maf
+      - name: Fault and recovery arms with exact external readback
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          python3 qualification/cre_jfl_r8/gmmu_fault_vantage.py \
+            --qemu replay/tegra-qemu-system-aarch64 \
+            --maf maf --out out
+          test -s out/gmmu-fault-verdict.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r8-gmmu-fault-vantage
+          path: out/
+          retention-days: 7
