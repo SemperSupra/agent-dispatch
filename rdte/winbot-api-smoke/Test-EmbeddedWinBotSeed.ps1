@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$Nonce,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestSha256,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$PayloadSha256,
-    [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}
+    [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$DrainSha256,
+    [Parameter(Mandatory=$false)][string]$EvidenceFile = ''
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 

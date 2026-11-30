@@ -8,6 +8,7 @@ build, not from this seed's own manifest.
 """
 import argparse
 import hashlib
+import os
 import json
 from pathlib import Path
 import re
@@ -57,6 +58,36 @@ def copy_bound(source, dest, expected, limit):
         raise ValueError("SEED_SOURCE_DIGEST_MISMATCH")
 
 
+def copy_pinned_helper(source, dest, expected):
+    """Accept a CRLF checkout only if its canonical LF bytes match the pin.
+
+    Git may materialize text files with CRLF on Windows hosts. The admitted
+    source identity is the exact LF Git-blob payload, not arbitrary rewritten
+    source. Only canonicalized bytes that match the immutable SHA256 pin are
+    staged for execution. Binary payloads never enter this normalization path.
+    """
+    if not isinstance(expected, str) or not SHA256.fullmatch(expected):
+        raise ValueError("INVALID_EXPECTED_DIGEST")
+    before = source.lstat()
+    limit = 128 * 1024
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or not 0 < before.st_size <= limit):
+        raise ValueError("SEED_SOURCE_NOT_BOUNDED_REGULAR_FILE")
+    with source.open("rb") as stream:
+        raw = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+    if (len(raw) != before.st_size or after.st_ino != before.st_ino
+            or after.st_dev != before.st_dev or
+            after.st_size != before.st_size or
+            after.st_mtime_ns != before.st_mtime_ns):
+        raise ValueError("SEED_SOURCE_CHANGED_DURING_READ")
+    canonical = raw.replace(b"\r\n", b"\n")
+    if hashlib.sha256(canonical).hexdigest() != expected:
+        raise ValueError("SEED_SOURCE_DIGEST_MISMATCH")
+    with dest.open("xb") as output:
+        output.write(canonical)
+
+
 def stage(payload, payload_sha, drain, drain_sha, nonce, output):
     if not isinstance(nonce, str) or not SHA256.fullmatch(nonce):
         raise ValueError("INVALID_NONCE")
@@ -88,7 +119,7 @@ def stage(payload, payload_sha, drain, drain_sha, nonce, output):
         # ZIP remains untouched and uses its own original _pth in the guest.
         (runtime / "python312._pth").write_bytes(BOOTSTRAP_PTH)
         for name, expected in HELPERS.items():
-            copy_bound(SOURCE / name, runtime / name, expected, 128 * 1024)
+            copy_pinned_helper(SOURCE / name, runtime / name, expected)
         manifest = {
             "schema": "winbot-public-diagnostic-seed/v1",
             "classification": "DATA_ONLY_NOT_LAUNCH_AUTHORITY",

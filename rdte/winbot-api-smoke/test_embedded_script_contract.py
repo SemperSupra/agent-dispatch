@@ -61,5 +61,24 @@ class WindowsHostScriptContract(unittest.TestCase):
         self.assertNotIn('$_.Exception.Message', s)
 
 
+    def test_complete_powershell_parameter_declaration(self):
+        s = SCRIPT.read_text()
+        self.assertIn("[ValidatePattern('^[0-9a-f]{64}$')][string]$DrainSha256,", s)
+        self.assertIn("[Parameter(Mandatory=$false)][string]$EvidenceFile = ''", s)
+        self.assertIn(")\n$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest", s)
+        self.assertEqual(s.count("[CmdletBinding()]"), 1)
+        self.assertLess(s.index("[string]$DrainSha256,"), s.index("function Assert-ExactHash"))
+
+
+    def test_single_complete_host_script_with_no_duplicate_suffix(self):
+        s = SCRIPT.read_text()
+        marker = "Write-Output 'WINBOT_EMBEDDED_RUNTIME_WINDOWS_HOST_PASS_NOT_GUEST'"
+        self.assertEqual(s.count(marker), 1)
+        self.assertEqual(s.count('function Assert-ExactHash {'), 1)
+        self.assertEqual(s.count('Set-StrictMode -Version Latest'), 1)
+        self.assertTrue(s.rstrip().endswith(marker))
+        self.assertNotIn('\n)][string]$DrainSha256,', s)
+
+
 if __name__ == '__main__':
     unittest.main()
