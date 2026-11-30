@@ -21,6 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch fixed public producer artifact
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -29,6 +30,7 @@ jobs:
           curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$url" -o "$RUNNER_TEMP/r7-metadata.json"
           curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$url/zip" -o "$RUNNER_TEMP/r7.zip"
       - name: Native descriptor protection and independent recovery
+        id: native
         env:
           MODE: ${{ matrix.mode }}
           GOTOOLCHAIN: local
@@ -41,4 +43,22 @@ jobs:
           sha256sum qualification/cre/sealed_artifact/{main.go,witness.py,go.mod} qualification/cre/primitive_smoke/sealed/{sealed.go,sealed_linux_amd64.go} qualification/cre/r7_consumer/replay.py
           test -z "$(gofmt -l qualification/cre/sealed_artifact/main.go)"
           go -C qualification/cre/sealed_artifact vet ./...
-          timeout 540 go -C qualification/cre/sealed_artifact run -race . "$MODE" "$RUNNER_TEMP/r7.zip" "$RUNNER_TEMP/r7-metadata.json"
+          python3 qualification/cre/sealed_artifact/retain.py --self-test
+          timeout 540 go -C qualification/cre/sealed_artifact run -race . "$MODE" "$RUNNER_TEMP/r7.zip" "$RUNNER_TEMP/r7-metadata.json" 2>&1 | tee "$RUNNER_TEMP/cre-sealed-native.log"
+      - name: Validate and retain bounded public evidence
+        if: always()
+        env:
+          MODE: ${{ matrix.mode }}
+          FETCH_OUTCOME: ${{ steps.fetch.outcome }}
+          NATIVE_OUTCOME: ${{ steps.native.outcome }}
+        run: |
+          set -euo pipefail
+          python3 qualification/cre/sealed_artifact/retain.py
+      - name: Upload qualification evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-sealed-recovery-${{ matrix.mode }}-evidence
+          path: ${{ runner.temp }}/cre-sealed-evidence/
+          if-no-files-found: error
+          retention-days: 7
