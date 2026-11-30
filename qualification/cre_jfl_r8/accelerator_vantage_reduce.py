@@ -73,8 +73,12 @@ def parse(trace,session):
     argv=trace.get("argv") or trace.get("command")
     if not isinstance(argv,list) or "-S" not in argv or "-qtest" not in argv:
         raise RuntimeError("No external QTest/guest-stopped provenance")
+    if "prior_exit" not in trace or "events" not in trace:
+        raise RuntimeError("Missing terminal QTest provenance or event collection")
     if trace.get("prior_exit") is not None:
         raise RuntimeError("Guest already exited before trace closeout")
+    if not isinstance(trace["events"],list) or not 15<=len(trace["events"])<=150:
+        raise RuntimeError("Event collection outside admitted bounded session size")
     out=[]
     for n,e in enumerate(trace.get("events",[])):
         m=re.fullmatch(r"(readl|writel)\s+0x([0-9a-fA-F]+)(?:\s+0x([0-9a-fA-F]+))?",e.get("command",""))
@@ -92,6 +96,10 @@ def parse(trace,session):
         elif requested is not None or returned is None:
             raise RuntimeError("Malformed QTest read request/response at event "+str(n))
         observed=int(returned.group(1),16) if returned else None
+        if observed is not None and observed>0xffffffff:
+            raise RuntimeError("readl observation exceeds documented 32-bit transport width")
+        if requested is not None and requested>0xffffffff:
+            raise RuntimeError("writel request exceeds documented 32-bit transport width")
         vantage=("gpu.mmio" if 0x57000000<=address<0x59000000
                  else "host1x.mmio" if 0x50000000<=address<0x50040000
                  else "guest.ram" if 0x80000000<=address<0xc0000000
@@ -145,6 +153,72 @@ def reject_direct_effect_spoofing(events, effect_address, allow_zero_setup):
         raise RuntimeError("Missing or duplicate permitted zero setup write")
 
 
+
+def strict_source_fixture(events,effect_addr,expected_result,is_dma):
+    """Require exact source-defined GPU command phases, not a permissive subsequence.
+
+    The accepted native R6 fixtures stop the guest CPU and begin from a fresh
+    Tegra X1 QEMU reset. A first-read zero is evidence of that modeled reset,
+    not general hardware reset proof. Every direct QTest actuator must have
+    a permitted purpose; the donor's failure-only Host1x direct increment
+    diagnostic is never allowed in a *passing* GPU-effect proof.
+    """
+    if not events or events[0]["operation"]!="readl" or events[0]["address"]!=0x57000000 or events[0]["observed"]!=0x12b000a1:
+        raise RuntimeError("Missing exact source-model GPU identity/reset witness")
+    # Source-defined RAMFC, page tables, synthetic command and GPU controls:
+    # only these addresses are written in the two original R6 positive arms.
+    allowed={
+        0x80001048,0x8000104c,0x80001200,0x80001204,
+        0x80003000,0x80003004,
+        0x80004010,0x80004014,0x80004018,0x8000401c,
+        0x80005000,0x80005004,
+        0x80006000,0x80006004,0x80006008,
+        0x57800000,BAR1,PUT
+    }
+    if is_dma:
+        allowed.update((0x80004020,0x80004024,
+                        0x8000600c,0x80006010,0x80006014,RAM))
+    for e in events:
+        if e["operation"]=="writel" and e["address"] not in allowed:
+            raise RuntimeError("Non-source QTest actuator in GPU success evidence")
+    def writes(address):
+        return [e for e in events if e["operation"]=="writel" and e["address"]==address]
+    put=writes(PUT)
+    reset=writes(BAR1)
+    if ([e["requested"] for e in put]!=[1,0,1] or
+            len(reset)!=1 or reset[0]["requested"]!=0x10000000 or
+            not (put[0]["ordinal"]<put[1]["ordinal"]<
+                 reset[0]["ordinal"]<put[2]["ordinal"])):
+        raise RuntimeError("Unsupported BAR1/GPFIFO gate phase or duplicate submission")
+    get_reads=[e for e in events if e["operation"]=="readl" and e["address"]==GET]
+    if len(get_reads)!=1 or get_reads[0]["ordinal"]!=events[-1]["ordinal"] or get_reads[0]["observed"]!=1:
+        raise RuntimeError("No terminal exact GPU completion read or contradictory suffix")
+    reads=[e for e in events if e["operation"]=="readl" and e["address"]==effect_addr]
+    if not reads:
+        raise RuntimeError("No guest effect observation")
+    initial=[e for e in reads if e["ordinal"]<put[0]["ordinal"]]
+    disabled=[e for e in reads if put[0]["ordinal"]<e["ordinal"]<put[1]["ordinal"]]
+    committed=[e for e in reads if put[2]["ordinal"]<e["ordinal"]<get_reads[0]["ordinal"]]
+    if (not initial or any(e["observed"]!=0 for e in initial) or
+            len(disabled)!=1 or disabled[0]["observed"]!=0 or
+            len(committed)!=1 or committed[0]["observed"]!=expected_result or
+            len(reads)!=len(initial)+len(disabled)+len(committed)):
+        raise RuntimeError("Guest effect readback contradicts phase-scoped observations")
+    if get_reads[0]["ordinal"]!=committed[0]["ordinal"]+1:
+        raise RuntimeError("Unobserved intervening actuator between effect and completion")
+    if put[2]["ordinal"]+1!=committed[0]["ordinal"]:
+        raise RuntimeError("Unobserved intervening action after final GPU submission")
+    if not any(e["operation"]=="writel" and e["address"]==0x57800000
+               and e["ordinal"]<put[0]["ordinal"] for e in events):
+        raise RuntimeError("Missing source channel binding prior to GPU submission")
+    return {"disabled_gate":put[0]["ordinal"],
+            "enable_gate":reset[0]["ordinal"],
+            "positive_submit":put[2]["ordinal"],
+            "effect_read":committed[0]["ordinal"],
+            "completion_read":get_reads[0]["ordinal"],
+            "baseline_reads":len(initial)}
+
+
 def corroborate(dma,host,dma_trace,host_trace):
     if dma.get("pass") is not True or dma.get("fidelity")!="F2_SYNTHETIC_GPFIFO_GMMU_DMA_EFFECT":
         raise RuntimeError("No accepted GMMU/DMA source observation")
@@ -161,6 +235,8 @@ def corroborate(dma,host,dma_trace,host_trace):
     de,he=parse(dma_trace,"gpu-dma"),parse(host_trace,"gpu-host1x")
     reject_direct_effect_spoofing(de,RAM,True)
     reject_direct_effect_spoofing(he,SYNC,False)
+    strict_source_fixture(de,RAM,0xBEEFCAFE,True)
+    strict_source_fixture(he,SYNC,1,False)
     def arm(addr,result):
         return [("readl",addr,None,0),("writel",PUT,1,None),
                 ("readl",addr,None,0),("writel",PUT,0,None),
