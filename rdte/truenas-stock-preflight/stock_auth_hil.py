@@ -17,7 +17,44 @@ import websocket
 
 
 class APIRefusal(Exception):
-    """A redacted remote API refusal; never carry a response body."""
+    """A redacted RPC failure carrying a finite observation category."""
+    def __init__(self, category):
+        self.category = category
+        super().__init__(category)
+
+
+def rpc_failure_category(error):
+    """Classify stock API error envelopes; never retain messages or payloads.
+
+    Codes are from the public release/25.10.8 api_client JSONRPCError and
+    ErrnoMixin contracts and the Linux middleware's structured errno.
+    """
+    if (not isinstance(error, dict) or type(error.get("code")) is not int
+            or not isinstance(error.get("message"), str)):
+        return "MALFORMED"
+    code = error["code"]
+    if code == -32001:
+        data = error.get("data")
+        if (not isinstance(data, dict) or type(data.get("error")) is not int
+                or not isinstance(data.get("errname"), str)):
+            return "MALFORMED"
+        pair = (data["error"], data["errname"])
+        return {(13, "EACCES"): "ACCESS_OR_EXPIRY",
+                (207, "ENOTAUTHENTICATED"): "NOT_AUTHENTICATED",
+                (16, "EBUSY"): "BUSY",
+                (22, "EINVAL"): "INVALID_PARAMS",
+                (14, "EFAULT"): "INTERNAL_ERROR"}.get(pair, "OTHER_CALL_ERROR")
+    return {-32700: "INVALID_JSON", -32600: "INVALID_REQUEST",
+            -32601: "METHOD_MISSING", -32602: "INVALID_PARAMS",
+            -32603: "INTERNAL_ERROR", -32000: "CONCURRENCY_LIMIT"}.get(
+                code, "OTHER_RPC_ERROR")
+
+
+def login_outcome(reply):
+    value = reply.get("response_type") if isinstance(reply, dict) else None
+    return value if isinstance(value, str) and value in (
+        "SUCCESS", "AUTH_ERR", "EXPIRED", "OTP_REQUIRED", "REDIRECT"
+    ) else "UNKNOWN_LOGIN"
 
 
 class HILBoundary(Exception):
@@ -69,13 +106,16 @@ class StockRPC:
                 data = json.loads(msg)
             except (json.JSONDecodeError, UnicodeError):
                 raise HILBoundary("invalid_rpc_json") from None
-            if not isinstance(data, dict) or data.get("id") != ident:
-                continue
+            if not isinstance(data, dict) or data.get("jsonrpc") != "2.0":
+                raise HILBoundary("rpc_envelope_invalid")
+            if "id" not in data and isinstance(data.get("method"), str):
+                continue  # valid notification; never retain its payload
+            if type(data.get("id")) is not int or data["id"] != ident:
+                raise HILBoundary("rpc_response_uncorrelated")
+            if ("result" in data) == ("error" in data):
+                raise HILBoundary("rpc_result_or_error_invalid")
             if "error" in data:
-                # Error may contain identifying data; never propagate it.
-                raise APIRefusal(method)
-            if "result" not in data:
-                raise HILBoundary("rpc_result_missing")
+                raise APIRefusal(rpc_failure_category(data["error"]))
             return data["result"]
         raise HILBoundary("rpc_timeout_uncertain")
 
@@ -123,6 +163,37 @@ def observed_role_shape(value):
     return result
 
 
+def strict_local_uid(info):
+    if not isinstance(info, dict) or info.get("local") is not True:
+        return None
+    uid, privilege = info.get("pw_uid"), info.get("privilege")
+    if (type(uid) is not int or not isinstance(privilege, dict)
+            or not empty_native_role_set(privilege.get("roles"))
+            or privilege.get("allowlist") != []
+            or privilege.get("web_shell") is not False
+            or privilege.get("webui_access") is not False):
+        return None
+    return uid
+
+
+def observe_read_only_method(admin, subject, uid, method, params, result_type):
+    """Same method/params positive control and bracketing subject identity."""
+    admin_ok = isinstance(admin.call(method, *params), result_type)
+    before = uid is not None and strict_local_uid(subject.call("auth.me")) == uid
+    try:
+        subject.call(method, *params)
+    except APIRefusal as exc:
+        category = exc.category
+    else:
+        category = "UNEXPECTED_RESULT"
+    after = uid is not None and strict_local_uid(subject.call("auth.me")) == uid
+    controlled = admin_ok and before and after
+    return {"admin_control": admin_ok, "subject_before": before,
+            "subject_after": after, "rpc_category": category,
+            "observation": ("TYPED_ACCESS_REFUSAL" if controlled and
+                            category == "ACCESS_OR_EXPIRY" else "UNPROVEN")}
+
+
 def test_stock_host_login(port, pinned_fingerprint):
     """Apply at most once; all mutation confined to throwaway guest."""
     receipt = {
@@ -133,14 +204,15 @@ def test_stock_host_login(port, pinned_fingerprint):
         "management_roles_granted_to_test_user": [],
         "admin_setup": "NOT_RUN", "no_role_login": "NOT_RUN",
         "expected_no_privilege_denial": "NOT_RUN",
-        "permission_negative": {}, "cleanup": "PENDING",
+        "permission_negative": {}, "permission_controls": {},
+        "cleanup": "PENDING",
         "semantic_auth_policy": "NOT_RUN",
         "auth_logout": "NOT_RUN",
         "post_logout_session_reuse": "NOT_RUN",
         "later_gates_not_run": [
             "password_change", "locked_or_expired_account",
             "group_removal", "user_delete_and_recreate",
-            "cross_app_sso", "HLIB_product_integration",
+            "cross_app_sso", "HLIB_product_integration", "token_lifecycle_repeat",
         ],
     }
     admin_password = secrets.token_urlsafe(32)
@@ -167,7 +239,7 @@ def test_stock_host_login(port, pinned_fingerprint):
             "username": "truenas_admin", "password": admin_password,
             "login_options": {"user_info": False},
         })
-        if not isinstance(admin_reply, dict) or admin_reply.get("response_type") != "SUCCESS":
+        if login_outcome(admin_reply) != "SUCCESS":
             raise HILBoundary("synthetic_admin_login_not_success")
         receipt["admin_session"] = "SUCCESS"
 
@@ -203,7 +275,7 @@ def test_stock_host_login(port, pinned_fingerprint):
                     "login_options": {"user_info": False},
                 })
                 receipt[f"{stage}_wrong_password_denied"] = (
-                    isinstance(bad, dict) and bad.get("response_type") != "SUCCESS"
+                    login_outcome(bad) == "AUTH_ERR"
                 )
             finally:
                 rpc_user.close()
@@ -215,10 +287,11 @@ def test_stock_host_login(port, pinned_fingerprint):
                     "username": "hlib_probe_user", "password": user_password,
                     "login_options": {"user_info": True},
                 })
-                outcome = auth.get("response_type") if isinstance(auth, dict) else "INVALID"
+                outcome = login_outcome(auth)
                 if stage == "before_privilege":
                     receipt["expected_no_privilege_denial"] = (
-                        "PASS" if outcome != "SUCCESS" else "FAIL_PRIVILEGE_BYPASS"
+                        "PASS" if outcome == "AUTH_ERR" else
+                        "FAIL_PRIVILEGE_BYPASS" if outcome == "SUCCESS" else "UNPROVEN"
                     )
                     if outcome == "SUCCESS":
                         raise HILBoundary("ordinary_no_privilege_api_login_succeeded")
@@ -227,8 +300,8 @@ def test_stock_host_login(port, pinned_fingerprint):
                     if outcome == "SUCCESS":
                         info = auth.get("user_info") or {}
                         if isinstance(info, dict):
-                            receipt["identity_is_local"] = bool(info.get("local"))
-                            receipt["principal_has_native_uid"] = isinstance(info.get("pw_uid"), int)
+                            receipt["identity_is_local"] = info.get("local") is True
+                            receipt["principal_has_native_uid"] = type(info.get("pw_uid")) is int
                             privilege_info = info.get("privilege")
                             # Only expose static schema/type/count, NEVER role
                             # values, account names, native IDs or raw API data.
@@ -250,19 +323,22 @@ def test_stock_host_login(port, pinned_fingerprint):
                                 )
                                 receipt["login_ex_web_shell_denied"] = privilege_info.get("web_shell") is False
                                 receipt["login_ex_webui_access_denied"] = privilege_info.get("webui_access") is False
-                        for method, params in (
-                            ("user.query", ([],)),
-                            ("privilege.query", ([],)),
-                            ("system.info", ()),
+                        uid = strict_local_uid(info)
+                        if uid is None:
+                            raise HILBoundary("strict_local_identity_not_established")
+                        for method, params, result_type in (
+                            ("user.query", ([],), list),
+                            ("privilege.query", ([],), list),
+                            ("system.info", (), dict),
                         ):
-                            try:
-                                rpc_user.call(method, *params)
-                                receipt["permission_negative"][method] = "ALLOWED"
-                            except APIRefusal:
-                                receipt["permission_negative"][method] = "DENIED"
+                            observation = observe_read_only_method(
+                                rpc_admin, rpc_user, uid, method, params, result_type)
+                            receipt["permission_controls"][method] = observation
+                            receipt["permission_negative"][method] = observation["observation"]
                         try:
                             me = rpc_user.call("auth.me")
                             receipt["self_service_auth_me"] = "ALLOWED" if me is not None else "EMPTY"
+                            receipt["same_local_uid"] = strict_local_uid(me) == uid
                             if isinstance(me, dict):
                                 privilege_me = me.get("privilege")
                                 receipt["auth_me_privilege_shape"] = type(privilege_me).__name__
@@ -281,16 +357,19 @@ def test_stock_host_login(port, pinned_fingerprint):
                                     )
                                     receipt["auth_me_web_shell_denied"] = privilege_me.get("web_shell") is False
                                     receipt["auth_me_webui_access_denied"] = privilege_me.get("webui_access") is False
-                        except APIRefusal:
-                            receipt["self_service_auth_me"] = "DENIED"
+                        except APIRefusal as exc:
+                            receipt["self_service_auth_me"] = exc.category
                         try:
                             logged_out = rpc_user.call("auth.logout")
                             receipt["auth_logout"] = "PASS" if logged_out is True else "FAIL"
                             try:
                                 rpc_user.call("auth.me")
                                 receipt["post_logout_session_reuse"] = "FAIL_ALLOWED"
-                            except APIRefusal:
-                                receipt["post_logout_session_reuse"] = "PASS_DENIED"
+                            except APIRefusal as exc:
+                                receipt["post_logout_rpc_category"] = exc.category
+                                receipt["post_logout_session_reuse"] = (
+                                    "PASS_NOT_AUTHENTICATED" if exc.category == "NOT_AUTHENTICATED"
+                                    else "UNPROVEN")
                         except (APIRefusal, HILBoundary, TimeoutError, OSError, websocket.WebSocketException):
                             receipt["auth_logout"] = "UNKNOWN"
             finally:
@@ -336,9 +415,10 @@ def test_stock_host_login(port, pinned_fingerprint):
             and receipt.get("before_privilege_wrong_password_denied") is True
             and receipt.get("after_privilege_wrong_password_denied") is True
             and len(receipt["permission_negative"]) == 3
-            and all(v == "DENIED" for v in receipt["permission_negative"].values())
+            and all(v == "TYPED_ACCESS_REFUSAL" for v in receipt["permission_negative"].values())
+            and receipt.get("same_local_uid") is True
             and receipt["auth_logout"] == "PASS"
-            and receipt["post_logout_session_reuse"] == "PASS_DENIED"
+            and receipt["post_logout_session_reuse"] == "PASS_NOT_AUTHENTICATED"
         )
         receipt["semantic_auth_policy"] = (
             "PENDING_SECURITY_REVIEW" if qualified else "UNSUPPORTED_OR_FAIL"
@@ -349,8 +429,8 @@ def test_stock_host_login(port, pinned_fingerprint):
             receipt["candidate"] = "REJECT_ZERO_ROLE_LOGIN_UNAVAILABLE"
         elif not receipt.get("identity_is_local") or not receipt.get("principal_has_native_uid"):
             receipt["candidate"] = "REVIEW_INCOMPLETE_NATIVE_PRINCIPAL"
-        elif any(v != "DENIED" for v in receipt["permission_negative"].values()):
-            receipt["candidate"] = "REVIEW_RESIDUAL_API_METHOD_ACCESS"
+        elif not qualified:
+            receipt["candidate"] = "REVIEW_INCOMPLETE_TYPED_CONTROLS"
         else:
             # User-generated auth tokens and auth.me may remain available
             # even with zero management roles. This is never an automatic
@@ -411,5 +491,32 @@ def selftest_role_shape():
             "result": "PASS"}
 
 
+def selftest_rpc_categories():
+    """Small generic smoke test using fake envelopes; no network or guest."""
+    def err(code, number=None, name=None):
+        return {"code": code, "message": "synthetic", "data":
+                {"error": number, "errname": name}}
+    cases = [(err(-32001, 13, "EACCES"), "ACCESS_OR_EXPIRY"),
+             (err(-32001, 207, "ENOTAUTHENTICATED"), "NOT_AUTHENTICATED"),
+             (err(-32001, 16, "EBUSY"), "BUSY"),
+             (err(-32601), "METHOD_MISSING"),
+             (err(-32602), "INVALID_PARAMS"),
+             (err(-32603), "INTERNAL_ERROR"),
+             (err(-32001, 13, "EBUSY"), "OTHER_CALL_ERROR"),
+             ({}, "MALFORMED")]
+    for payload, expected in cases:
+        if rpc_failure_category(payload) != expected:
+            raise HILBoundary("rpc_category_selftest_fail")
+    for raw, expected in (({"response_type": "AUTH_ERR"}, "AUTH_ERR"),
+                          ({"response_type": "OTP_REQUIRED"}, "OTP_REQUIRED"),
+                          ({"response_type": "unexpected"}, "UNKNOWN_LOGIN"),
+                          ({}, "UNKNOWN_LOGIN")):
+        if login_outcome(raw) != expected:
+            raise HILBoundary("login_outcome_selftest_fail")
+    return {"schema": "public.truenas-rpc-category-smoke/v1",
+            "case_count": len(cases) + 4, "result": "PASS"}
+
+
 if __name__ == "__main__":
     print(json.dumps(selftest_role_shape(), sort_keys=True))
+    print(json.dumps(selftest_rpc_categories(), sort_keys=True))
