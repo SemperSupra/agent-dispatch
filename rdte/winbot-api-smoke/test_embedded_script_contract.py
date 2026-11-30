@@ -61,5 +61,14 @@ class WindowsHostScriptContract(unittest.TestCase):
         self.assertNotIn('$_.Exception.Message', s)
 
 
+    def test_complete_powershell_parameter_declaration(self):
+        s = SCRIPT.read_text()
+        self.assertIn("[ValidatePattern('^[0-9a-f]{64}$')][string]$DrainSha256,", s)
+        self.assertIn("[Parameter(Mandatory=$false)][string]$EvidenceFile = ''", s)
+        self.assertIn(")\n$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest", s)
+        self.assertEqual(s.count("[CmdletBinding()]"), 1)
+        self.assertLess(s.index("[string]$DrainSha256,"), s.index("function Assert-ExactHash"))
+
+
 if __name__ == '__main__':
     unittest.main()
