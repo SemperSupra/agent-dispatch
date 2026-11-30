@@ -1,0 +1,45 @@
+name: CRE WRT R08 differential real Rango DTB boot probe
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r08-dtb-boot.yml'
+      - 'qualification/cre_wrt_r08/boot/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm-dtb-boot-differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install native build tools and QEMU ARM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler gcc qemu-system-arm
+      - name: Rebuild real Linux Rango board DTB
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CRE_BOARD_WORK: ${{ runner.temp }}/cre-wrt-r08-boot/target
+        run: timeout 160 python3 qualification/cre_wrt_r04/inventory.py
+      - name: Differential QEMU boot with generic and target device trees
+        env:
+          CRE_BOOT_WORK: ${{ runner.temp }}/cre-wrt-r08-boot
+        run: timeout 180 python3 qualification/cre_wrt_r08/boot/differential.py
+      - name: Preserve bounded source and serial evidence, not downloaded kernels
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r08-rango-boot-differential
+          path: |
+            ${{ runner.temp }}/cre-wrt-r08-boot/differential.json
+            ${{ runner.temp }}/cre-wrt-r08-boot/virt-control-serial.log
+            ${{ runner.temp }}/cre-wrt-r08-boot/rango-dtb-probe-serial.log
+            ${{ runner.temp }}/cre-wrt-r08-boot/target/evidence/virtual-motherboard.json
+          retention-days: 7
+          if-no-files-found: warn
