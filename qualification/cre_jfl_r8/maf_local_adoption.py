@@ -27,7 +27,29 @@ INPUTS={
    "license":"GPL-2.0-only (U-Boot project-level; review bundled file headers)",
    "license_ref":"https://github.com/u-boot/u-boot/blob/v2026.10/Licenses/README"
  },
- "nano-rootfs":{
+ "nano-kernel-image":{
+   "logical_id":"kernel/linux/jetson-nano/sourcebuilt-v6.12-r12",
+   "source_repository":"torvalds/linux",
+   "source_revision":"adc218676eef25575469234709c2d87185ca223a",
+   "filename":"Image",
+   "sha256":"d4aa33597718fdd36a4d880ccedbebcf5607d6924d512a810ef9ba3315625ec5",
+   "size":38246912,
+   "source_run_id":46358419375,
+   "license":"Linux GPL-2.0-only COPYING; per-file license terms need review",
+   "license_ref":"https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/COPYING"
+ },
+ "nano-kernel-dtb":{
+   "logical_id":"dtb/linux/tegra210-p3450-0000/sourcebuilt-v6.12-r12",
+   "source_repository":"torvalds/linux",
+   "source_revision":"adc218676eef25575469234709c2d87185ca223a",
+   "filename":"tegra210-p3450-0000.dtb",
+   "sha256":"794ae01e050356edabd6e9748758a9c2c25bddb22f640da3d61bb2964587dca0",
+   "size":84229,
+   "source_run_id":46358419375,
+   "license":"Jetson Nano DTS SPDX GPL-2.0, source provenance only",
+   "license_ref":"https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000.dts"
+ },
+  "nano-rootfs":{
    "logical_id":"rootfs/jetson-nano/source-controlled-pid1-r12",
    "source_repository":"SemperSupra/agent-dispatch",
    "source_revision":"8a45cf509adef8f10e675113fa04f6e69cd5a995",

@@ -1,0 +1,53 @@
+name: CRE JFL R13 source-built Nano Linux Image and DTB Foundry identities
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r13-maf-kernel.yml'
+      - 'qualification/cre_jfl_r8/maf_local_adoption.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-source-verified-kernel-and-dtb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve exact previously qualified GNU GPL Nano Image and DTB artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: payload
+      - name: Acquire exact existing public Foundry offline local-adoption source
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test -s foundry/tools/adopt_local_artifact.py
+      - name: Verify actual kernel Image bytes with repeated canonical Foundry content identity
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r8/maf_local_adoption.py
+          python3 qualification/cre_jfl_r8/maf_local_adoption.py \
+            --kind nano-kernel-image --input payload --foundry foundry --out out/kernel
+          test -s out/kernel/maf-identity.json
+          test -s out/kernel/foundry-adoption.json
+      - name: Independently verify Nano DTB bytes with its own content identity
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/maf_local_adoption.py \
+            --kind nano-kernel-dtb --input payload --foundry foundry --out out/dtb
+          test -s out/dtb/maf-identity.json
+          test -s out/dtb/foundry-adoption.json
+      - name: Retain metadata-only original kernel and Nano DTB identity records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r13-kernel-and-dtb-unapproved-foundry-candidates
+          path: out/
+          retention-days: 7
