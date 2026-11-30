@@ -1,0 +1,53 @@
+name: CRE JFL R0 Tegra public-source census
+on:
+  push:
+    branches: [cre-jfl-r0-tegra-census]
+    paths:
+      - '.github/workflows/cre-jfl-r0-tegra-census.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r0-tegra-census.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tegra-source-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Clone pinned Linux tag with sparse Tegra source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --sparse --branch v6.12 https://github.com/torvalds/linux.git linux
+          git -C linux sparse-checkout set arch/arm64/boot/dts/nvidia
+          git -C linux rev-parse HEAD | tee linux-revision.txt
+      - name: Create public-safe exact-source inventory and negative-control verdict
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          root=pathlib.Path("linux/arch/arm64/boot/dts/nvidia")
+          groups={"tegra210": [],"tegra186": [],"tegra194": []}
+          for p in sorted(root.glob("*.dts*")):
+              for soc in groups:
+                  if p.name.startswith(soc+"-"):
+                      b=p.read_bytes()
+                      groups[soc].append({"path":str(p.relative_to("linux")),"sha256":hashlib.sha256(b).hexdigest(),"bytes":len(b),"type":p.suffix})
+                      break
+          revision=pathlib.Path("linux-revision.txt").read_text().strip()
+          positive=all(any(x["type"]==".dts" for x in v) for v in groups.values())
+          negative=not any(x["path"].endswith("/not-a-real-jetson-board.dts") for v in groups.values())
+          verdict={"schema":"cre.jfl.f0/1","source":"torvalds/linux","tag":"v6.12","revision":revision,"fidelity":"F0_SOURCE_INVENTORY_ONLY","qemu_model_verified":False,"physical_firmware_executed":False,"physical_loadability_verified":False,"boards":{k:{"source_count":len(v),"board_dts_count":sum(x["type"]==".dts" for x in v)} for k,v in groups.items()},"positive_check":positive,"negative_control":negative,"pass":positive and negative}
+          pathlib.Path("out/source-manifest.json").write_text(json.dumps({"schema":"cre.jfl.source-manifest/1","source":"torvalds/linux","revision":revision,"groups":groups},indent=2)+"\n")
+          pathlib.Path("out/verdict.json").write_text(json.dumps(verdict,indent=2)+"\n")
+          print(json.dumps(verdict,indent=2))
+          if not verdict["pass"]:sys.exit(1)
+          PY
+      - name: Upload bounded F0 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r0-tegra-census
+          path: out/
+          retention-days: 7
