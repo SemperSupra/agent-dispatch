@@ -152,9 +152,10 @@ def main():
         }
     except Exception as exc:
         report["error"]=str(exc)
+        report["error_source_stderr"]={p.name:p.read_text(errors="replace")[-1800:] for p in OUT.glob("*-qemu-stderr.txt")}
         report["verdict"]="HANDOFF_UNQUALIFIED"
     (OUT/"handoff-verdict.json").write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
-    print(json.dumps({k:report.get(k) for k in ("pass","verdict","checks","summary","error")},indent=2))
+    print(json.dumps({k:report.get(k) for k in ("pass","verdict","checks","summary","error","error_source_stderr")},indent=2))
     return 0 if report["pass"] else 1
 
 if __name__=="__main__":
