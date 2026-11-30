@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -63,6 +64,10 @@ class ReceiptTests(unittest.TestCase):
             path = Path(tmp) / "receipt.json"
             cmd = [sys.executable, str(Path(v.__file__).resolve()), str(path), *self.ids]
             path.write_text(json.dumps(self.receipt))
+            if os.name == "nt":
+                untrusted = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                self.assertEqual(untrusted.returncode, 2)
+                cmd.append("--trusted-windows-host-receipt")
             good = subprocess.run(cmd, capture_output=True, text=True, check=False)
             self.assertEqual(good.returncode, 0)
             result = json.loads(good.stdout)
@@ -74,6 +79,31 @@ class ReceiptTests(unittest.TestCase):
             path.unlink()
             missing = subprocess.run(cmd, capture_output=True, text=True, check=False)
             self.assertEqual(missing.returncode, 2)
+
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux provider custody")
+    def test_cli_refuses_untrusted_file_object_and_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            borrowed = root / "borrowed.json"
+            borrowed.write_text(json.dumps(self.receipt))
+            fifo = root / "fifo.json"
+            os.mkfifo(fifo)
+            alias = root / "symlink.json"
+            alias.symlink_to(borrowed)
+            hard = root / "hardlink.json"
+            os.link(borrowed, hard)
+            real = root / "real"
+            real.mkdir()
+            (real / "receipt.json").write_text(json.dumps(self.receipt))
+            parent_link = root / "parent-link"
+            parent_link.symlink_to(real, target_is_directory=True)
+            for path in (fifo, alias, hard, parent_link / "receipt.json", real):
+                with self.subTest(path=path.name):
+                    cmd = [sys.executable, str(Path(v.__file__)), str(path), *self.ids]
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(json.loads(result.stdout)["classification"], "UNREADABLE_RECEIPT")
 
 
 if __name__ == "__main__":
