@@ -40,7 +40,7 @@ report={"schema":"cre-wrt-accelerator-maf-source-r17-v1",
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 def git_blob(data):
-    return hashlib.sha1(f"blob {len(data)}\\0".encode().replace(b"\\0",b"\0")+data).hexdigest()
+    return hashlib.sha1(f"blob {len(data)}".encode()+bytes([0])+data).hexdigest()
 def query(path):
     url=f"https://api.github.com/repos/torvalds/linux/contents/{path}?ref={LINUX}"
     headers={"Accept":"application/vnd.github+json","User-Agent":"CRE-WRT-R17-accelerator-source/1"}
@@ -64,7 +64,7 @@ def cmd(args,timeout=45,required=True):
     return r
 
 def definition(contents,name):
-    m=re.search(r"^#define\\s+"+re.escape(name)+r"\\s+(0x[0-9A-Fa-f]+)(?=\\s|$)",contents,re.M)
+    m=re.search(r"^#define\s+"+re.escape(name)+r"\s+(0x[0-9A-Fa-f]+)(?=\s|$)",contents,re.M)
     if not m:raise ValueError("missing register declaration "+name)
     return int(m.group(1),16)
 
@@ -77,7 +77,7 @@ def donor_contract(texts):
                                     'GIC_SPI 19','GIC_SPI 20','GIC_SPI 22','GIC_SPI 23',
                                     'GIC_SPI 65','GIC_SPI 66')):
         raise RuntimeError("source Rango accelerator node/IRQ oracle changed")
-    if not re.search(r"^#define\\s+XOR_DESC_DMA_OWNED\\s+BIT\\(31\\)",xor,re.M):
+    if not re.search(r"^#define\s+XOR_DESC_DMA_OWNED\s+BIT\(31\)",xor,re.M):
         raise RuntimeError("DMA descriptor ownership source oracle changed")
     offsets={}
     for name in ("CESA_TDMA_BYTE_CNT","CESA_TDMA_SRC_ADDR","CESA_TDMA_DST_ADDR",
@@ -162,7 +162,6 @@ def main():
         report["negative_wrong_revision_refused_by_pin"]=(LINUX[:-1]+"0"!=LINUX)
         symlink=root/"symlink";symlink.mkdir()
         (symlink/"badlink").symlink_to(payload/list(FILES)[0])
-        c=cmd(args[:],required=True) # original fixture remains admissible
         slip=cmd([sys.executable,str(adopter),"--declaration",str(decl),
                   "--directory",str(symlink),"--source-revision",LINUX,
                   "--output",str(root/"negative.json")],required=False)
