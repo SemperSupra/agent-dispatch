@@ -1,0 +1,36 @@
+name: CRE WRT R14 actual OpenWrt target driver binary inventory
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r14-openwrt-binaries.yml'
+      - 'qualification/cre_wrt_r14/openwrt-image/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  official-target-binary-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install squashfs listing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Verify official OpenWrt 25.12.5 WRT3200 sysupgrade and inventory actual binaries
+        env:
+          CRE_OPENWRT_IMAGE_EVIDENCE: ${{ runner.temp }}/cre-openwrt-r14
+        run: timeout 330 python3 qualification/cre_wrt_r14/openwrt-image/binaries.py
+      - name: Upload only derived module/firmware names, sizes and digests
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r14-real-openwrt-executables
+          path: ${{ runner.temp }}/cre-openwrt-r14/wrt-openwrt-binaries.json
+          retention-days: 7
+          if-no-files-found: warn
