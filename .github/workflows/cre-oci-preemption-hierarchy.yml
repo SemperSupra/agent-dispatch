@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/cre-oci-preemption-hierarchy.yml'
       - 'qualification/cre/oci_resources/r5_*.py'
+      - 'qualification/cre/oci_resources/static_resources.py'
 
 permissions:
   contents: read
