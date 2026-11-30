@@ -1,0 +1,59 @@
+name: CRE JFL R12 pinned GPL Nano DRAM source comparison
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-dram-source.yml'
+      - 'qualification/cre_jfl_r12/dram_source_audit.py'
+permissions:
+  contents: read
+jobs:
+  bounded-dram-source-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact public GNU GPL U-Boot DRAM initialization sources
+        run: |
+          set -euo pipefail
+          git init -q uboot
+          git -C uboot remote add origin https://github.com/u-boot/u-boot.git
+          git -C uboot sparse-checkout init --cone
+          git -C uboot sparse-checkout set arch/arm/mach-tegra board/nvidia/p3450-0000
+          git -C uboot fetch -q --depth=1 --filter=blob:none origin 5508406582f6f7120dce0c4b3059819a41788db2
+          git -C uboot checkout -q --detach FETCH_HEAD
+          test "$(git -C uboot rev-parse HEAD)" = 5508406582f6f7120dce0c4b3059819a41788db2
+      - name: Fetch exact public GPL QEMU Tegra X1 memory-model sources
+        run: |
+          set -euo pipefail
+          git init -q tegra-qemu
+          git -C tegra-qemu remote add origin https://github.com/yellows8/tegra_qemu.git
+          git -C tegra-qemu sparse-checkout init --cone
+          git -C tegra-qemu sparse-checkout set hw/arm/tegra2
+          git -C tegra-qemu fetch -q --depth=1 --filter=blob:none origin 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C tegra-qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C tegra-qemu rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+      - name: Fetch official pinned GPL Linux Nano device-tree source
+        run: |
+          set -euo pipefail
+          git init -q linux
+          git -C linux remote add origin https://github.com/torvalds/linux.git
+          git -C linux sparse-checkout init --cone
+          git -C linux sparse-checkout set arch/arm64/boot/dts/nvidia
+          git -C linux fetch -q --depth=1 --filter=blob:none origin adc218676eef25575469234709c2d87185ca223a
+          git -C linux checkout -q --detach FETCH_HEAD
+          test "$(git -C linux rev-parse HEAD)" = adc218676eef25575469234709c2d87185ca223a
+      - name: Compare pinned GPL DRAM and board source evidence only
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r12/dram_source_audit.py
+          python3 qualification/cre_jfl_r12/dram_source_audit.py \
+            --uboot uboot --qemu tegra-qemu --linux linux --out out
+          test -s out/dram-source.json
+          test -s out/dram-source.md
+      - name: Retain source-only bounded machine and human evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-pinned-dram-source-candidates
+          path: out/
+          retention-days: 7
