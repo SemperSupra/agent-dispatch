@@ -80,5 +80,14 @@ class WindowsHostScriptContract(unittest.TestCase):
         self.assertNotIn('\n)][string]$DrainSha256,', s)
 
 
+    def test_cleanup_failure_preserves_primary_failure(self):
+        source = SCRIPT.read_text()
+        block = source.split("if (-not $cleanupComplete) {", 1)[1].split("}", 1)[0]
+        self.assertIn("$validated = $false", block)
+        self.assertIn("$cleanupFailure = 'HOST_SCRATCH_CLEANUP_UNVERIFIED'", block)
+        self.assertNotIn("$firstFailure", block)
+        self.assertIn("cleanup_failure = $cleanupFailure", source)
+
+
 if __name__ == '__main__':
     unittest.main()

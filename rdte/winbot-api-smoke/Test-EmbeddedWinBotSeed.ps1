@@ -195,7 +195,11 @@ try {
         $cleanupComplete = $false
     }
 }
-if (-not $cleanupComplete) { $validated = $false; $firstFailure = 'HOST_SCRATCH_CLEANUP_UNVERIFIED' }
+$cleanupFailure = $null
+if (-not $cleanupComplete) {
+    $validated = $false
+    $cleanupFailure = 'HOST_SCRATCH_CLEANUP_UNVERIFIED'
+}
 $classification = if ($validated -and $cleanupComplete) { 'HOST_NATIVE_DIAGNOSTICS_ONLY' } else { 'HOST_NATIVE_DENIED' }
 $summary = [ordered]@{
     schema = 'winbot-embedded-host-diagnostics/v1'
@@ -210,6 +214,7 @@ $summary = [ordered]@{
     job_drain_pass = [bool]$drainPass
     cleanup_complete = [bool]$cleanupComplete
     first_failure = $firstFailure
+    cleanup_failure = $cleanupFailure
     guest_executed = $false
     desktop_control_accepted = $false
     provider_accepted = $false
