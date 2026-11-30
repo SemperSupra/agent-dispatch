@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import selectors
@@ -61,14 +62,23 @@ def fixture(signaling_method):
     return words
 
 
-def run_trial(binary, method, path):
+def run_trial(binary, method, path, *, words=None, expected_result=SENTINEL,
+              label=None, fixture_mode=False, expected_markers=()):
     events = []
     argv = [str(binary), "-machine", "tegrax1", "-m", "1024", "-audio", "driver=none",
             "-nodefaults", "-display", "none", "-serial", "none", "-monitor", "none",
             "-S", "-qtest", "stdio"]
+    label = label or f"pcas-{method:03x}"
+    log = path / f"{label}-device.log"
+    environment = os.environ.copy()
+    environment.pop("CRE_GPU_COMPUTE_FIXTURE", None)
+    if fixture_mode or expected_markers:
+        argv.extend(("-d", "guest_errors", "-D", str(log)))
+        if fixture_mode:
+            environment["CRE_GPU_COMPUTE_FIXTURE"] = "1"
     with tempfile.TemporaryFile(mode="w+t") as errors:
-        child = subprocess.Popen(argv, cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=errors, text=True, bufsize=1)
+        child = subprocess.Popen(argv, cwd=path, env=environment, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
 
@@ -94,7 +104,7 @@ def run_trial(binary, method, path):
 
             try:
                 require(read(GPU) == 0x12B000A1, "unexpected GPU reset identity")
-                for address, value in sorted(fixture(method).items()):
+                for address, value in sorted((words if words is not None else fixture(method)).items()):
                     write(address, value)
                     require(read(address) == value, f"staging readback mismatch at {address:#x}")
                 write(GPU + 0x800000, 0x80000000 | (RAMFC >> 12))
@@ -106,21 +116,26 @@ def run_trial(binary, method, path):
                 write(USERD_PUT, 1)
                 result_words = [read(RESULT + delta) for delta in (-4, 0, 4)]
                 observed = {"control": read(CONTROL), "fifo_get": read(USERD_GET), "result_words": result_words}
-                require(observed == {"control": CONTROL_VALUE, "fifo_get": 1, "result_words": [SENTINEL] * 3},
+                require(observed == {"control": CONTROL_VALUE, "fifo_get": 1,
+                                     "result_words": [SENTINEL, expected_result, SENTINEL]},
                         f"unexpected enabled BAR1 outcome: {observed}")
                 require(child.poll() is None, "QEMU exited before controlled teardown")
             finally:
                 if child.poll() is None:
                     child.terminate()
                 try:
-                    child.communicate(timeout=5)
+                    # Leave stdin open while QEMU handles SIGTERM. Closing it
+                    # concurrently also closes the stdio QTest channel.
+                    child.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     child.kill()
-                    child.communicate(timeout=5)
+                    child.wait(timeout=5)
+                child.stdin.close()
+                child.stdout.close()
                 errors.seek(0)
                 record = {"argv": argv, "method": method, "events": events, "exit": child.returncode,
                           "stderr_tail": errors.read()[-5000:]}
-                (path / f"pcas-{method:03x}-qtest.json").write_text(json.dumps(record, indent=2) + "\n")
+                (path / f"{label}-qtest.json").write_text(json.dumps(record, indent=2) + "\n")
     require(child.returncode == 0, f"unexpected QEMU terminal status: {child.returncode}")
     lines = record["stderr_tail"].splitlines()
     close = re.compile(r"\[I \+\d+\.\d+\] CLOSED")
@@ -132,6 +147,14 @@ def run_trial(binary, method, path):
             and re.fullmatch(r"\[R \+\d+\.\d+\] " + re.escape(terminal_request), lines[-3]) is not None
             and re.fullmatch(r"\[S \+\d+\.\d+\] " + re.escape(terminal_response), lines[-2]) is not None,
             "raw and structured terminal QTest exchanges disagree")
+    if log.is_file():
+        prefix = "CRE_PCAS_FIXTURE event="
+        observed["device_markers"] = [line.removeprefix(prefix) for line in log.read_text().splitlines()
+                                      if line.startswith(prefix)]
+        require(observed["device_markers"] == list(expected_markers),
+                f"unexpected device markers: {observed['device_markers']}")
+    else:
+        require(not fixture_mode, "missing fixture device log")
     return observed
 
 
