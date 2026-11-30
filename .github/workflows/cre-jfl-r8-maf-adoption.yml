@@ -1,0 +1,56 @@
+name: CRE JFL R8 existing MAF real artifact local adoption
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-maf-adoption.yml'
+      - 'qualification/cre_jfl_r8/maf_local_adoption.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  maf-local-identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: nano
+            artifact_name: cre-jfl-r7-sourcebuilt-uboot-nano
+            source_run: 46336724282
+          - kind: tegra-qemu
+            artifact_name: cre-jfl-r3-tegra-qemu-native
+            source_run: 46332654474
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact existing verified public artifact from owned workset
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          run-id: ${{ matrix.source_run }}
+          github-token: ${{ github.token }}
+          path: payload
+      - name: Acquire exact pinned public MAF offline adopter source
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test -s foundry/tools/adopt_local_artifact.py
+      - name: Run actual MAF content-manifest admission and repeated identity controls
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/maf_local_adoption.py \
+            --kind "$KIND" --input payload --foundry foundry --out "out/$KIND"
+          test -s "out/$KIND/maf-identity.json"
+          test -s "out/$KIND/foundry-adoption.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r8-maf-identity-${{ matrix.kind }}
+          path: out/
+          retention-days: 7
