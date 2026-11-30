@@ -1,0 +1,66 @@
+name: CRE WRT R14 actual Armada 385 reference U-Boot binary build
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r14-uboot-donor.yml'
+      - 'qualification/cre_wrt_r14/uboot/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r14-uboot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source-built-armada-bootloader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Shallow exact-SHA public U-Boot fetch without broken upstream submodule recursion
+        run: |
+          mkdir -p vendor/u-boot
+          git -C vendor/u-boot init -q
+          git -C vendor/u-boot remote add origin https://github.com/u-boot/u-boot.git
+          git -C vendor/u-boot -c protocol.version=2 -c submodule.recurse=false \
+            fetch --no-tags --depth=1 origin 6d41f0a39d6423c8e57e92ebbe9f8c0333a63f72
+          git -C vendor/u-boot -c submodule.recurse=false checkout --force FETCH_HEAD
+          test "$(git -C vendor/u-boot rev-parse HEAD)" = "6d41f0a39d6423c8e57e92ebbe9f8c0333a63f72"
+      - name: Install cross compiler and source build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            device-tree-compiler bison flex bc libssl-dev libgnutls28-dev \
+            python3-pyelftools python3-setuptools python3-yaml
+      - name: Generate real Armada 385 GP defconfig
+        run: |
+          make -C vendor/u-boot \
+            O="$RUNNER_TEMP/cre-uboot-build" \
+            ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            db-88f6820-gp_defconfig
+      - name: Cross-compile actual bootloader and SPL for reference board
+        run: |
+          timeout 790 make -C vendor/u-boot \
+            O="$RUNNER_TEMP/cre-uboot-build" \
+            ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            -j 2
+      - name: Preserve derived executable hashes and ARM symbols
+        env:
+          CRE_UBOOT_SOURCE: vendor/u-boot
+          CRE_UBOOT_BUILD: ${{ runner.temp }}/cre-uboot-build
+          CRE_UBOOT_EVIDENCE: ${{ runner.temp }}/cre-wrt-r14-uboot
+        run: python3 qualification/cre_wrt_r14/uboot/evidence.py
+      - name: Upload only derived evidence, not executable images
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r14-armada385-uboot-build
+          path: ${{ runner.temp }}/cre-wrt-r14-uboot/armada-uboot-build.json
+          retention-days: 7
+          if-no-files-found: warn
