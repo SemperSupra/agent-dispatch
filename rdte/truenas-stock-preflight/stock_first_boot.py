@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 first-login Web UI browser witness.
+"""Disposable stock TrueNAS 25.10.8 synthetic host authentication HIL witness.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
 disk. No host appliance, private product, user credential or guest Internet.
 An installed stock system is booted behind QEMU user-mode network restrict=on;
-only two host localhost-forwarded ports connect to guest HTTP/HTTPS. No admin
-setup or authentication action is attempted; screenshots and unauthenticated
-transport metadata are retained and the owned VM/ISO/disk are destroyed.
+only two host localhost-forwarded ports connect to guest HTTP/HTTPS. First
+capture a genuine anonymous browser first-login page; then create exclusively
+synthetic accounts and ephemeral in-RAM credentials using supported middleware.
+No private product, production account, public credential, or persistent disk.
 """
 from pathlib import Path
 import fcntl,hashlib,json,os,shutil,socket,ssl,http.client,struct,subprocess,tempfile,time,urllib.request,zlib,binascii,re
@@ -17,7 +18,7 @@ ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCAL
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-bootstrap-browser/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-synthetic-host-auth/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
  "physical_appliance_touched":False,"guest_has_network":True,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
@@ -406,7 +407,17 @@ try:
    report["browser"]=capture_readonly_bootstrap_page(https_port)
    expect("real Chrome rendered stock first-login page and wrote screenshot",
           report["browser"].get("screenshot_captured") is True
-          and report["browser"].get("dom_observed") is True)
+          and report["browser"].get("dom_observed") is True
+          and report["browser"].get("page",{}).get("visible_setup_text") is True)
+   certificate=report["network"]["tls"]
+   if not certificate.get("handshake") or not certificate.get("cert_sha256"):
+    raise RuntimeError("no verified local stock TLS pin for synthetic API HIL")
+   # Private HLIB is never checked out. Native TrueNAS calls use synthetic
+   # accounts only, on the run-owned disk and isolated loopback transport.
+   from stock_auth_hil import test_stock_host_login
+   report["auth_hil"]=test_stock_host_login(https_port,certificate["cert_sha256"])
+   expect("stock synthetic API experiment executed (not policy accepted)",
+          report["auth_hil"].get("state")=="SOURCE_HYPOTHESIS_EXECUTED")
 
  expect("20 owned installer and disk boot framebuffer captures",len(report["screenshots"])==20)
  if len(report["screenshots"])==20:
@@ -418,7 +429,7 @@ try:
          any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_BOOTSTRAP_BROWSER_EVIDENCE"
+ report["result"]="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -445,6 +456,10 @@ finally:
   "guest_egress_allowed":False,
   "bootstrap_screenshot":report.get("browser",{}).get("screenshot_captured",False),
   "bootstrap_dom":report.get("browser",{}).get("dom_observed",False),
+  "synthetic_hil_state":report.get("auth_hil",{}).get("state","NOT_RUN"),
+  "semantic_auth_policy":report.get("auth_hil",{}).get("semantic_auth_policy","NOT_RUN"),
+  "auth_logout":report.get("auth_hil",{}).get("auth_logout","NOT_RUN"),
+  "no_role_login_outcome":report.get("auth_hil",{}).get("no_role_login","NOT_RUN"),
   "private_product_tested":False,
   "cleanup":report["cleanup"]}))
- if report["result"]!="PASS_BOOTSTRAP_BROWSER_EVIDENCE":raise SystemExit(1)
+ if report["result"]!="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED":raise SystemExit(1)
