@@ -1,0 +1,27 @@
+name: CRE target identity recovery fixture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-target-identity-r10.yml'
+      - 'qualification/cre/target_identity/**'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stale, bound]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Execute fixed synthetic recovery and independent byte checks
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          git rev-parse HEAD
+          sha256sum qualification/cre/target_identity/check.py
+          timeout 30 python3 qualification/cre/target_identity/check.py "$MODE"

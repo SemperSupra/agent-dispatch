@@ -1,0 +1,5 @@
+# Bound target recovery experiment
+
+Two fixed synthetic Linux experiments on separate hosted runners. A broker opens a regular file, records device/inode identity, and performs only a fixed four-byte operation on its retained descriptor. A wrong identity, replaced path, symlink or missing path is refused before the write. Independent read-only subprocesses verify the selected and sibling bytes. The second arm deliberately renames the selected object after the admission check: the retained descriptor writes the original object, never the replacement. This is object-bound semantics, not an atomic guarantee that the pathname remains current. A product requiring pathname-current semantics must refuse or provide a separately qualified atomic ownership boundary.
+
+Run `python3 qualification/cre/target_identity/check.py stale` and `python3 qualification/cre/target_identity/check.py bound` on disposable Linux. No arbitrary target paths, credentials, actual Windows window identity, generic hostile containment, or production actuator qualification. No new control plane. The experiment is a transferable negative-control pattern only.
