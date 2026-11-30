@@ -1,0 +1,35 @@
+name: CRE WRT R16 synthetic exact-register 88E6352 MDIO admission
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r16-mdio.yml'
+      - 'qualification/cre_wrt_r16/mdio/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bounded-register-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run 88E6352 derived SMI device detection and fail-closed tests with race detector
+        env:
+          GO111MODULE: off
+        run: |
+          mkdir -p "$RUNNER_TEMP/cre-wrt-r16-mdio"
+          set -o pipefail
+          go test -race -count=1 -v ./qualification/cre_wrt_r16/mdio | tee "$RUNNER_TEMP/cre-wrt-r16-mdio/contract-tests.log"
+      - name: Preserve exact source/behavior test receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r16-mv88e6352-mdio-fixture
+          path: ${{ runner.temp }}/cre-wrt-r16-mdio/contract-tests.log
+          retention-days: 7
+          if-no-files-found: warn
