@@ -23,7 +23,7 @@ import sd_cre_witness as donor
 
 SCHEMA="cre.jfl.r20-disk-root-no-initramfs/1"
 SOURCE_KERNEL_SHA=donor.KERNEL_SHA
-ORIGINAL_GO_PID1_MARKER="JFL_R19_GUEST_SD_WITNESS"
+ORIGINAL_GO_PID1_MARKER="JFL_R20_DISK_ROOT_PID1"
 ORIGINAL_OK="JFL_R19_ORIGINAL_SD_MARKER_OK"
 CAPTURE=512*1024
 
@@ -77,6 +77,9 @@ def boot(image,rootfs,output,name,seconds):
       "-kernel",str(image),
       "-append","console=ttyAMA0,115200 earlycon=pl011,0x09000000 loglevel=6 panic=1 root=/dev/vda1 rootfstype=ext4 rootwait ro init=/sbin/init"
     ]
+    if not rootfs:
+        # Never leave a missing-root control stuck in rootwait indefinitely.
+        cmd=[arg.replace("rootwait","rootdelay=1") for arg in cmd]
     if rootfs:
         cmd+=["-drive",f"file={rootfs},format=raw,if=none,id=sd,readonly=on",
               "-device","virtio-blk-device,drive=sd"]
@@ -98,7 +101,8 @@ def boot(image,rootfs,output,name,seconds):
     return {"arm":name,"guest":guest,
             "guest_marker_occurrences":len(matches),
             "guest_linux_version_observed":bool(re.search(r"Linux version 6\.12",log)),
-            "root_mounted_ext4_from_block":bool(re.search(r"(?i)(?:VFS: Mounted root .*ext4|EXT4-fs \(vda1\))",log)),
+            "root_mounted_ext4_from_block":bool(re.search(r"(?i)(?:VFS: Mounted root .*ext4|EXT4-fs \(vda1\)|mounted filesystem .*vda1)",log)),
+            "kernel_sd_mount_log_lines":[line[-180:] for line in log.splitlines() if ("vda1" in line or "Mounted root" in line or "Kernel panic" in line)][-12:],
             "guest_panic":("Kernel panic" in log),
             "uart_bytes":len(out),"uart_sha256":donor.digest(path),
             "uart_tail":log[-900:],
@@ -147,7 +151,7 @@ def main():
                    pos["root_mounted_ext4_from_block"] and
                    pos["guest"] is not None and
                    pos["guest"].get("found") is True and
-                   pos["guest"].get("reason")=="SD_READONLY_MARKER_AND_STOCK_BOOT_CONFIG_OBSERVED",
+                   pos["guest"].get("reason")=="SD_SOURCE_MARKER_AND_BOOT_CONFIG_OBSERVED",
                "independent_host_marker_matches_guest":
                    good["host_source_marker"]==ORIGINAL_OK and
                    pos["guest"] is not None and pos["guest"].get("found") is True,
@@ -158,7 +162,7 @@ def main():
                    wrong["guest_linux_version_observed"] and
                    wrong["root_mounted_ext4_from_block"] and wrong["guest"] is not None and
                    wrong["guest"].get("found") is False and
-                   wrong["guest"].get("reason")=="SD_SENTINEL_MISMATCH",
+                   wrong["guest"].get("reason")=="SD_SOURCE_MARKER_CORRUPTED",
                "no_vetted_jetson_or_cre_runtime_claim":
                    all(x["guest"] is None or (
                        x["guest"].get("physical_jetson_seen") is False and
