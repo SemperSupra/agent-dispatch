@@ -203,6 +203,40 @@ private-data-safe first observation; passing its synthetic free-tier CI is
 **not** evidence of a real owner Jetson. Do not flash a staged source bundle,
 promote artifact selectors, or advertise real hardware boot from this index.
 
+## R15–R18: local HIL bootstrapping, authentication and one-command owner SD factory
+
+The owner-first Nano HIL approach is **microSD enrollment first, manual
+U-Boot PXE second**. The cloud assistant cannot view the owner's LAN or
+change NVIDIA BootROM/QSPI/SD hardware. The original source and actual
+public runner evidence are the authority; none constitutes real Nano HIL.
+
+| Capability | Source and public workflow | Native qualified scope / mandatory limits |
+| --- | --- | --- |
+| **R15 stock Nano microSD enrollment / HMAC presence** | [stock rootfs overlay](../cre_jfl_r15/provision_stock_root.py), [Go signed beacon](../cre_jfl_r15/hilbeacon/main.go), [operator guide](../cre_jfl_r15/README.md), `.github/workflows/cre-jfl-r15-hil-bootstrap.yml` | Public GHA #46364309529 PASS both real Go 127.0.0.1 signed UDP beacon and synthetic stock-L4T directory overlay. Creates existing-user SSH **public-key** authorization and unique private per-device HMAC. **Does not** include official vendor SD image or enable sshd/remote control. |
+| **R15 A02/B01 manual PXELINUX candidates** | [source staging](../cre_jfl_r15/make_pxe_stage.py), same R15 workflow | Actual existing compiled GPL Nano kernel/DTB/original arm64 PID1 source digests verified and TFTP **candidate** files retained. NO `pxelinux.cfg/default`, DHCP/TFTP service, bootloader activation or proven physical carrier DTB. Requires existing U-Boot PXE-enabled boot chain; not ROM network boot. |
+| **R16 local exact SSH host identity and read-only sensor** | [pin + probe](../cre_jfl_r16/pinned_ssh.py), [guide](../cre_jfl_r16/README.md), `.github/workflows/cre-jfl-r16-pinned-hil-ssh.yml` | Public GHA #46364770686 PASS real ephemeral Ed25519 known_hosts pin and OpenSSH strict options, **mock SSH network**. Only nonroot key-based fixed read-only inventory; no remote hardware mutation. |
+| **R17 owner-local one-command stock SD image factory** | [local factory](../cre_jfl_r17/stock_sd_factory.py), [guide](../cre_jfl_r17/README.md), `.github/workflows/cre-jfl-r17-stock-sd-factory.yml` | Public GHA #46365171150 PASS synthetic 64MiB owner stock image and **mock libguestfs guestmount**, with actual R15/R16 source logic and private pairing. Requires owner-supplied official Nano stock raw SD image with already configured normal OS user; produces NEW private image. Actual vendor layout, real guestmount, SD boot/recovery NOT_TESTED. |
+| **R18 one bounded plug-in discovery → read-only handoff** | [local watcher](../cre_jfl_r18/watch_once.py), [guide](../cre_jfl_r18/README.md), `.github/workflows/cre-jfl-r18-watch-once.yml` | Public GHA #46365730697 PASS **real Go signed UDP localhost** positive, foreign-HMAC refusal, opt-in signed presence and mocked pinned nonroot SSH; no real Jetson or live SSH. One explicit owner-local invocation, no new scheduler or unattended cloud takeover. |
+| **R18 unified public HIL bootstrap toolkit** | [reproducible kit](../cre_jfl_r18/unified_kit.py), `.github/workflows/cre-jfl-r18-unified-kit.yml` | Consolidates existing R15 public compiled ARM64 beacon and AMD64 listener plus R12/R15/R16/R17/R18 public sources/docs into one SOURCE/TOOL archive, excluding NVIDIA stock image, private keys and hardware access. **Qualification pending until its exact native CI receipt passes.** |
+
+**Critical physical acceptance sequence** after obtaining and preserving the
+matching stock official Nano A02/B01 SD image *locally*: source image/OS user
+preflight -> new private SD image copy + R15 per-card enrollment -> unique
+R16 SSH host-key pin -> spare card serial-observed physical stock boot ->
+R18 owner-local controller signed-beacon receipt -> opt-in nonroot pinned SSH
+read-only inventory -> independent board/carrier/QSPI/boot trust, backup and
+recovery. Only after those gates can owner-modified kernel/DTB or firmware
+placement be evaluated for a specific board. Actual A02/B01 physical
+boots, signed boot/fuse facts and recovery/rollback remain **UNQUALIFIED**.
+
+A one-way authenticated UDP beacon does NOT identify physical silicon.
+A pinned SSH host key identifies an enrolled OS key, not a verified BootROM
+or carrier. No source in R15–R18 implements a general remote shell, reboot,
+flash/fuse actuator, router DHCP change or standalone cloud controller.
+The existing CRE/VHE/Agent Dispatch authority owns any later local
+automation runtime; this directory is one discoverable index, not a
+parallel command plane.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
