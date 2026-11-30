@@ -38,3 +38,7 @@ jobs:
           path: ${{ runner.temp }}/cre-primitive-smoke-evidence
           if-no-files-found: error
           retention-days: 7
+      - name: Observe fixed file-access policy and independent effects
+        if: always()
+        run: |
+          timeout 60 python3 qualification/cre/primitive_smoke/protector.py
