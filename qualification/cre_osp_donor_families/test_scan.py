@@ -1,5 +1,5 @@
 """Public synthetic-only controls for source-name donor scanner."""
-import io,tarfile,unittest
+import io,tarfile,unittest,hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -18,14 +18,14 @@ class ScanTests(unittest.TestCase):
                'linux-4.9/drivers/net/ethernet/intel/vrx518/foo.c':b'code;',
                'linux-4.9/drivers/crypto/eip97.c':b'secret again',
                'linux-4.9/arch/mips/boot/dts/grx500.dts':b'dts'})
-  counts,fam=scan.scan_tar(io.BytesIO(b))
+  counts,fam,details=scan.scan_tar(io.BytesIO(b))
   self.assertEqual(counts['entries'],4)
   self.assertEqual(counts['deviceTrees'],1)
   self.assertEqual(fam['serial_asc'],1)
   self.assertEqual(fam['vrx518_pcie'],1)
   self.assertEqual(fam['crypto_eip'],1)
  def test_absent_donor_is_zero_not_proof_missing_device(self):
-  _,fam=scan.scan_tar(io.BytesIO(tar_bytes({'docs/README.txt':b'docs'})))
+  _,fam,details=scan.scan_tar(io.BytesIO(tar_bytes({'docs/README.txt':b'docs'})))
   self.assertEqual(fam['vrx518_pcie'],0)
  def test_reject_archive_path_traversal(self):
   with self.assertRaisesRegex(scan.Refusal,'UNSAFE_SOURCE_PATH'):
@@ -33,7 +33,7 @@ class ScanTests(unittest.TestCase):
  def test_nested_file_classification(self):
   child=tar_bytes({'linux/drivers/tty/serial/lantiq.c':b'driver'})
   outer=tar_bytes({'archive/linux-4.9.tar':child})
-  cnt,fam=scan.scan_tar(io.BytesIO(outer))
+  cnt,fam,details=scan.scan_tar(io.BytesIO(outer))
   self.assertEqual(cnt['nestedScanned'],1)
   self.assertEqual(fam['serial_asc'],1)
  def test_refuse_wrong_size_before_parse(self):
@@ -59,5 +59,26 @@ class ScanTests(unittest.TestCase):
  def test_malformed_tar_refused(self):
   with self.assertRaises(tarfile.TarError):
    scan.scan_tar(io.BytesIO(b'not tar'))
+
+ def test_exact_driver_source_candidate_bytes_hashed_without_raw_output(self):
+  source=b'int vrx518_attach(void) {return 0;}\n'
+  name='sources/linux-4.9/drivers/net/ethernet/intel/vrx518/vrx518.c'
+  counts,fam,rows=scan.scan_tar(io.BytesIO(tar_bytes({name:source})))
+  self.assertEqual(counts['sourcePathCandidatesSeen'],1)
+  self.assertEqual(len(rows),1)
+  self.assertEqual(rows[0]['family'],'vrx518')
+  self.assertEqual(rows[0]['sha256'],hashlib.sha256(source).hexdigest())
+  self.assertNotIn(source.decode(),str(rows))
+  self.assertFalse(rows[0]['moduleBinaryMatched'])
+ def test_oversized_source_hash_is_bounded_and_not_promoted(self):
+  src={'drivers/net/ethernet/intel/vrx518/foo.c':b'toolong'}
+  with patch.object(scan,'MAX_DETAIL_BYTES',3):
+   cnt,fam,rows=scan.scan_tar(io.BytesIO(tar_bytes(src)))
+  self.assertEqual(cnt['sourcePathCandidatesNotRetained'],1)
+  self.assertEqual(rows,[])
+ def test_binary_blob_not_mistaken_for_source_code(self):
+  cnt,fam,rows=scan.scan_tar(io.BytesIO(tar_bytes({'drivers/net/ethernet/intel/vrx518/firmware.bin':b'closed payload'})))
+  self.assertEqual(rows,[])
+  self.assertEqual(cnt['sourcePathCandidatesSeen'],0)
 
 if __name__=='__main__':unittest.main()
