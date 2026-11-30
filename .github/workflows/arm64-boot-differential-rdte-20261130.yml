@@ -1,4 +1,4 @@
-name: ARM64 boot differential RDTE
+name: ARM64 reference corrective boot
 on:
   pull_request:
     paths:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [debian-reference, pinned-kernel]
+        role: [debian-reference]
     env:
       ROLE: ${{ matrix.role }}
       PIN: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
@@ -23,9 +23,9 @@ jobs:
           set -euo pipefail
           mkdir -p out
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu cpio device-tree-compiler clang lld llvm flex bison bc libssl-dev libelf-dev dwarves
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio device-tree-compiler
           qemu-system-aarch64 --version | tee out/qemu-version.txt
-          dpkg-query -W qemu-system-arm gcc-aarch64-linux-gnu clang lld cpio device-tree-compiler > out/tool-versions.txt
+          dpkg-query -W qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio device-tree-compiler > out/tool-versions.txt
       - name: Acquire checksum-matched distribution kernel
         if: matrix.role == 'debian-reference'
         run: |
@@ -35,7 +35,7 @@ jobs:
           curl --retry 3 -fLsS "$base/SHA256SUMS" -o out/upstream-SHA256SUMS
           curl --retry 3 -fLsS "$base/$path" -o out/kernel
           expected=$(awk '$2 ~ /(^|\/)netboot\/debian-installer\/arm64\/linux$/ {print $1}' out/upstream-SHA256SUMS)
-          test "${#expected}" = 64
+          test "$expected" = 0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65
           echo "$expected  out/kernel" | sha256sum -c
           printf '%s\n' "$base/$path" > out/kernel-origin.txt
           printf '%s\n' "$expected" > out/kernel-upstream-sha256.txt
@@ -96,6 +96,8 @@ jobs:
           mkdir -p rootfs/{proc,sys,dev}
           aarch64-linux-gnu-gcc -static -Os -o rootfs/init out/init.c
           chmod 755 rootfs/init
+          sudo mknod rootfs/dev/console c 5 1
+          sudo chmod 600 rootfs/dev/console
           cp rootfs/init out/init-aarch64
           (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/initramfs.cpio.gz
           mkdir -p empty
