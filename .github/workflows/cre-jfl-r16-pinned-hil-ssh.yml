@@ -1,0 +1,43 @@
+name: CRE JFL R16 local owner Nano pinned SSH read-only contract
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r16-pinned-hil-ssh.yml'
+      - 'qualification/cre_jfl_r16/**'
+permissions:
+  contents: read
+jobs:
+  safe-local-pinning-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise actual ephemeral local host-key pin and mocked SSH probe only
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r16/pinned_ssh.py qualification/cre_jfl_r16/test_pinned_ssh.py
+          python3 qualification/cre_jfl_r16/test_pinned_ssh.py > out/pinned-ssh-synthetic-verdict.json
+          cat out/pinned-ssh-synthetic-verdict.json
+          test -s out/pinned-ssh-synthetic-verdict.json
+      - name: Confirm native OpenSSH client parses fail-closed host-key controls without connecting
+        run: |
+          set -euo pipefail
+          ssh -G -F /dev/null \
+            -o StrictHostKeyChecking=yes \
+            -o HostKeyAlias=jfl-nano-synthetic-fixture \
+            -o BatchMode=yes \
+            -o PasswordAuthentication=no \
+            -o UserKnownHostsFile=/tmp/jfl-synthetic-known-hosts \
+            localhost > out/openssh-local-config.txt
+          grep -q '^stricthostkeychecking true$' out/openssh-local-config.txt
+          grep -q '^batchmode yes$' out/openssh-local-config.txt
+          grep -q '^passwordauthentication no$' out/openssh-local-config.txt
+          test -s qualification/cre_jfl_r16/README.md
+      - name: Retain only public synthetic host-key and unit contract verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r16-pinned-ssh-synthetic-contract
+          path: out/
+          retention-days: 7
