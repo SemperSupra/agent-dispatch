@@ -8,7 +8,7 @@ import sys
 
 INPUT_COMMITS={"uboot":"5508406582f6f7120dce0c4b3059819a41788db2",
                "qemu":"1e835d58bbf9ad818047ceba2257f1dcbda3911b"}
-SIZES=(1024,2048)
+SIZES=(512,1024)
 
 def validate(v,size):
     if v.get("schema")!="cre.jfl.post-banner-memory-census/1":
@@ -51,23 +51,23 @@ def main():
             v=json.loads(target.read_text())
             observations[str(size)]=validate(v,size)
             src[size]=v
-        tamper=copy.deepcopy(src[1024])
+        tamper=copy.deepcopy(src[512])
         tamper["source_qemu_commit"]="0"*40
         negative_source=False
         try:
-            validate(tamper,1024)
+            validate(tamper,512)
         except ValueError:
             negative_source=True
-        tamper=copy.deepcopy(src[2048])
+        tamper=copy.deepcopy(src[1024])
         tamper["qmp_memory_size_summary"]={}
         negative_missing=False
         try:
-            validate(tamper,2048)
+            validate(tamper,1024)
         except ValueError:
             negative_missing=True
         if not (negative_source and negative_missing):
             raise ValueError("Negative source/QMP mutation not refused")
-        m1=observations["1024"];m2=observations["2048"]
+        m1=observations["512"];m2=observations["1024"]
         report["observed"]=observations
         report["negative_source_substitution_refused"]=True
         report["negative_absent_qmp_memory_refused"]=True
