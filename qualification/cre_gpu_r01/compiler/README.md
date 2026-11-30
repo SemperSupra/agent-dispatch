@@ -4,31 +4,15 @@
 
 ## Reproduce
 
-Use Linux with GCC, G++, Meson, Ninja, Python with Mako and `distutils` compatibility, Flex, Bison, GNU M4, curl, and a source-built `envydis` from envytools revision `f102b82381f3f11cee113d16374c87091db039d9`. The sibling ISA qualification shows how to build the disassembler from that revision and verifies its source archive hash. [ISA source check](../isa/check_encodings.py)
-
-Run from this directory, with `envydis` on `PATH`.
+Use Linux with GCC, G++, Meson, Ninja, Python 3.12 with Mako and `distutils` compatibility, Flex, Bison, GNU M4, curl, and Go with race-detector support. Run from the repository root with a new evidence directory.
 
 ```sh
-set -eu
-scratch=$(mktemp -d)
-pin=5a5afc2bae8b55409ab36ba45be63fcb73f68993
-printf 'Evidence directory %s\n' "$scratch"
-curl -fsSL --max-time 60 "https://codeload.github.com/devkitPro/uam/tar.gz/$pin" \
-  -o "$scratch/uam.tar.gz"
-printf '%s  %s\n' \
-  179a9485689d7fa4e1e0e6adc5bc2de279572588e88b5394370458c026348a50 \
-  "$scratch/uam.tar.gz" | sha256sum -c -
-mkdir "$scratch/src"
-tar -xzf "$scratch/uam.tar.gz" --strip-components=1 -C "$scratch/src"
-meson setup "$scratch/build" "$scratch/src" --buildtype=release
-meson compile -C "$scratch/build"
-"$scratch/build/uam" -s comp -r "$scratch/witness.bin" \
-  -t "$scratch/witness.tgsi" -o "$scratch/witness.dksh" witness.comp
-envydis -m gm107 -i -n "$scratch/witness.bin" > "$scratch/witness.disasm"
-sha256sum witness.comp "$scratch/witness.bin" "$scratch/witness.disasm"
+python3 qualification/cre_gpu_r01/compiler/check_witness.py /tmp/maxwell-witness-evidence
 ```
 
-Inspect the disassembly for a plain register-form `IADD` between the load and store sequence. Record its byte offset, word, and all three register operands. Scheduling words occupy the first slot of each 32-byte bundle. The full shader includes memory instructions outside the current single-instruction emulator. Preserve its complete raw code and disassembly alongside the extracted instruction witness.
+The script verifies both source archive hashes before building UAM and envytools in scratch. It checks that two compilations agree byte for byte, then requires exactly one plain register-form `IADD` in the independent disassembly. It compares the reported offset and word with the raw code and exercises those exact eight bytes against the existing Go emulator. The output directory retains the compiler outputs, build logs, model test log, and `receipt.json`. A passing receipt is written only after the race test succeeds.
+
+The [Ubuntu 24.04 qualification workflow](../../../.github/workflows/cre-gpu-uam-witness.yml) runs the same script on pull requests and retains the evidence for seven days.
 
 ## Observed result
 
