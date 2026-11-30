@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           cd qualification/mesh_v87_public_schema
           python3 -m unittest -v test_inspect_schema.py
-          python3 -m py_compile inspect_schema.py test_inspect_schema.py
+          python3 -m py_compile inspect_schema.py test_inspect_schema.py validate_vendor.py
   vendor-schema:
     needs: contract
     runs-on: ubuntu-24.04
@@ -58,6 +58,26 @@ jobs:
           assert doc["configurationMutationAuthority"] == "NONE"
           print("PUBLIC_SCHEMA_FIELDS_PASS", doc["sourceSha256"], doc["sourceBytes"])
           PY
+      - name: Independently validate synthetic instances against actual AVM Draft-07 JSON Schema
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/mesh-schema-venv"
+          "$RUNNER_TEMP/mesh-schema-venv/bin/pip" --disable-pip-version-check install --quiet 'jsonschema==4.26.0'
+          "$RUNNER_TEMP/mesh-schema-venv/bin/python" \
+            qualification/mesh_v87_public_schema/validate_vendor.py \
+            "$RUNNER_TEMP/cre-mesh-public/source.json" \
+            "$RUNNER_TEMP/cre-mesh-public/instance-receipt.json" \
+            "$(git rev-parse HEAD)"
+          "$RUNNER_TEMP/mesh-schema-venv/bin/python" - "$RUNNER_TEMP/cre-mesh-public/instance-receipt.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert d["schemaPassed"] is True and d["liveRouterData"] is False
+          assert d["extractedVendorSchemaPublished"] is False
+          assert d["mutationAuthority"] == "NONE"
+          print("MESH_INSTANCE_CONTRACT",d["emptyTopologyAccepted"],
+                d["wrongVersionRejected"],d["oneSyntheticNodeAccepted"],
+                d["syntheticInterfaceConformance"],d["syntheticLinkConformance"])
+          PY
       - name: Upload bounded fact-only receipt, not downloaded vendor schema
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -68,4 +88,4 @@ jobs:
           retention-days: 7
       - name: Destroy temporary vendor schema bytes
         if: always()
-        run: rm -rf "$RUNNER_TEMP/cre-mesh-public"
+        run: rm -rf "$RUNNER_TEMP/cre-mesh-public" "$RUNNER_TEMP/mesh-schema-venv"
