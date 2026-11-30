@@ -37,7 +37,7 @@ jobs:
                       break
           revision=pathlib.Path("linux-revision.txt").read_text().strip()
           positive=all(any(x["type"]==".dts" for x in v) for v in groups.values())
-          negative=not any(x["path"].endswith("/not-a-real-jetson-board.dts") for v in groups.values())
+          negative=not any(x["path"].endswith("/not-a-real-jetson-board.dts") for v in groups.values() for x in v)
           verdict={"schema":"cre.jfl.f0/1","source":"torvalds/linux","tag":"v6.12","revision":revision,"fidelity":"F0_SOURCE_INVENTORY_ONLY","qemu_model_verified":False,"physical_firmware_executed":False,"physical_loadability_verified":False,"boards":{k:{"source_count":len(v),"board_dts_count":sum(x["type"]==".dts" for x in v)} for k,v in groups.items()},"positive_check":positive,"negative_control":negative,"pass":positive and negative}
           pathlib.Path("out/source-manifest.json").write_text(json.dumps({"schema":"cre.jfl.source-manifest/1","source":"torvalds/linux","revision":revision,"groups":groups},indent=2)+"\n")
           pathlib.Path("out/verdict.json").write_text(json.dumps(verdict,indent=2)+"\n")
