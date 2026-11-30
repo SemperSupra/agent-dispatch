@@ -38,7 +38,8 @@ def sha(path):
 def trial():
     command=[str(QEMU),"-machine","tegrax1","-m","1024",
              "-audio","driver=none","-nodefaults","-display","none",
-             "-serial","none","-monitor","none","-S","-qtest","stdio"]
+             "-serial","none","-monitor","none","-d","guest_errors",
+             "-D","out/gpu-guest-errors.log","-S","-qtest","stdio"]
     proc=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE,text=True,bufsize=1)
     events=[]
@@ -118,7 +119,12 @@ def trial():
         final=rd(SYNCPOINT)
         gp_get=rd(USERD_GP_GET)
         if final!=initial+1:
-            raise RuntimeError("GPFIFO did not increment host1x syncpoint: before=%#x final=%#x userd_get=%#x userd_put=%#x ccsr=%#x bar1=%#x"%(initial,final,gp_get,rd(USERD_GP_PUT),rd(CCSR),rd(BAR1_BASE_REGISTER)))
+            # Control probe: direct Host1x syncpoint CPU increment. If it works,
+            # the unsatisfied result is upstream in GPU channel/GMMU/command decoding.
+            direct_before=rd(SYNCPOINT)
+            wr(0x50000000+0xF60,0x2)
+            direct_after=rd(SYNCPOINT)
+            raise RuntimeError("GPU FIFO missing host1x effect: before=%#x gpu_final=%#x direct_before=%#x direct_after=%#x userd_get=%#x userd_put=%#x ccsr=%#x bar1=%#x"%(initial,final,direct_before,direct_after,gp_get,rd(USERD_GP_PUT),rd(CCSR),rd(BAR1_BASE_REGISTER)))
         if gp_get!=1:
             raise RuntimeError("GPFIFO consumption index mismatch: "+hex(gp_get))
         result={
@@ -166,9 +172,11 @@ def main():
     }
     OUT.joinpath("verdict.json").write_text(json.dumps(verdict,indent=2)+"\n")
     trace=json.loads(OUT.joinpath("qtest-gpfifo-trace.json").read_text())
+    extra=OUT.joinpath("gpu-guest-errors.log")
     print(json.dumps({"pass":verdict["pass"],"fidelity":verdict["fidelity"],"trial":trial_result,
-                      "stderr_tail":trace.get("stderr_tail","")[-2500:],
-                      "last_qtest_events":trace.get("events",[])[-18:]},indent=2))
+                      "gpu_guest_error_log":extra.read_text(errors="replace")[-2800:] if extra.exists() else "MISSING",
+                      "stderr_tail":trace.get("stderr_tail","")[-1200:],
+                      "last_qtest_events":trace.get("events",[])[-12:]},indent=2))
     if not verdict["pass"]:sys.exit(1)
 
 if __name__=="__main__":
