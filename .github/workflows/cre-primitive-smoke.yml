@@ -42,3 +42,41 @@ jobs:
         if: always()
         run: |
           timeout 60 python3 qualification/cre/primitive_smoke/protector.py
+  sealed-input:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: "off"
+      GOSUMDB: "off"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and exercise real sealed descriptor transfer
+        working-directory: qualification/cre/primitive_smoke/sealed
+        run: |
+          test "$(id -u)" -ne 0
+          uname -r
+          go version
+          sha256sum *.go go.mod
+          timeout 180 go test -race -count=2 -v ./...
+          timeout 60 go vet ./...
+          GOOS=windows GOARCH=amd64 timeout 60 go build ./...
+  image-cow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision ordinary QEMU image tools if absent
+        run: |
+          if ! command -v qemu-img >/dev/null || ! command -v qemu-io >/dev/null; then
+            timeout 120 sudo apt-get update -qq
+            timeout 120 sudo apt-get install -y --no-install-recommends qemu-utils
+          fi
+      - name: Exercise disposable virtual disk writes
+        run: |
+          test "$(id -u)" -ne 0
+          timeout 120 python3 qualification/cre/primitive_smoke/storage.py
