@@ -70,7 +70,8 @@ static void cre_asc_lab_init(MachineState *machine)
     cpu_mips_irq_init_cpu(cpu);
     cpu_mips_clock_init(cpu);
     memory_region_add_subregion(get_system_memory(), 0, machine->ram);
-    memory_region_init_rom(bios, OBJECT(machine), "cre-asc-lab.bios",
+    /* Migratable ROM ownership requires a DeviceState or NULL. */
+    memory_region_init_rom(bios, NULL, "cre-asc-lab.bios",
                            0x10000, &error_fatal);
     memory_region_add_subregion(get_system_memory(), 0x1fc00000, bios);
     if (!machine->firmware ||
