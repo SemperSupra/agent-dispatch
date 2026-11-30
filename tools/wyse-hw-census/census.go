@@ -36,6 +36,8 @@ type Snapshot struct {
 	CPUFreqGovernor string `json:"cpu_governor,omitempty"`
 	MaxThermalC     int    `json:"max_reported_thermal_c,omitempty"`
 	EMMCBlockCount  int    `json:"emmc_block_count"`
+	RemovableMMCCandidates int `json:"removable_mmc_candidate_count"`
+	UnknownMMCCandidates int `json:"unknown_mmc_candidate_count"`
 	SATACandidates  int    `json:"sata_candidate_count"`
 	USBScsiCount    int    `json:"usb_scsi_count"`
 	UnknownScsi     int    `json:"unknown_scsi_count"`
@@ -124,8 +126,23 @@ func Collect(root string) (Snapshot,error) {
 	}
 	s.IOMMUGroups=len(glob(join(root,"sys","kernel","iommu_groups","*")))
 	s.RenderNodes=len(glob(join(root,"sys","class","drm","renderD*")))
+	// A /sys/block/mmcblk* name is not evidence of eMMC: removable SD
+	// cards use the same block-device prefix. Read only non-sensitive sysfs
+	// media type and removable state, and treat missing/contradictory values
+	// as unknown rather than inferring a safe internal recovery disk.
 	for _,x:=range glob(join(root,"sys","block","mmcblk*")) {
-		if !strings.Contains(filepath.Base(x),"boot") && !strings.Contains(filepath.Base(x),"rpmb") {s.EMMCBlockCount++}
+		base:=filepath.Base(x)
+		if strings.Contains(base,"boot") || strings.Contains(base,"rpmb") {continue}
+		kind:=strings.ToUpper(trimmed(filepath.Join(x,"device","type")))
+		removable:=trimmed(filepath.Join(x,"removable"))
+		switch {
+		case kind=="MMC" && removable=="0":
+			s.EMMCBlockCount++
+		case (kind=="SD" || kind=="SDIO") && removable=="1":
+			s.RemovableMMCCandidates++
+		default:
+			s.UnknownMMCCandidates++
+		}
 	}
 	for _,x:=range glob(join(root,"sys","block","sd*")) {
 		ln,err:=os.Readlink(filepath.Join(x,"device"))
