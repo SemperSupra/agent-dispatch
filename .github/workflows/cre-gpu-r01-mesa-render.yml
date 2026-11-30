@@ -1,0 +1,60 @@
+name: CRE GPU R01 Mesa software raster differential
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-mesa-render.yml'
+      - 'qualification/cre_gpu_r01/mesa/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu-mesa-raster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire public Mesa OSMesa software raster library
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libosmesa6-dev
+      - name: Compile real OSMesa/OpenGL CPU software draw
+        run: |
+          set -euo pipefail
+          mkdir -p out/mesa
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
+            qualification/cre_gpu_r01/mesa/triangle_osmesa.c -lOSMesa -lm -o out/mesa/mesa-triangle-bin
+          cc --version | head -1 > out/mesa/build.txt
+          dpkg-query -W libosmesa6-dev libosmesa6 >> out/mesa/build.txt
+          sha256sum out/mesa/mesa-triangle-bin >> out/mesa/build.txt
+      - name: Render actual 128x96 pixels without a physical GPU
+        run: |
+          set -euo pipefail
+          out/mesa/mesa-triangle-bin out/mesa/triangle-mesa.ppm out/mesa/renderer.txt
+          test -s out/mesa/triangle-mesa.ppm
+          grep -Ei 'llvmpipe|softpipe' out/mesa/renderer.txt
+      - name: Independently verify all core pixels and falsification controls
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r01/mesa/verify_mesa.py out/mesa
+          test -s out/mesa/triangle-mesa.png
+          test -s out/mesa/independent-verdict.json
+      - name: Retain provenance and artifact digests
+        if: always()
+        run: |
+          mkdir -p out/mesa
+          printf 'repository=%s\nref=%s\nsha=%s\nrun=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" > out/mesa/runner-identity.txt
+          find out/mesa -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > out/mesa/file-sha256.txt
+          cat out/mesa/file-sha256.txt
+      - name: Retain actual software-rendered image and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-mesa-software-raster
+          path: out/mesa/
+          retention-days: 7
+          if-no-files-found: warn
