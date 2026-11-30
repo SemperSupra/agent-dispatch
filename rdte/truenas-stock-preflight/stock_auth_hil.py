@@ -80,6 +80,49 @@ class StockRPC:
         raise HILBoundary("rpc_timeout_uncertain")
 
 
+def empty_native_role_set(value):
+    """Strict stock TrueNAS EJSON set encoding; no arbitrary mapping accepted."""
+    return (
+        (isinstance(value, list) and len(value) == 0)
+        or (isinstance(value, dict)
+            and len(value) == 1
+            and "$set" in value
+            and isinstance(value["$set"], list)
+            and len(value["$set"]) == 0)
+    )
+
+
+def observed_role_shape(value):
+    """Bounded structural-only witness; never serialize role keys or values."""
+    result = {"container_type": type(value).__name__, "explicitly_empty": False}
+    if isinstance(value, list):
+        result["container_count"] = min(len(value), 256)
+        result["explicitly_empty"] = len(value) == 0
+    elif isinstance(value, dict):
+        result["container_count"] = min(len(value), 256)
+        result["explicitly_empty"] = len(value) == 0
+        # Distinguish an actual map from a nested JSON set envelope without
+        # ever publishing string keys, role names or authorization payloads.
+        result["inner_types"] = sorted(
+            {type(item).__name__ for item in value.values()}
+        )[:8]
+        result["empty_nested_sequences"] = sum(
+            isinstance(item, (list, tuple, set, dict)) and len(item) == 0
+            for item in value.values()
+        )
+        result["nonempty_nested_sequences"] = sum(
+            isinstance(item, (list, tuple, set, dict)) and len(item) != 0
+            for item in value.values()
+        )
+        result["known_set_envelope"] = (
+            len(value) == 1
+            and next(iter(value), None) in ("__set__", "$set", "set", "items")
+            and isinstance(next(iter(value.values()), None), (list, tuple))
+            and len(next(iter(value.values()), [])) == 0
+        )
+    return result
+
+
 def test_stock_host_login(port, pinned_fingerprint):
     """Apply at most once; all mutation confined to throwaway guest."""
     receipt = {
@@ -186,11 +229,27 @@ def test_stock_host_login(port, pinned_fingerprint):
                         if isinstance(info, dict):
                             receipt["identity_is_local"] = bool(info.get("local"))
                             receipt["principal_has_native_uid"] = isinstance(info.get("pw_uid"), int)
-                            privilege_info = info.get("privilege") or {}
-                            receipt["session_management_roles_empty"] = (
-                                isinstance(privilege_info, dict)
-                                and privilege_info.get("roles") == []
+                            privilege_info = info.get("privilege")
+                            # Only expose static schema/type/count, NEVER role
+                            # values, account names, native IDs or raw API data.
+                            receipt["login_ex_privilege_shape"] = (
+                                type(privilege_info).__name__
                             )
+                            if isinstance(privilege_info, dict):
+                                roles = privilege_info.get("roles")
+                                receipt["login_ex_roles_present"] = "roles" in privilege_info
+                                receipt["login_ex_roles_type"] = type(roles).__name__
+                                receipt["login_ex_roles_count"] = len(roles) if isinstance(roles, (list, tuple, set)) else None
+                                receipt["login_ex_role_container"] = observed_role_shape(roles)
+                                receipt["session_management_roles_empty"] = (
+                                    empty_native_role_set(roles)
+                                )
+                                receipt["login_ex_allowlist_empty"] = (
+                                    isinstance(privilege_info.get("allowlist"), list)
+                                    and len(privilege_info["allowlist"]) == 0
+                                )
+                                receipt["login_ex_web_shell_denied"] = privilege_info.get("web_shell") is False
+                                receipt["login_ex_webui_access_denied"] = privilege_info.get("webui_access") is False
                         for method, params in (
                             ("user.query", ([],)),
                             ("privilege.query", ([],)),
@@ -204,6 +263,24 @@ def test_stock_host_login(port, pinned_fingerprint):
                         try:
                             me = rpc_user.call("auth.me")
                             receipt["self_service_auth_me"] = "ALLOWED" if me is not None else "EMPTY"
+                            if isinstance(me, dict):
+                                privilege_me = me.get("privilege")
+                                receipt["auth_me_privilege_shape"] = type(privilege_me).__name__
+                                if isinstance(privilege_me, dict):
+                                    me_roles = privilege_me.get("roles")
+                                    receipt["auth_me_roles_present"] = "roles" in privilege_me
+                                    receipt["auth_me_roles_type"] = type(me_roles).__name__
+                                    receipt["auth_me_roles_count"] = len(me_roles) if isinstance(me_roles, (list, tuple, set)) else None
+                                    receipt["auth_me_role_container"] = observed_role_shape(me_roles)
+                                    receipt["auth_me_roles_empty"] = (
+                                        empty_native_role_set(me_roles)
+                                    )
+                                    receipt["auth_me_allowlist_empty"] = (
+                                        isinstance(privilege_me.get("allowlist"), list)
+                                        and len(privilege_me["allowlist"]) == 0
+                                    )
+                                    receipt["auth_me_web_shell_denied"] = privilege_me.get("web_shell") is False
+                                    receipt["auth_me_webui_access_denied"] = privilege_me.get("webui_access") is False
                         except APIRefusal:
                             receipt["self_service_auth_me"] = "DENIED"
                         try:
@@ -249,6 +326,13 @@ def test_stock_host_login(port, pinned_fingerprint):
             and receipt.get("principal_has_native_uid") is True
             and receipt.get("privilege_readback_empty_roles") is True
             and receipt.get("session_management_roles_empty") is True
+            and receipt.get("auth_me_roles_empty") is True
+            and receipt.get("login_ex_allowlist_empty") is True
+            and receipt.get("auth_me_allowlist_empty") is True
+            and receipt.get("login_ex_web_shell_denied") is True
+            and receipt.get("login_ex_webui_access_denied") is True
+            and receipt.get("auth_me_web_shell_denied") is True
+            and receipt.get("auth_me_webui_access_denied") is True
             and receipt.get("before_privilege_wrong_password_denied") is True
             and receipt.get("after_privilege_wrong_password_denied") is True
             and len(receipt["permission_negative"]) == 3
@@ -303,3 +387,29 @@ def test_stock_host_login(port, pinned_fingerprint):
                        "semantic_auth_policy": "FAIL", "cleanup": "GUEST_DISK_TEARDOWN_REQUIRED"}
         admin_password = user_password = None
     return receipt
+
+def selftest_role_shape():
+    """Pure, fake-data-only contract; no QEMU, API calls or credentials."""
+    cases = (
+        ([], True),
+        ({}, False),
+        (["READONLY_ADMIN"], False),
+        ({"READONLY_ADMIN": True}, False),
+        ({"$set": []}, True),
+        ({"$set": ["READONLY_ADMIN"]}, False),
+        ({"$set": [], "unexpected": []}, False),
+        ({"$set": {}}, False),
+        ({"$set": None}, False),
+        ({"items": []}, False),
+        (None, False),
+    )
+    for value, expected in cases:
+        if empty_native_role_set(value) is not expected:
+            raise HILBoundary("role_ejson_decoder_selftest_fail")
+    return {"schema": "public.truenas-role-shape-selftest/v1",
+            "pure_synthetic_data": True, "case_count": len(cases),
+            "result": "PASS"}
+
+
+if __name__ == "__main__":
+    print(json.dumps(selftest_role_shape(), sort_keys=True))
