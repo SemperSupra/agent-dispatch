@@ -1,0 +1,36 @@
+name: CRE WRT R15 actual target Linux ARM driver ELF recovery
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r15-module-elf.yml'
+      - 'qualification/cre_wrt_r15/modules/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  target-arm-modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install GNU ARM binutils and squashfs tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-linux-gnueabi squashfs-tools
+      - name: Inspect four real WRT3200 ARM driver ELF binaries in pinned OpenWrt rootfs
+        env:
+          CRE_MODULE_EVIDENCE: ${{ runner.temp }}/cre-wrt-r15-modules
+        run: timeout 300 python3 qualification/cre_wrt_r15/modules/elf_inventory.py
+      - name: Publish only ELF metadata and code-section hashes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r15-actual-arm-module-symbols
+          path: ${{ runner.temp }}/cre-wrt-r15-modules/real-arm-modules.json
+          retention-days: 7
+          if-no-files-found: warn
