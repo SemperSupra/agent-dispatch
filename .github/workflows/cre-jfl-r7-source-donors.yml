@@ -1,0 +1,56 @@
+name: CRE JFL R7 open firmware source-donor audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r7-source-donors.yml'
+      - 'qualification/cre_jfl_r7/open_donor_census.py'
+permissions:
+  contents: read
+jobs:
+  source-provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: hekate
+            repo: CTCaer/hekate
+            commit: 8e1392df4569ac501a115867056b13c361429e9e
+          - role: atmosphere
+            repo: Atmosphere-NX/Atmosphere
+            commit: 3e8915011e1de89f595462d929c1cc3294470896
+          - role: edk2
+            repo: NVIDIA/edk2-nvidia
+            commit: cb638768ec174bb2041f87569409c53e4af4292e
+          - role: uboot
+            repo: u-boot/u-boot
+            commit: 5508406582f6f7120dce0c4b3059819a41788db2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact source commit using blobless tree transport
+        env:
+          DONOR_REPO: ${{ matrix.repo }}
+          DONOR_PIN: ${{ matrix.commit }}
+        run: |
+          set -euo pipefail
+          git init -q donor
+          git -C donor remote add origin "https://github.com/${DONOR_REPO}.git"
+          git -C donor fetch -q --depth=1 --filter=blob:none origin "$DONOR_PIN"
+          git -C donor update-ref refs/heads/pinned FETCH_HEAD
+          git -C donor symbolic-ref HEAD refs/heads/pinned
+          test "$(git -C donor rev-parse HEAD)" = "$DONOR_PIN"
+      - name: Verify licensing and low-level source code by exact hashes
+        env:
+          ROLE: ${{ matrix.role }}
+        run: |
+          set -euo pipefail
+          mkdir -p "out/${ROLE}"
+          python3 qualification/cre_jfl_r7/open_donor_census.py --role "$ROLE" --root donor --out "out/${ROLE}"
+          test -s "out/${ROLE}/donor-source-manifest.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r7-donor-${{ matrix.role }}
+          path: out/
+          retention-days: 7
