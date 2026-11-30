@@ -1,0 +1,30 @@
+name: CRE JFL R2 QEMU UART MMIO gap witness
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r2-qemu-uart.yml'
+      - 'qualification/cre_jfl_r2/qemu_uart_witness.py'
+permissions:
+  contents: read
+jobs:
+  native-qtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native QEMU and DTB tooling on public runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm device-tree-compiler
+      - name: Capture native MMIO and missing Tegra210 model
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r2/qemu_uart_witness.py
+          test -s out/verdict.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r2-qemu-uart-witness
+          path: out/
+          retention-days: 7
