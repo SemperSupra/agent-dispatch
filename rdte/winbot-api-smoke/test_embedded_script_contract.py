@@ -70,5 +70,15 @@ class WindowsHostScriptContract(unittest.TestCase):
         self.assertLess(s.index("[string]$DrainSha256,"), s.index("function Assert-ExactHash"))
 
 
+    def test_single_complete_host_script_with_no_duplicate_suffix(self):
+        s = SCRIPT.read_text()
+        marker = "Write-Output 'WINBOT_EMBEDDED_RUNTIME_WINDOWS_HOST_PASS_NOT_GUEST'"
+        self.assertEqual(s.count(marker), 1)
+        self.assertEqual(s.count('function Assert-ExactHash {'), 1)
+        self.assertEqual(s.count('Set-StrictMode -Version Latest'), 1)
+        self.assertTrue(s.rstrip().endswith(marker))
+        self.assertNotIn('\n)][string]$DrainSha256,', s)
+
+
 if __name__ == '__main__':
     unittest.main()
