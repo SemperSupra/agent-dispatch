@@ -64,7 +64,7 @@ try:
             q.expect(r"#", timeout=45)
         elif n != 0:
             raise RuntimeError(f"guest did not reach shell: pattern={n}; tail={q.before[-500:]}")
-        q.sendline("modprobe e1000 2>/dev/null || true; ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0 2>/dev/null || true; mkdir -p /www; echo CRE-WRT-QEMU-TCP-OBSERVATORY-20261130 >/www/index.html; busybox httpd -p 8080 -h /www; echo CRE_READY")
+        q.sendline("modprobe e1000 2>/dev/null || true; ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0 2>/dev/null || true; busybox nc -l -p 8080 -e /bin/cat >/tmp/nc.log 2>&1 & echo CRE_READY")
         q.expect("CRE_READY", timeout=35)
         q.expect(r"#", timeout=35)
         got = None
@@ -77,7 +77,7 @@ try:
             except Exception as e:
                 err = repr(e)
                 time.sleep(1)
-        report["observations"]["tcp_payload_matches"] = got is not None and MARKER in got
+        report["observations"]["tcp_payload_matches"] = got == MARKER
         report["observations"]["response_sha256"] = hashlib.sha256(got).hexdigest() if got else None
         report["observations"]["attempts"] = attempt + 1
         if got is None:
