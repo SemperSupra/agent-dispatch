@@ -59,10 +59,11 @@ jobs:
           test -s out/compat.patch
           printf '%s\n' 'Source-built kernel with generic ARM64 defconfig, explicit virtual-platform options, disabled cgroups for the minimal Linux boot only, and recorded minimal scheduler include compatibility patch. This cannot qualify Android or vendor cgroup behavior. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
-          upstream/scripts/config --file upstream/.config -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE -e PROC_FS -e SYSFS -e BINFMT_ELF -e ARM_PSCI_FW -e POWER_RESET -e POWER_RESET_SYSCON -d MODULE_SIG -d WERROR -d CGROUPS --set-str SYSTEM_TRUSTED_KEYS ""
+          upstream/scripts/config --file upstream/.config -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE -e PROC_FS -e SYSFS -e BINFMT_ELF -e ARM_PSCI_FW -e POWER_RESET -e POWER_RESET_SYSCON -d MODULE_SIG -d WERROR -d SCHED_AUTOGROUP -d CGROUPS --set-str SYSTEM_TRUSTED_KEYS ""
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang olddefconfig >> out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
           cp upstream/.config out/kernel.config
-          grep -Fx '# CONFIG_CGROUPS is not set' out/kernel.config
+          git -C upstream grep -n -E 'select[[:space:]]+CGROUPS([[:space:]]|$)' -- '*Kconfig*' > out/cgroup-selectors.txt || true
+          grep -Fx '# CONFIG_CGROUPS is not set' out/kernel.config || { grep -E 'CONFIG_.*CGROUP|CONFIG_SCHED_AUTOGROUP' out/kernel.config; cat out/cgroup-selectors.txt; exit 2; }
           set +e
           timeout 32m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang -j"$(nproc)" Image > out/build.log 2>&1
           rc=$?
