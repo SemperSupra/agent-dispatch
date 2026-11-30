@@ -1,0 +1,126 @@
+name: ARM64 boot shared memory RDTE
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-boot-shared-memory-rdte-20261130.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Acquire exact public artifacts and driver source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/soc/qcom/cmd-db.c -o out/cmd-db.c
+          test "$(git hash-object out/cmd-db.c)" = 56357c1d10b6a439b10aaa9d7fdfb8df600fed3f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler
+          qemu-system-aarch64 --version > out/qemu-version.txt
+      - name: Construct explicitly synthetic inputs and reserved-memory reference DTB
+        run: |
+          set -euo pipefail
+          qemu-system-aarch64 -machine virt,gic-version=3,virtualization=on,dumpdtb=out/reference.dtb -cpu cortex-a57 -smp 6 -m 8192 -display none -monitor none -nic none > out/dump.log 2>&1
+          cp out/reference.dtb out/shared-memory-reference.dtb
+          fdtput -p -c out/shared-memory-reference.dtb /reserved-memory/aop-cmd-db-test@81c60000
+          fdtput -t x out/shared-memory-reference.dtb /reserved-memory '#address-cells' 2
+          fdtput -t x out/shared-memory-reference.dtb /reserved-memory '#size-cells' 2
+          fdtput out/shared-memory-reference.dtb /reserved-memory ranges
+          fdtput -t x out/shared-memory-reference.dtb /reserved-memory/aop-cmd-db-test@81c60000 reg 0 81c60000 0 20000
+          fdtput out/shared-memory-reference.dtb /reserved-memory/aop-cmd-db-test@81c60000 no-map
+          python3 - <<'PY'
+          import pathlib,re,struct,subprocess,json
+          o=pathlib.Path('out')
+          reg=subprocess.check_output(['fdtget','-t','x','board/eureka.dtb','/reserved-memory/aop_cmd_db_region@81c60000','reg'],text=True).split()
+          assert [int(x,16) for x in reg]==[0,0x81c60000,0,0x20000],reg
+          s=(o/'cmd-db.c').read_text()
+          m=re.search(r'CMD_DB_MAGIC\[\]\s*=\s*\{([^}]+)\}',s)
+          magic=bytes(int(x.strip(),16) for x in m.group(1).split(','))
+          assert magic==bytes.fromhex('db30030c')
+          # Format-derived, deliberately empty fixture; no authentic vendor database/resource contents.
+          valid=struct.pack('<I',1)+magic+bytes(136)
+          bad=struct.pack('<I',1)+b'BAD!'+bytes(136)
+          (o/'synthetic-empty-header.bin').write_bytes(valid)
+          (o/'synthetic-invalid-header.bin').write_bytes(bad)
+          (o/'fixture.json').write_text(json.dumps({'address':0x81c60000,'reservation_size':0x20000,'magic':magic.hex(),'header_bytes':len(valid),'resources':0,'scope':'synthetic header only; no vendor resource database or driver readiness claim'},indent=2)+'\n')
+          PY
+      - name: Observe actual physical-memory bytes, reset replay and guest boot
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,subprocess,socket,json,time,hashlib
+          o=pathlib.Path('out');rows=[]
+          good=(o/'synthetic-empty-header.bin').read_bytes()
+          bad=(o/'synthetic-invalid-header.bin').read_bytes()
+          for name,fixture,expect in [('zero',None,bytes(len(good))),('malformed','synthetic-invalid-header.bin',bad),('empty-synthetic','synthetic-empty-header.bin',good),('empty-repeat','synthetic-empty-header.bin',good)]:
+              sock=pathlib.Path('qmp-'+name+'.sock')
+              args=['qemu-system-aarch64','-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-serial','file:out/'+name+'.serial','-nic','none','-no-reboot','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','out/shared-memory-reference.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              if fixture:args+=['-device','loader,file=out/'+fixture+',addr=0x81c60000,force-raw=on']
+              events=[];r={'name':name,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,stdout=err,stderr=err)
+                  try:
+                      for _ in range(150):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              v=json.loads(raw);events.append(v);return v
+                          recv()
+                          def cmd(op,arguments=None):
+                              q={'execute':op}
+                              if arguments is not None:q['arguments']=arguments
+                              f.write((json.dumps(q)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if 'return' in z or 'error' in z:return z
+                          assert 'return' in cmd('qmp_capabilities')
+                          assert not cmd('query-status')['return']['running']
+                          def dump(label):
+                              dest=(o/(name+'-'+label+'.bin')).resolve()
+                              ret=cmd('pmemsave',{'val':0x81c60000,'size':len(good),'filename':str(dest)})
+                              assert 'return' in ret,ret
+                              return dest.read_bytes()
+                          before=dump('before')
+                          assert 'return' in cmd('system_reset')
+                          after=dump('after-reset')
+                          r.update({'before_sha256':hashlib.sha256(before).hexdigest(),'after_sha256':hashlib.sha256(after).hexdigest(),'bytes_match':before==expect==after,'magic_observed':before[4:8].hex(),'synthetic_magic_match':before[4:8]==good[4:8]})
+                          assert 'return' in cmd('cont')
+                      r['exit']=p.wait(timeout=45)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              serial=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              r['ready']='RDTE_INIT_READY' in serial and 'Power down' in serial
+              r['pass']=r.get('exit')==0 and r['ready'] and r.get('bytes_match') is True and r.get('synthetic_magic_match')==(name.startswith('empty'))
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'shared-memory-results.json').write_text(json.dumps({'cases':rows,'scope':'actual QEMU memory readback and generic guest boot; no Qualcomm driver invocation, authentic firmware resource contents, or stock board readiness'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-boot-shared-memory-rdte
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
