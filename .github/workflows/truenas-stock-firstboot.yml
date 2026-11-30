@@ -1,21 +1,22 @@
-name: TrueNAS 25.10.8 isolated localhost Web UI reachability witness
+name: Stock TrueNAS 25.10.8 synthetic local identity and zero-role auth HIL
 
 on:
   pull_request:
-    branches: [exp/truenas25-installed-disk-firstboot-20261129]
+    branches: [exp/truenas25-zero-role-structure-r02-20261130]
     paths:
       - '.github/workflows/truenas-stock-firstboot.yml'
       - 'rdte/truenas-stock-preflight/stock_first_boot.py'
+      - 'rdte/truenas-stock-preflight/stock_auth_hil.py'
 
 permissions:
   contents: read
 
 concurrency:
-  group: truenas-restricted-webui-${{ github.head_ref || github.ref_name }}
+  group: truenas-stock-synthetic-auth-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
-  restricted-webui:
+  synthetic-auth-hil:
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     steps:
@@ -29,15 +30,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m py_compile stock_first_boot.py root_kvm.py
+          python3 -m py_compile stock_first_boot.py stock_auth_hil.py root_kvm.py
+          node --check browser_capture.cjs
           sudo -n python3 -B root_kvm.py
       - name: Install QEMU from stock public Ubuntu packages
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
-      - name: Actual stock ISO install and loopback-forward-only Web UI probe
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3-websocket
+          sudo -n python3 -c 'import websocket; assert callable(websocket.create_connection)'
+      - name: Pin public Playwright driver against existing hosted Chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix rdte/truenas-stock-preflight install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          node -e 'require("./rdte/truenas-stock-preflight/node_modules/playwright-core")'
+      - name: Actual stock guest bootstrap + synthetic local auth/role denial
         working-directory: rdte/truenas-stock-preflight
         shell: bash
         run: |
@@ -47,9 +56,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: truenas25-10-8-restricted-webui
+          name: truenas25-10-8-synthetic-host-auth
           path: |
             rdte/truenas-stock-preflight/results/stock-auth-method-report.json
             rdte/truenas-stock-preflight/results/truenas25.10.8-stock-disk-firstboot-*.png
+            rdte/truenas-stock-preflight/results/truenas25.10.8-bootstrap-login-readonly.png
           if-no-files-found: error
           retention-days: 7
