@@ -104,6 +104,9 @@ def analyze(name,path,data):
                 "text_symbol_count":len(entries),
                 "source_relevant_symbol_count":len(selected),
                 "source_relevant_symbol_examples":selected[:45],
+                "defined_text_symbol_examples":entries[:60],
+                "defined_symbol_first_names":[line.split()[-1] for line in sym.splitlines() if line.split()][:35],
+                "source_symbol_mapping_state":"UNQUALIFIED" if not selected else "CANDIDATE_NAME_ONLY",
                 "readelf_identity":next((s.strip() for s in identity.splitlines() if "Machine:" in s),None),
                 "provenance_warning":"Relocatable module code is not loaded runtime virtual addresses and is not exact upstream v6.12 source equivalence."}
     finally:
