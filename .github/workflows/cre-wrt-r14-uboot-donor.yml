@@ -22,13 +22,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Checkout immutable U-Boot Armada 385 GP donor commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: u-boot/u-boot
-          ref: 6d41f0a39d6423c8e57e92ebbe9f8c0333a63f72
-          path: vendor/u-boot
-          persist-credentials: false
+      - name: Shallow exact-SHA public U-Boot fetch without broken upstream submodule recursion
+        run: |
+          mkdir -p vendor/u-boot
+          git -C vendor/u-boot init -q
+          git -C vendor/u-boot remote add origin https://github.com/u-boot/u-boot.git
+          git -C vendor/u-boot -c protocol.version=2 -c submodule.recurse=false \
+            fetch --no-tags --depth=1 origin 6d41f0a39d6423c8e57e92ebbe9f8c0333a63f72
+          git -C vendor/u-boot -c submodule.recurse=false checkout --force FETCH_HEAD
+          test "$(git -C vendor/u-boot rev-parse HEAD)" = "6d41f0a39d6423c8e57e92ebbe9f8c0333a63f72"
       - name: Install cross compiler and source build prerequisites
         run: |
           sudo apt-get update -qq
