@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cre-jfl-r8-accelerator-vantages.yml'
       - 'qualification/cre_jfl_r8/accelerator_vantage_reduce.py'
+      - 'qualification/cre_jfl_r12/causal_holdout.py'
 permissions:
   contents: read
   actions: read
@@ -50,6 +51,12 @@ jobs:
             --maf maf --dma dma --host1x host1x --out out
           test -s out/cross-vantage-verdict.json
           test -s out/vantage-events.ndjson
+      - name: Independently attempt source-specific R34 causal evidence mutations
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r8/accelerator_vantage_reduce.py qualification/cre_jfl_r12/causal_holdout.py
+          python3 qualification/cre_jfl_r12/causal_holdout.py --dma dma --host host1x --out out
+          test -s out/r12-critic-holdout.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
