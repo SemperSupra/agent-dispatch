@@ -1,0 +1,35 @@
+name: CRE JFL R6 synthetic GPU GPFIFO to host1x
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r6-gpfifo-host1x.yml'
+      - 'qualification/cre_jfl_r6/gpfifo_host1x_probe.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  synthetic-gpfifo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact previously qualified public Tegra QEMU binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Execute GMMU-backed synthetic GPU command and host1x syncpoint test
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          mkdir -p out
+          python3 qualification/cre_jfl_r6/gpfifo_host1x_probe.py
+          test -s out/verdict.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r6-gpfifo-host1x-evidence
+          path: out/
+          retention-days: 7
