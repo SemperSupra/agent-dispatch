@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""R17 LOCAL ONLY one-command *owner-supplied* Nano stock microSD image factory.
+
+The source image is official NVIDIA stock media acquired privately by its
+owner, never on public CI. Copies it to NEW output before modifying the APP
+rootfs via libguestfs guestmount. Applies only R15 read-only HIL/SSH public-key
+overlay and R16 unique pinned host-key enrollment. No bootloader/fuse flashing,
+no root shell, no network scan or secret publication. Physical boot unqualified.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT=Path(__file__).resolve().parent.parent
+sys.path.insert(0,str(ROOT/"cre_jfl_r15"))
+sys.path.insert(0,str(ROOT/"cre_jfl_r16"))
+import provision_stock_root as provisioning
+import pinned_ssh as pairing
+
+ACK="I_AUTHORIZE_LOCAL_STOCK_SD_COPY_AND_HIL_OVERLAY"
+SCHEMA="cre.jfl.owner-local-stock-sd-repackager/1"
+MIN_IMAGE_BYTES=64*1024*1024
+
+def sha(path):
+ h=hashlib.sha256()
+ with path.open("rb") as f:
+  for b in iter(lambda:f.read(4*1024*1024),b""):h.update(b)
+ return h.hexdigest()
+
+def checks(a):
+ original=a.stock_image.resolve()
+ target=a.out_image.resolve()
+ if (not original.is_file() or a.stock_image.is_symlink() or
+     original.suffix!=".img" or original.stat().st_size<MIN_IMAGE_BYTES):
+  raise ValueError("owner stock source must be existing uncompressed Nano raw .img")
+ if target==original or target==Path("/") or a.out_image.exists() or a.out_image.is_symlink():
+  raise ValueError("output must be separate new path (never replace stock image or device)")
+ if not target.parent.is_dir():
+  raise ValueError("output parent directory must already exist")
+ if a.app_partition!="/dev/sda1":
+  raise ValueError("unverified stock APP partition selection; only inspected /dev/sda1 candidate permitted")
+ if not a.collector.is_file() or not a.beacon.is_file() or not a.owner_key.is_file():
+  raise ValueError("missing exact local open source HIL binary/collector or owner public SSH key")
+ if a.private_host_dir.exists() or a.private_host_dir.is_symlink():
+  raise ValueError("local controller private enrollment directory must not exist")
+ if a.root_mount is not None:
+  raise ValueError("raw block device/mountpoint manipulation is not caller-selectable")
+ if (not re.fullmatch(r"nano-a0[2]|nano-b01",a.board) or
+     not provisioning.USER.fullmatch(a.user)):
+  raise ValueError("invalid owner Nano board/user selection")
+ # The generated image and client enrollment directory contain secret keys.
+ # They are owner-local private files, never GitHub artifacts or library assets.
+ return original,target
+
+def factory(a):
+ original,target=checks(a)
+ result={"schema":SCHEMA,"pass":False,
+   "mode":"DRY_RUN_NO_IO" if not a.apply else "LOCAL_STOCK_IMAGE_OVERLAY",
+   "source_image_bytes":original.stat().st_size,
+   "board_profile_requested":a.board,
+   "physical_carrier_verified":False,
+   "nvidia_stock_image_redistributed":False,
+   "image_physical_booted":False,
+   "recovery_or_rollback_verified":False,
+   "signed_bootloadability_verified":False,
+   "output_contains_per_device_private_material":a.apply,
+   "stock_source_overwritten":False,
+   "partition_or_fuse_programmed":False,
+   "network_dhcp_server_changed":False,
+   "remote_ssh_commands_executed":False,
+   "source_license_admission":"OWNER_LOCAL_ONLY",
+   "factory_qualified_on_real_stock_image":False}
+ if not a.apply:
+  result["pass"]=True
+  result["next_gate"]="Owner stock image, existing OEM user, suitable APP partition and local libguestfs"
+  return result
+ if a.ack!=ACK:
+  raise ValueError("apply requires explicit local stock SD copy/overlay acknowledgement")
+ for util in ("guestmount","guestunmount"):
+  if shutil.which(util) is None:
+   raise ValueError("local libguestfs "+util+" not installed; no stock image copied")
+ # Keep result filename absent until every overlay/key and unmount has succeeded.
+ # This intentionally operates on a NEW copy, never on /dev/sdX or the original.
+ fd,tmp=tempfile.mkstemp(prefix=".jfl-stock-sd-INCOMPLETE-",suffix=".img",dir=target.parent)
+ os.close(fd)
+ tmp=Path(tmp)
+ os.chmod(tmp,0o600)
+ mount_dir=Path(tempfile.mkdtemp(prefix="jfl-owner-stock-app-"))
+ mounted=False
+ try:
+  shutil.copyfile(original,tmp)
+  if tmp.stat().st_size!=original.stat().st_size:
+   raise ValueError("stock raw image copy size mismatch")
+  # libguestfs hosts a disposable guest block model. No user-provided shell,
+  # commands, partition offsets, public URI or privileged real block device.
+  subprocess.run(["guestmount","-a",str(tmp),"-m",a.app_partition,"--rw",str(mount_dir)],
+                 capture_output=True,check=True,timeout=90)
+  mounted=True
+  opts=argparse.Namespace(root=mount_dir,user=a.user,board=a.board,
+      owner_key=a.owner_key,beacon=a.beacon,collector=a.collector,
+      controller_ip=a.controller_ip,controller_port=a.controller_port,
+      private_host_dir=a.private_host_dir,apply=True,ack=provisioning.ACK)
+  applied=provisioning.provision(opts)
+  if applied.get("operation")!="LOCAL_OWNER_STOCK_ROOT_OVERLAY_APPLIED":
+   raise ValueError("R15 owner rootfs enrollment not accepted")
+  pinned=pairing.pair(mount_dir,a.private_host_dir,True,pairing.ACK)
+  if pinned.get("mode")!="LOCAL_OWNER_PINNED_HOSTKEY":
+   raise ValueError("R16 per-device host identity not admitted")
+  # Prevent accidental stock kernel, extlinux or boot partitions changes by
+  # these entrypoints; actual source validation happens inside R15 preflight.
+  subprocess.run(["guestunmount",str(mount_dir)],
+                 capture_output=True,check=True,timeout=90)
+  mounted=False
+  if tmp.stat().st_size!=original.stat().st_size:
+   raise ValueError("derived stock image changed block size")
+  before=sha(original)
+  after=sha(tmp)
+  if before==after:
+   raise ValueError("stock image remained identical after rootfs enrollment")
+  os.replace(tmp,target)
+  os.chmod(target,0o600)
+  result.update({"pass":True,
+    "status":"LOCAL_NEW_STOCK_IMAGE_WITH_UNQUALIFIED_HIL_OVERLAY",
+    "source_image_sha256":before,
+    "derived_image_sha256":after,
+    "derived_image_bytes":target.stat().st_size,
+    "private_controller_enrollment_created":True,
+    "private_hostkey_pin_created":True,
+    "read_only_inventory_at_boot_installed":True,
+    "one_way_authenticated_presence_installed":True,
+    "operator_ssh_public_key_enrolled":True,
+    "sshd_service_enabled_by_factory":False,
+    "image_physical_booted":False,
+    "final_image_ready_for_stock_BOOT_ROM":"UNKNOWN_REQUIRES_PHYSICAL_QSPI_COMPAT",
+    "next_gate":"Spare SD boot under UART observation, stock QSPI compatibility, known host SSH and separate rollback proof"})
+  return result
+ finally:
+  if mounted:
+   subprocess.run(["guestunmount",str(mount_dir)],capture_output=True,timeout=90,check=False)
+  if mount_dir.exists():
+   try:mount_dir.rmdir()
+   except OSError:pass
+  # Preserve incomplete private candidate for explicit owner review; never
+  # delete a non-owned image or suggest it is safe to flash.
+  if not result.get("pass") and tmp.exists():
+   print("JFL_PRIVATE_INCOMPLETE_STOCK_IMAGE_REQUIRES_OWNER_REVIEW",file=sys.stderr)
+
+def main():
+ p=argparse.ArgumentParser(description=__doc__)
+ p.add_argument("--stock-image",type=Path,required=True)
+ p.add_argument("--out-image",type=Path,required=True)
+ p.add_argument("--board",choices=("nano-a02","nano-b01"),required=True)
+ p.add_argument("--user",required=True)
+ p.add_argument("--owner-key",type=Path,required=True)
+ p.add_argument("--beacon",type=Path,required=True)
+ p.add_argument("--collector",type=Path,required=True)
+ p.add_argument("--controller-ip",required=True)
+ p.add_argument("--controller-port",type=int,default=45881)
+ p.add_argument("--private-host-dir",type=Path,required=True)
+ p.add_argument("--app-partition",default="/dev/sda1")
+ p.add_argument("--apply",action="store_true")
+ p.add_argument("--ack",default="")
+ # no actual caller-provided mountpoint accepted
+ a=p.parse_args();a.root_mount=None
+ try:
+  result=factory(a)
+  print(json.dumps(result,indent=2,sort_keys=True))
+  return 0 if result["pass"] else 1
+ except (ValueError,OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
+  print("JFL_STOCK_SD_FACTORY_REFUSED: "+str(exc)[:240],file=sys.stderr)
+  return 2
+if __name__=="__main__":sys.exit(main())
