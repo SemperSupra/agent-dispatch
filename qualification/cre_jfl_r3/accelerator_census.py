@@ -38,9 +38,11 @@ RULES = {
 
 def classify(path, compatibles):
     joined = " ".join(compatibles)
+    # Match only the local node name, not ancestors (host1x/xusb would swallow descendants).
+    local_name = path.rsplit("/", 1)[-1]
     result = []
     for category, (name_regex, compatible_regex) in RULES.items():
-        if re.search(name_regex, path, re.I) or re.search(compatible_regex, joined, re.I):
+        if re.search(name_regex, local_name, re.I) or re.search(compatible_regex, joined, re.I):
             result.append(category)
     return result
 
@@ -78,6 +80,7 @@ def walk(dtb, node="/", parent_enabled=True):
 def main(input_dir):
     assert classify("/gpu@57000000", ["nvidia,gm20b"]) == ["gpu_3d"], "GPU positive control"
     assert classify("/serial@70006000", ["nvidia,tegra210-uart"]) == [], "UART negative control"
+    assert classify("/host1x@50000000/serial@70006000", ["nvidia,tegra210-uart"]) == [], "No ancestor leakage"
     assert "host1x" in classify("/host1x@50000000", ["nvidia,tegra210-host1x"])
     input_dir = pathlib.Path(input_dir)
     boards, summary = {}, collections.Counter()
