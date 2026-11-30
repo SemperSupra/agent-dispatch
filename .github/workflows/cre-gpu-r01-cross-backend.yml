@@ -1,0 +1,63 @@
+name: CRE GPU R01 actual cross-backend pixel differential
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-cross-backend.yml'
+      - 'qualification/cre_gpu_r01/differential/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-two-actual-runs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hydrate exact Go numerical/pixel source artifact from real public run
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r01-cpu-reference
+          run-id: 46435632558
+          github-token: ${{ github.token }}
+          path: inputs/reference
+      - name: Hydrate actual Mesa software-raster output from independent real public run
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r01-mesa-software-raster
+          run-id: 46435944216
+          github-token: ${{ github.token }}
+          path: inputs/mesa
+      - name: Fail closed if retained image provenance differs
+        run: |
+          set -euo pipefail
+          test -s inputs/reference/triangle.ppm
+          test -s inputs/mesa/triangle-mesa.ppm
+          printf '%s  %s\n' cc65f325dfdcea861ed5f344ed3e6a19945cf3f4c4aac8a398b3941cc2cdb837 inputs/reference/triangle.ppm | sha256sum -c -
+          printf '%s  %s\n' 9c4a27a0ff7a26c43390ed960a94c0f8bdbcddd9058743ad770fc716bb3dc56e inputs/mesa/triangle-mesa.ppm | sha256sum -c -
+      - name: Compare exact retained pixels and run adversarial controls
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r01/differential/compare.py \
+            --reference inputs/reference/triangle.ppm \
+            --mesa inputs/mesa/triangle-mesa.ppm \
+            --out out/differential
+          test -s out/differential/comparison-verdict.json
+          test -s out/differential/side-by-side.png
+          test -s out/differential/difference.png
+      - name: Retain runner provenance and exact hashes
+        if: always()
+        run: |
+          mkdir -p out/differential
+          printf 'repository=%s\nref=%s\nsha=%s\nrun=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" > out/differential/runner-identity.txt
+          find out/differential -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > out/differential/file-sha256.txt
+          cat out/differential/file-sha256.txt
+      - name: Upload actual cross-run images and machine-readable verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-cross-backend-differential
+          path: out/differential/
+          retention-days: 7
+          if-no-files-found: warn
