@@ -52,6 +52,16 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           sparse-checkout: rdte/winbot-api-smoke
+      - name: Require a complete native PowerShell AST before staging the public bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Join-Path $env:GITHUB_WORKSPACE 'rdte\winbot-api-smoke\Test-EmbeddedWinBotSeed.ps1'
+          $tokens = @()
+          $parseErrors = @()
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -ne 0) { throw 'WINBOT_WINDOWS_POWERSHELL_AST_REJECTED' }
+          Write-Output 'WINBOT_WINDOWS_POWERSHELL_AST_PASS'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: winbot-cross-staged-public-payload
