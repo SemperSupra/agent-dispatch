@@ -1,0 +1,37 @@
+name: CRE JFL native Tegra engine source audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-engine-audit.yml'
+      - 'qualification/cre_jfl_r3/donor_engine_audit.py'
+permissions:
+  contents: read
+jobs:
+  engine-source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read exact donor source (no binaries or secrets)
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --sparse --branch tegra https://github.com/yellows8/tegra_qemu.git donor
+          git -C donor sparse-checkout set hw/arm/tegra2
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          test -s donor/LICENSE
+          mkdir -p out
+          git -C donor rev-parse HEAD > out/donor-commit.txt
+      - name: Assess available GPU, host1x, security, peripheral models
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r3/donor_engine_audit.py donor out
+          test -s out/donor-engine-audit.json
+          test -s out/donor-engine-audit.md
+          cat out/donor-engine-audit.md
+      - name: Preserve public-safe evidence, not donor code
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r3-engine-source-audit
+          path: out/
+          retention-days: 7
