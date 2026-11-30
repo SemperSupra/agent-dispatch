@@ -1,0 +1,7 @@
+# GM20B donor-source identity and scope audit
+
+Authoritative scope: [GPU R02 DLE](https://github.com/mark-e-deyoung/ghidra-tools/issues/27). This Go stdlib utility acquires **only nine identified public text source files** from fixed immutable Git revisions, verifies exact Git blob identifiers and source anchors, and emits reproducible SHA256 inventory plus two adversarial refusals. It does **not** copy upstream files into our repository or artifact, confer any rights, execute any guest, or qualify any actual GPU behavior. No code from GPLv3 sources should be copied into an incompatible GPLv2-only component without explicit licensing review.
+
+Usage: `GO111MODULE=off go test ./qualification/cre_gpu_r02/donors/ && GO111MODULE=off go run ./qualification/cre_gpu_r02/donors/main.go -out out`. The public CI workflow is `.github/workflows/cre-gpu-r02-donor-pins.yml`. Human, deterministic CLI, and reasoning-agent consumers use the same source list and JSON receipt. Error exit is nonzero for missing/changed source, failed anchor, or failed download. All URLs are public immutable upstream source files. No authentication or proprietary material.
+
+A literal method or opcode name in source confirms *only that source text was acquired*. It is not proof of correct semantics, driver compatibility, hardware behavior, original license permission, or physical GPU equivalence. Actual feature adoption requires independent compiler/ISA tests and real Nano HIL later.
