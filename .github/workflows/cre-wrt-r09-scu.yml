@@ -1,0 +1,42 @@
+name: CRE R09 actual QEMU Cortex-A9 SCU donor MMIO
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r09-scu.yml'
+      - 'qualification/cre_wrt_r09/scu/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r09-scu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  actual-a9-scu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install QEMU ARM for actual donor MMIO execution
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+      - name: Run paused Cortex-A9 SCU register read/write/deny probe through QEMU GDB
+        env:
+          CRE_A9SCU_EVIDENCE: ${{ runner.temp }}/cre-wrt-r09-scu
+        run: timeout 90 python3 qualification/cre_wrt_r09/scu/scu_probe.py
+      - name: Preserve derived register-evidence and QEMU stderr only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r09-a9scu-donor
+          path: |
+            ${{ runner.temp }}/cre-wrt-r09-scu/scu-receipt.json
+            ${{ runner.temp }}/cre-wrt-r09-scu/qemu-stderr.txt
+          retention-days: 7
+          if-no-files-found: warn
