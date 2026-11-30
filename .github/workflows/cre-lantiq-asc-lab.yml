@@ -43,10 +43,10 @@ jobs:
           git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
           git -C "$src" checkout --detach FETCH_HEAD
           test "$(git -C "$src" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
-          test "$(grep -c 'DEFINE_MACHINE("mipssim", mips_mipssim_machine_init)' "$src/hw/mips/mipssim.c")" = 1
+          test -s "$src/hw/mips/malta.c"
           cp qualification/cre_asc_lab/asc_tx.h "$src/hw/mips/cre_asc_tx.h"
           cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
-          printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/mipssim.c"
+          printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/malta.c"
           mkdir "$src/build"
           cd "$src/build"
           ../configure --target-list=mips-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc
