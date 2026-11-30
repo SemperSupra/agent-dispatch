@@ -1,0 +1,98 @@
+name: CRE JFL R8 instrumented Tegra GPU internal sensor vantage
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-internal-gpu-sensors.yml'
+      - 'qualification/cre_jfl_r8/instrument_gpu_donor.py'
+      - 'qualification/cre_jfl_r8/instrumented_gpu_fixture.py'
+      - 'qualification/cre_jfl_r8/internal_gpu_sensor_verify.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device-internal-vantages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install public QEMU build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential meson ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+      - name: Reacquire exact upstream public GPL Tegra QEMU source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch tegra https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          test -s donor/LICENSE
+          mkdir -p out donor/build
+      - name: Instrument native GPU GMMU DMA method and host1x with bounded source changes
+        run: |
+          set -euo pipefail
+          git -C donor apply --check ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor apply ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          python3 qualification/cre_jfl_r8/instrument_gpu_donor.py
+          test -s out/instrumentation-source-verdict.json
+          git -C donor diff --check
+          mv out source-evidence
+      - name: Compile actual instrumented GPL Tegra native QEMU from source
+        run: |
+          set -euo pipefail
+          cd donor/build
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt \
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+          cd ../..
+          mkdir -p replay
+          cp donor/build/qemu-system-aarch64 replay/tegra-qemu-system-aarch64
+          strip --strip-unneeded replay/tegra-qemu-system-aarch64
+          sha256sum replay/tegra-qemu-system-aarch64 > source-evidence/instrumented-binary.sha256
+      - name: Native GPU method GMMU and DMA internal telemetry with external QTest
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 qualification/cre_jfl_r8/instrumented_gpu_fixture.py --mode dma --qemu replay/tegra-qemu-system-aarch64
+          test -s out/gpu-gpfifo-errors.txt
+          mv out dma
+      - name: Native GPU host1x syncpoint internal telemetry and external readback
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 qualification/cre_jfl_r8/instrumented_gpu_fixture.py --mode host1x --qemu replay/tegra-qemu-system-aarch64
+          test -s out/gpu-guest-errors.log
+          mv out host1x
+      - name: Acquire official exact Model Artifact Foundry offline CLI
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+      - name: Verify device-internal observations and local Foundry candidate identity
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/internal_gpu_sensor_verify.py \
+            --source source-evidence --dma dma --host1x host1x \
+            --qemu replay/tegra-qemu-system-aarch64 --foundry foundry \
+            --effective-source-revision "$(git rev-parse HEAD)" --out out
+          test -s out/internal-vantage-verdict.json
+          test -s out/foundry-content-adoption.json
+          test -s out/device-internal-events.ndjson
+      - name: Retain public evidence, not instrumented binary itself
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r8-gpu-internal-sensors-and-maf-candidate
+          path: |
+            out/
+            dma/
+            host1x/
+            source-evidence/
+          retention-days: 7
