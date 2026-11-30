@@ -2,7 +2,7 @@ name: Stock TrueNAS 25.10.8 synthetic local identity and zero-role auth HIL
 
 on:
   pull_request:
-    branches: [exp/truenas25-synthetic-host-auth-converged-20261129]
+    branches: [exp/truenas25-zero-role-structure-r02-20261130]
     paths:
       - '.github/workflows/truenas-stock-firstboot.yml'
       - 'rdte/truenas-stock-preflight/stock_first_boot.py'
