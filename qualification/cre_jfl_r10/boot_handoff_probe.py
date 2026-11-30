@@ -138,7 +138,11 @@ def main():
           "running_shim_instruction_translation":running["entry_shim_translated"],
           "running_unchanged_uboot_entry_translation":running["uboot_original_entry_translated"],
           "original_firmware_ram_unchanged":stopped["first_word"]==expected and
-                                            running["last_word"]==expected
+                                            running["last_word"]==expected,
+          "baseline_takes_no_magic_early_branch":"0x8008370c" in baseline["first_translated_pcs_within_16k"],
+          "baseline_produces_no_banner":not baseline["uart_banner"],
+          "shim_takes_documented_magic_branch":running["pc_8371c"] and not running["pc_8370c"],
+          "shim_produces_actual_uboot_banner":running["uart_has_uboot_banner"] and running["uart_bytes"]>=6
         }
         report["checks"]=checks
         report["arms"]={"baseline":baseline,"stopped":stopped,"running":running}
@@ -153,7 +157,8 @@ def main():
            "handoff_reaches_alternate_early_branch":running["pc_8371c"],
            "handoff_reaches_no_magic_branch":running["pc_8370c"],
            "handoff_uart_bytes":running["uart_bytes"],
-           "handoff_uart_banner":running["uart_has_uboot_banner"]
+           "handoff_uart_banner":running["uart_has_uboot_banner"],
+           "handoff_uart_preview":(OUT/"shim-running-uart.txt").read_bytes()[:280].decode("utf-8",errors="replace")
         }
     except Exception as exc:
         report["error"]=str(exc)
