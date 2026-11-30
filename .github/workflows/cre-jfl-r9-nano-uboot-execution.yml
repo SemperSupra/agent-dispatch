@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cre-jfl-r9-nano-uboot-execution.yml'
       - 'qualification/cre_jfl_r9/uboot_execution_probe.py'
+      - 'qualification/cre_jfl/README.md'
 permissions:
   contents: read
   actions: read
