@@ -33,6 +33,100 @@ jobs:
           python3 -m unittest discover -s rdte/winbot-api-smoke -p 'test_*.py' -v
           echo 'WINBOT_PUBLIC_SEED_CONTRACT_SOURCE_ONLY_PASS'
 
+
+  windows-seed-host:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 1161 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'integration/winbot-seed-r074-20261130'
+    needs: public-seed-contract
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: rdte/winbot-api-smoke
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: winbot-cross-staged-public-payload
+          run-id: 46298050714
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/winbot-accepted-public-payload
+      - name: Run exact embedded interpreter with pinned public source hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '${{ github.event.pull_request.head.sha }}') { throw 'PR_SOURCE_HEAD_UNVERIFIED' }
+          $publicPayload = Join-Path $env:RUNNER_TEMP 'winbot-accepted-public-payload'
+          $bundle = Join-Path $publicPayload 'winbot-api.zip'
+          $drain = Join-Path $publicPayload 'winbot-job-drain.test.exe'
+          $producer = Join-Path $publicPayload 'winbot-cross-stage-receipt.json'
+          $expectedApi = 'bb69117e305c1a10276934b12358a176abacc8b35fac5e77b4e17bc59c2ee520'
+          $expectedDrain = '49d5c64b9cf6b2e736069f6ff196032c836aadce812b568c9bef03237fc2d524'
+          if (@(Get-ChildItem -LiteralPath $publicPayload -Force).Count -ne 3) { throw 'UNEXPECTED_CROSS_STAGE_ARTIFACT' }
+          $original = Get-Content -LiteralPath $producer -Raw -ErrorAction Stop | ConvertFrom-Json
+          if ($original.run_id -ne '46298050714' -or
+              $original.source_sha -ne '4dc413a246c5991cbb0d0b7046a1951d477b9db6' -or
+              $original.classification -ne 'PUBLIC_WINBOT_WINDOWS_PAYLOAD_CROSS_STAGE_ONLY' -or
+              $original.verified_wheels -ne 15 -or $original.guest_executed -ne $false -or
+              $original.bundle_sha256 -ne $expectedApi -or $original.drain_sha256 -ne $expectedDrain) {
+            throw 'CROSS_STAGE_PRODUCER_UNTRUSTED'
+          }
+          if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedApi -or
+              (Get-FileHash -LiteralPath $drain -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedDrain) {
+            throw 'PUBLIC_PAYLOAD_SHA256_MISMATCH'
+          }
+          $src = Join-Path $env:GITHUB_WORKSPACE 'rdte\winbot-api-smoke'
+          $builder = Join-Path $src 'prepare_portable_guest_seed.py'
+          $hostScript = Join-Path $src 'Test-EmbeddedWinBotSeed.ps1'
+          $seed = Join-Path $env:RUNNER_TEMP ('winbot-owned-seed-' + $env:GITHUB_RUN_ID)
+          $evidence = Join-Path $env:RUNNER_TEMP 'winbot-embedded-host-evidence.json'
+          if ((Test-Path -LiteralPath $seed) -or (Test-Path -LiteralPath $evidence)) { throw 'RUN_OWNED_SEED_COLLISION' }
+          $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+          try {
+            # System Python is used only to prepare the data-only seed.
+            & py -3.12 $builder $bundle $expectedApi $drain $expectedDrain $nonce $seed
+            if ($LASTEXITCODE -ne 0) { throw 'SEED_BUILDER_FAILED' }
+            $manifestHash = (Get-FileHash -LiteralPath (Join-Path $seed 'manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $observed = @(& $hostScript -SeedDirectory $seed -Nonce $nonce -ManifestSha256 $manifestHash -PayloadSha256 $expectedApi -DrainSha256 $expectedDrain -EvidenceFile $evidence)
+            if ($observed -cnotcontains 'WINBOT_EMBEDDED_RUNTIME_WINDOWS_HOST_PASS_NOT_GUEST') { throw 'HOST_EMBEDDED_RUNTIME_MARKER_MISSING' }
+            $receipt = Get-Content -LiteralPath $evidence -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($receipt.classification -ne 'HOST_NATIVE_DIAGNOSTICS_ONLY' -or
+                $receipt.nonce -ne $nonce -or $receipt.manifest_sha256 -ne $manifestHash -or
+                $receipt.payload_sha256 -ne $expectedApi -or $receipt.drain_sha256 -ne $expectedDrain -or
+                $receipt.api_pass -ne $true -or $receipt.api_stopped -ne $true -or
+                $receipt.job_drain_pass -ne $true -or $receipt.cleanup_complete -ne $true -or
+                $receipt.child_exit_code -ne 0 -or $receipt.first_failure -ne $null -or
+                $receipt.provider_accepted -ne $false -or $receipt.guest_executed -ne $false -or
+                $receipt.desktop_control_accepted -ne $false) { throw 'HOST_EMBEDDED_RUNTIME_RECEIPT_REJECTED' }
+            $deniedWrongNonce = $false
+            try {
+              & $hostScript -SeedDirectory $seed -Nonce ('0' * 64) -ManifestSha256 $manifestHash -PayloadSha256 $expectedApi -DrainSha256 $expectedDrain | Out-Null
+            } catch {
+              $deniedWrongNonce = $true
+            }
+            if (-not $deniedWrongNonce) { throw 'HOST_ACCEPTED_WRONG_NONCE' }
+          } finally {
+            if (Test-Path -LiteralPath $seed) { Remove-Item -LiteralPath $seed -Recurse -Force -ErrorAction Stop }
+            if (Test-Path -LiteralPath $publicPayload) { Remove-Item -LiteralPath $publicPayload -Recurse -Force -ErrorAction Stop }
+            if ((Test-Path -LiteralPath $seed) -or (Test-Path -LiteralPath $publicPayload)) { throw 'HOST_SEED_CLEANUP_UNVERIFIED' }
+          }
+          Write-Output 'WINBOT_EMBEDDED_WINDOWS_HOST_NATIVE_AND_CLEANUP_PASS_NOT_GUEST'
+      - name: Preserve sanitized host evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: winbot-embedded-host-evidence
+          path: ${{ runner.temp }}/winbot-embedded-host-evidence.json
+          if-no-files-found: ignore
+          retention-days: 2
+
   cross-stage:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
