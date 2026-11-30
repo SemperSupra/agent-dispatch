@@ -1,0 +1,31 @@
+name: CRE JFL R3 Tegra X1 donor model source audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-donor-model.yml'
+      - 'qualification/cre_jfl_r3/donor_model_audit.py'
+permissions:
+  contents: read
+jobs:
+  model-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact pinned public Tegra emulator source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch tegra \
+            https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+      - name: Audit source-backed controller candidates and negative control
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r3/donor_model_audit.py
+          test -s out/model-candidates.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r3-donor-model-census
+          path: out/
+          retention-days: 7
