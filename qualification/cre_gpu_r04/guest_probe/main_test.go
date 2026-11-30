@@ -31,6 +31,6 @@ func TestBoundedMemoryAndStrictSourceIdentifiers(t *testing.T){
  r=execute(s);if r.FinalVerdict!="REFUSED_EXECUTION_BACKEND_NOT_ADMITTED"{t.Fatal(r.FinalVerdict)}
  s=mk("nominal");s.Steps[5].GPUVirtualAddress=windowLimit-1024;s.Steps[5].ByteCount=2048
  r=execute(s);if r.FinalVerdict!="REFUSED_UNSUPPORTED_OR_UNPROTECTED_MAPPING"{t.Fatal(r.FinalVerdict)}
- s=mk("nominal");s.Steps=append(s.Steps,s.Steps[0:20]...)
+ s=mk("nominal");s.Steps=append(s.Steps,s.Steps...);s.Steps=append(s.Steps,s.Steps...)
  r=execute(s);if r.FinalVerdict!="REFUSED_SCENARIO_IDENTITY_OR_BUDGET"{t.Fatal(r.FinalVerdict)}
 }
