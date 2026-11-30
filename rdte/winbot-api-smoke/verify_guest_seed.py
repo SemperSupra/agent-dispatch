@@ -114,7 +114,7 @@ def verify_seed(root: str | os.PathLike, expected_nonce: str,
                          (expected_drain_sha256, "drain_sha256")):
         required_hash(value, field)
     if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
-            and os.name == "posix"):
+            and bool(getattr(os, "O_NONBLOCK", 0)) and os.name == "posix"):
         raise Refused("LINUX_HOST_REQUIRED")
     try:
         root_fd = os.open(root, FLAGS_DIR)
