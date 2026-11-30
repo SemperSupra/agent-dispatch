@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Public-safe kernel dataplane experiment: three isolated netns, one real bridge,
+# upstream DHCP via dnsmasq, client DHCP via BusyBox, link-fault and recovery.
+# No physical router, Wi-Fi, FRITZ!Mesh, firmware, private source or credentials.
+set -Eeuo pipefail
+umask 077
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: network-r2.sh <output-json>" >&2
+  exit 2
+fi
+OUTPUT="$1"
+NS_UP="r2-up-$$"
+NS_BR="r2-ap-$$"
+NS_STA="r2-sta-$$"
+TMP="$(mktemp -d)"
+DAEMON_PID=""
+cleanup() {
+  set +e
+  if [ -n "$DAEMON_PID" ]; then
+    sudo kill "$DAEMON_PID" >/dev/null 2>&1 || true
+  fi
+  for ns in "$NS_UP" "$NS_BR" "$NS_STA"; do
+    sudo ip netns pids "$ns" 2>/dev/null | xargs -r sudo kill -TERM >/dev/null 2>&1 || true
+    sudo ip netns del "$ns" >/dev/null 2>&1 || true
+  done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+# No host-network interface is changed; links are wholly inside fresh namespaces.
+sudo ip netns add "$NS_UP"
+sudo ip netns add "$NS_BR"
+sudo ip netns add "$NS_STA"
+for ns in "$NS_UP" "$NS_BR" "$NS_STA"; do
+  sudo ip -n "$ns" link set lo up
+done
+
+sudo ip link add rtr0 type veth peer name up0
+sudo ip link set rtr0 netns "$NS_UP"
+sudo ip link set up0 netns "$NS_BR"
+sudo ip link add down0 type veth peer name sta0
+sudo ip link set down0 netns "$NS_BR"
+sudo ip link set sta0 netns "$NS_STA"
+
+sudo ip -n "$NS_UP" address add 198.18.41.1/24 dev rtr0
+sudo ip -n "$NS_UP" link set rtr0 up
+sudo ip -n "$NS_BR" link add br0 type bridge
+sudo ip -n "$NS_BR" link set up0 master br0
+sudo ip -n "$NS_BR" link set down0 master br0
+sudo ip -n "$NS_BR" link set up0 up
+sudo ip -n "$NS_BR" link set down0 up
+sudo ip -n "$NS_BR" link set br0 up
+sudo ip -n "$NS_STA" link set sta0 up
+sudo ip netns exec "$NS_BR" sysctl -q -w net.ipv4.ip_forward=0
+
+# Verify AP has no global IPv4 address and no forwarding, only a single L2 bridge.
+if sudo ip -n "$NS_BR" -4 -o addr show dev br0 | grep -q 'inet '; then
+  echo "ERROR: bridge obtained a router address" >&2
+  exit 1
+fi
+if [ "$(sudo ip netns exec "$NS_BR" sysctl -n net.ipv4.ip_forward)" != "0" ]; then
+  echo "ERROR: AP is unexpectedly forwarding IPv4" >&2
+  exit 1
+fi
+sudo ip -n "$NS_BR" -o link show up0 | grep -q 'master br0'
+sudo ip -n "$NS_BR" -o link show down0 | grep -q 'master br0'
+
+# Synthetic router is the single DHCP server. 198.18.0.0/15 is reserved for tests.
+sudo ip netns exec "$NS_UP" dnsmasq --no-daemon --log-dhcp \
+  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --port=0 \
+  --dhcp-authoritative --dhcp-range=198.18.41.100,198.18.41.120,255.255.255.0,2m \
+  --dhcp-option=3,198.18.41.1 --dhcp-option=6,198.18.41.1 \
+  --dhcp-leasefile="$TMP/leases" --pid-file="$TMP/dnsmasq.pid" \
+  --log-facility="$TMP/dnsmasq.log" > "$TMP/dnsmasq.stdout" 2>&1 &
+DAEMON_PID="$!"
+sleep 1
+if ! kill -0 "$DAEMON_PID" >/dev/null 2>&1; then
+  cat "$TMP/dnsmasq.stdout" >&2 || true
+  echo "ERROR: isolated DHCP server failed" >&2
+  exit 1
+fi
+
+UDHCPC_SCRIPT="$PWD/qualification/network_r2_l2bridge/udhcpc-hook.sh"
+sudo ip netns exec "$NS_STA" busybox udhcpc -q -n -t 6 -T 1 -i sta0 -s "$UDHCPC_SCRIPT"
+sudo ip -n "$NS_STA" -4 -o addr show dev sta0 | grep -Eq '198\.18\.41\.1[0-2][0-9]/24'
+sudo ip -n "$NS_STA" route show default | grep -q '198.18.41.1'
+sudo ip netns exec "$NS_STA" ping -c 2 -W 2 198.18.41.1 >/dev/null
+echo "REAL_KERNEL_BRIDGE_AND_UPSTREAM_DHCP_PASS"
+
+# Reversible synthetic link fault; failed ping is expected and MUST be observed.
+sudo ip -n "$NS_BR" link set down0 down
+if sudo ip netns exec "$NS_STA" ping -c 1 -W 1 198.18.41.1 >/dev/null 2>&1; then
+  echo "ERROR: disconnected client incorrectly retained dataplane connectivity" >&2
+  exit 1
+fi
+echo "EXPECTED_LINK_FAILURE_OBSERVED"
+sudo ip -n "$NS_BR" link set down0 up
+sleep 1
+sudo ip netns exec "$NS_STA" ping -c 2 -W 2 198.18.41.1 >/dev/null
+echo "RECONNECT_RECOVERY_PASS"
+
+# Only derived, public-safe observations are retained. This is NOT product admission.
+cat > "$OUTPUT" <<'JSON'
+{
+  "mode": "disposable-linux-netns-kernel-bridge",
+  "source": "generic-public-safe-research",
+  "synthetic": true,
+  "bridge_l2_test_executed": true,
+  "single_upstream_dhcp_observed": true,
+  "client_dhcp_lease_observed": true,
+  "client_gateway_reachable": true,
+  "link_down_failure_observed": true,
+  "link_up_recovery_observed": true,
+  "ap_ipv4_forwarding_disabled": true,
+  "real_wrt_device_tested": false,
+  "real_fritz_device_tested": false,
+  "real_wifi_roaming_tested": false,
+  "native_mesh_membership_proven": false,
+  "private_source_used": false,
+  "owner_physical_permission_used": false
+}
+JSON
