@@ -1,0 +1,71 @@
+name: CRE GPU R01 semantic translation and fail-closed capture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-translation.yml'
+      - 'qualification/cre_gpu_r01/translate/**'
+permissions:
+  contents: read
+jobs:
+  r01-translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exact source Go tests
+        run: |
+          set -euo pipefail
+          cd qualification/cre_gpu_r01/translate
+          GO111MODULE=off go test -count=1 -v .
+      - name: Execute CPU reference and generate host shader from bounded synthetic semantic IR
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/vecadd.json --out out/cpu --backend cpu
+          go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/vecadd.json --out out/glsl --backend glsl
+          if go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/unknown.json --out out/unknown --backend cpu; then
+            echo 'ERROR: unknown guest operation was admitted'; exit 1
+          fi
+          if go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/vecadd.json --out out/deny --backend glsl --deny; then
+            echo 'ERROR: CRE policy denial was bypassed'; exit 1
+          fi
+          test ! -f out/deny/shader.comp
+      - name: Actually compile generated host Vulkan shader to SPIR-V (not physical execution)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends glslang-tools
+          glslangValidator -V -S comp out/glsl/shader.comp -o out/shader.spv | tee out/glsl/compiler.txt
+          test -s out/shader.spv
+      - name: Independent numerical, refusal and provenance critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,pathlib,struct
+          root=pathlib.Path('out')
+          get=lambda name:json.loads((root/name/'receipt.json').read_text())
+          cpu,glsl,unknown,deny=(get(x) for x in ('cpu','glsl','unknown','deny'))
+          expected=[0,3,1,176]
+          assert cpu['status']=='CPU_REFERENCE_EXECUTED' and cpu['executed'] is True
+          assert cpu['result']==expected and not cpu['host_accelerated'] and not cpu['guest_gpu_isa_executed']
+          expected_raw=b''.join(struct.pack('<I',x) for x in expected)
+          assert cpu['result_sha256']==hashlib.sha256(expected_raw).hexdigest()
+          assert glsl['status']=='SHADER_SOURCE_EMITTED_NOT_EXECUTED'
+          assert not glsl['executed'] and not glsl['host_accelerated']
+          assert glsl['shader_sha256']==hashlib.sha256((root/'glsl/shader.comp').read_bytes()).hexdigest()
+          assert unknown['status']=='REFUSED' and unknown['failure']['reason']=='UNKNOWN_OPCODE' and not unknown['executed']
+          assert deny['status']=='REFUSED' and deny['failure']['reason']=='POLICY_DENIED' and not deny['executed']
+          assert (root/'unknown/synthetic-reproducer.json').read_bytes()==pathlib.Path('qualification/cre_gpu_r01/translate/fixtures/unknown.json').read_bytes()
+          spirv=(root/'shader.spv').read_bytes()
+          assert struct.unpack_from('<I',spirv)[0]==0x07230203
+          data={'schema':'cre.gpu.r01.qualification/1','cpu_reference':True,'shader_source_emitted':True,'host_shader_spirv_compiled':True,'physical_gpu_executed':False,'cre_denial_refused':True,'unknown_operation_refused':True,'unexpected_promotion':False,'spirv_sha256':hashlib.sha256(spirv).hexdigest()}
+          (root/'qualification.json').write_text(json.dumps(data,indent=2)+'\n')
+          print(json.dumps(data,indent=2))
+          PY
+      - name: Retain immutable evidence from the standard public free-tier runner
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-translation-evidence
+          path: out/
+          retention-days: 7
