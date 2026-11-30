@@ -1,0 +1,45 @@
+name: CRE JFL R10 Nano U-Boot first-execution differential
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r10-boot-stall.yml'
+      - 'qualification/cre_jfl_r10/boot_stall_differential.py'
+      - 'qualification/cre_jfl_r9/uboot_execution_probe.py'
+      - 'qualification/cre_jfl/README.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  synthetic-control-and-boot-diagnosis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve existing exact source-built GNU GPL Nano firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-nano
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: firmware
+      - name: Retrieve existing exact GPL Tegra X1 native model
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Run bounded native synthetic-vs-U-Boot differential
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r9/uboot_execution_probe.py qualification/cre_jfl_r10/boot_stall_differential.py
+          python3 qualification/cre_jfl_r10/boot_stall_differential.py
+          test -s out/verdict.json
+      - name: Preserve machine verdict, bounded TCG and QMP evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r10-boot-stall-differential
+          path: out/
+          retention-days: 7
