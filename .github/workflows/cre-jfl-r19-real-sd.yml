@@ -1,4 +1,4 @@
-name: CRE JFL R19 native real synthetic Nano SD filesystem provisioning
+name: CRE JFL R19 native kernel loopback synthetic Nano SD image provisioning
 on:
   pull_request:
     paths:
@@ -13,18 +13,17 @@ jobs:
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
-      - name: Install GNU/Linux original ext4, partition and real libguestfs tools
+      - name: Install GNU/Linux original ext4, partition and native kernel loop tools
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            util-linux fdisk e2fsprogs libguestfs-tools qemu-utils \
-            fuse3 openssh-client
-          command -v guestmount
-          command -v guestunmount
+            util-linux fdisk e2fsprogs openssh-client
+          command -v mount
+          command -v umount
           command -v sfdisk
           command -v mkfs.ext4
-          if test -e /dev/fuse; then ls -l /dev/fuse; else echo 'CRE_R19_NO_DEV_FUSE_PRESENT'; fi
+          test -e /dev/loop-control || echo 'CRE_R19_NO_LOOP_CONTROL_PRESENT'
       - name: Acquire previously qualified original GNU-compatible Go ARM64 Nano HIL beacon
         uses: actions/download-artifact@v4
         with:
@@ -40,12 +39,12 @@ jobs:
           tar -xzf original-kit/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz -C kit
           test -s kit/bin/jfl-hil-beacon-linux-arm64
           test -s qualification/cre_jfl_r12/readonly_hil.py
-      - name: Build real original synthetic MBR/ext4 disk, apply R17 and remount independently
+      - name: Build real original synthetic MBR/ext4 disk, mount Linux kernel loopback, apply and remount independently
         run: |
           set -euo pipefail
           mkdir -p out
           python3 -m py_compile qualification/cre_jfl_r19/test_real_image_factory.py
-          python3 qualification/cre_jfl_r19/test_real_image_factory.py \
+          sudo -E python3 qualification/cre_jfl_r19/test_real_image_factory.py \
             --arm64-beacon kit/bin/jfl-hil-beacon-linux-arm64 \
             --collector qualification/cre_jfl_r12/readonly_hil.py \
             --out out
@@ -54,6 +53,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cre-jfl-r19-real-synthetic-image-guestmount-evidence
+          name: cre-jfl-r19-real-synthetic-image-loopback-evidence
           path: out/
           retention-days: 7
