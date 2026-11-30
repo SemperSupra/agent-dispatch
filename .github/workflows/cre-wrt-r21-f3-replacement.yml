@@ -1,0 +1,75 @@
+name: CRE WRT R21 independently authored firmware HostCmd dispatcher
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r21-f3-replacement.yml'
+      - 'qualification/cre_wrt_r21/f3/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r21-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source-built-arm-f3-partial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare exact ARMv7 assembler and isolated emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/wrt-r21-venv"
+          "$RUNNER_TEMP/wrt-r21-venv/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Run original ARM source vs pinned genuine firmware helper instructions
+        env:
+          WRT_R21_OUT: ${{ runner.temp }}/wrt-r21
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$WRT_R21_OUT"
+          timeout 240 "$RUNNER_TEMP/wrt-r21-venv/bin/python" qualification/cre_wrt_r21/f3/compare.py
+      - name: Independent claim-ceiling and source-only output inspection
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          r = json.loads((Path(os.environ["RUNNER_TEMP"]) / "wrt-r21/f3-partial-receipt.json").read_text())
+          assert r["verdict"] == "PASS_PARTIAL_SOURCE_BUILT_F3_NO_NATIVE_HANDLER"
+          assert r["source_declared_driver_layout_checked"]
+          assert r["original_88w8964_helper_instructions_executed"]
+          assert r["independent_armv7_dispatcher_executed"]
+          assert len(r["cases"]) == 24
+          for f in ["full_hostcmd_original_handler_differential_proven",
+                    "native_mwlwifi_driver_executed",
+                    "firmware_loader_image_built", "pci_doorbell_completion_irq_proven",
+                    "real_radio_or_router_executed", "rf_or_calibration_affected",
+                    "generated_full_firmware", "actual_cre_runtime_connected"]:
+              assert r[f] is False, f
+          assert r["f3_complete"] is False
+          print("ARM F3 partial only: four original-helper differential + 20 fail-closed packet negatives")
+          PY
+          sha256sum "$RUNNER_TEMP/wrt-r21/f3-partial-receipt.json"
+      - name: Preserve only independent code and derived comparison receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r21-source-built-hostcmd-f3-partial
+          path: |
+            ${{ runner.temp }}/wrt-r21/f3-partial-receipt.json
+            ${{ runner.temp }}/wrt-r21/source-built-hostcmd.elf
+            ${{ runner.temp }}/wrt-r21/source-built-hostcmd.bin
+          retention-days: 7
+          if-no-files-found: warn
