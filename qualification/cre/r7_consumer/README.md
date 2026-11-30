@@ -1,0 +1,7 @@
+# R7 independent artifact consumer
+
+This is a fixed historical replay experiment, not a generalized image importer or new product release. It fetches the existing original-only R7 artifact by numeric ID, verifies the exact provider metadata, archive bytes and producer receipt, and refuses an altered archive before Docker import. The independent runtime job uses the exported fixture image on a separate standard hosted runner, anonymously pulls the already-existing immutable QEMU-user base, composes offline, and runs three *new* synthetic records with independent byte oracles and scoped retirement.
+
+Two independent jobs use no provider secrets or private data. The workflow token is read-only and used solely for retrieving the existing public artifact. The artifact expires 2026-12-14; after expiry this exact experiment must fail closed instead of silently substituting another artifact or rebuilding the historical fixture. Do not treat this temporary historical replay as an always-available CI requirement. No new GHCR push, release, QEMU binary export, real target, live CRE admission or general security claim.
+
+For an authorized local replay, supply the original artifact zip and its provider metadata to `python3 qualification/cre/r7_consumer/replay.py custody ZIP METADATA` or `runtime ZIP METADATA` on a disposable Linux amd64 Docker workcell. No arbitrary artifact ID or guest is accepted.
