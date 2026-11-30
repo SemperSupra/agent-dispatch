@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 boot/console witness on a standard public runner.
+"""Disposable stock TrueNAS 25.10.8 bounded Web UI auth choice on a public runner.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
 disk. No host appliance, private product, public API credential or guest network.
-This intentionally does not install or configure TrueNAS automatically.
+This stage also confirms the now-inspected Legacy Boot prompt on a blank qcow2 and tries the documented SeaBIOS-compatible No option. Completion remains unclaimed pending screenshots.
 """
 from pathlib import Path
 import fcntl,hashlib,json,os,shutil,socket,struct,subprocess,tempfile,time,urllib.request,zlib,binascii
@@ -12,7 +12,7 @@ ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCAL
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-auth-method/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-legacy-boot-install-attempt/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
  "physical_appliance_touched":False,"guest_has_network":False,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
@@ -47,7 +47,19 @@ def make_png(ppm:Path,png:Path):
  scan=b"".join(b"\0"+raw[i*w*3:(i+1)*w*3] for i in range(h))
  png.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
                  chunk(b"IDAT",zlib.compress(scan,6))+chunk(b"IEND",b""))
- return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest()}
+ # Observed first failures on actual public runs 46264532258 and
+ # 46265577431 isolate a blinking 8x2 text cursor at x296:304 on
+ # auth-method UI and x304:312 on Legacy Boot UI (both y366:368).
+ # Preserve full PNG SHA. Normalize ONLY this observed 16x2 region
+ # and require the remaining 479968 RGB pixels to match the verified
+ # stage-specific entire-screen reference digest before sending keys.
+ stable=bytearray(raw)
+ if (w,h)==(800,600):
+  for y in range(366,368):
+   lo=(y*w+296)*3;hi=(y*w+312)*3
+   stable[lo:hi]=b"\0"*(hi-lo)
+ return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest(),
+         "cursor_masked_rgb_sha256":hashlib.sha256(stable).hexdigest()}
 def hmp(mon:Path,command:str,deadline=20):
  # HMP prints one command prompt on connection and a second prompt after
  # execution. Do not mistake the greeting prompt for the command's reply.
@@ -120,7 +132,7 @@ try:
   if guest.poll() is not None:raise RuntimeError("stock QEMU exited before monitor ready")
   time.sleep(.25)
  expect("stock QEMU machine and monitor start",monitor.exists())
- for index,duration in enumerate([20,35,20,30,8,8,12],1):
+ for index,duration in enumerate([20,35,20,30,8,8,12,10,24,24,30,30,30,30,30,30,30,30,30,30],1):
   time.sleep(duration)
   if guest.poll() is not None:
    report["guest_exit_before_capture"]=True
@@ -134,7 +146,7 @@ try:
    if pp.exists() and pp.stat().st_size>1024:break
    time.sleep(.1)
   if pp.exists() and pp.stat().st_size>1024:
-   name="truenas25.10.8-stock-auth-method-%02d.png"%index
+   name="truenas25.10.8-stock-webui-choice-%02d.png"%index
    meta=make_png(pp,result_dir/name)
    report["screenshots"].append({"name":name,"elapsed_seconds":round(time.monotonic()-started,1),**meta})
   else:
@@ -176,18 +188,51 @@ try:
    report["confirmed_at_elapsed_seconds"]=round(time.monotonic()-started,1)
    report["admin_credentials_entered"]=False
    report["os_install_completed"]=False
+  if index==7:
+   # Independent source reviewer visually inspected screenshot 07 from
+   # GHA 46260349853. Stop if this auth-method screen differs in any byte.
+   expect("exact previously verified authentication-method screenshot",
+          report["screenshots"][6]["cursor_masked_rgb_sha256"]=="84855ae51970730e0227f7e6429e06d9864f0f433d3463ea8176b26a02f9ea2b")
+   # Stock installer offers one nonsecret/no-password option:
+   # "Configure using Web UI". Only advance to the next screen and capture.
+   for command in ("sendkey down","sendkey ret"):
+    reply=hmp(monitor,command)
+    if any(k in reply.lower() for k in ("error","failed","not found")):
+     raise RuntimeError("QEMU rejected bounded auth method keyboard action")
+   report["requested_auth_method"]="Configure using Web UI"
+   report["auth_choice_sent_at_seconds"]=round(time.monotonic()-started,1)
+   report["os_install_completed"]=False
+  if index==8:
+   # Run46265010597 artifact #15311593125 was visually inspected.
+   # It shows the stock "Legacy Boot" dialog with Yes highlighted and
+   # No as the second action. QEMU is intentionally SeaBIOS (not UEFI),
+   # and the single attached boot disk is the fresh run-owned qcow2.
+   expect("exact observed Legacy Boot options before install",
+          report["screenshots"][7]["cursor_masked_rgb_sha256"]=="7accef15e6822bd50e1c0367d172e96984bbf56f2470fe37b55a8a3c266663f0")
+   for command in ("sendkey right","sendkey ret"):
+    reply=hmp(monitor,command)
+    if any(k in reply.lower() for k in ("error","failed","not found")):
+     raise RuntimeError("QEMU rejected bounded Legacy Boot action")
+   report["requested_legacy_boot_choice"]="No (SeaBIOS legacy boot workaround)"
+   report["install_start_requested_at_seconds"]=round(time.monotonic()-started,1)
+   report["os_install_completed"]=False
 
- expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])==7)
- if len(report["screenshots"])==7:
+ expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])==20)
+ if len(report["screenshots"])==20:
   expect("screen changes after Yes on disposable virtual disk warning",
          report["screenshots"][6]["sha256"]!=report["screenshots"][5]["sha256"])
+  expect("screen changed after bounded Web UI auth choice",
+         any(f["sha256"]!=report["screenshots"][6]["sha256"] for f in report["screenshots"][7:]))
+  expect("screen changes after bounded Legacy Boot action",
+         any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_AUTH_METHOD_SCREEN"
+ report["result"]="PASS_INSTALL_ATTEMPT_CAPTURED"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
  report["failure_category"]=str(exc).split(":")[0][:120] if isinstance(exc,RuntimeError) else type(exc).__name__
+ report["first_failure_check"]=next((x["check"] for x in report["checks"] if x["status"]=="FAIL"),None)
 finally:
  if guest is not None:
   try:
@@ -203,4 +248,4 @@ finally:
   "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
   "guest_installed":False,"private_product_tested":False,"cleanup":report["cleanup"]}))
- if report["result"]!="PASS_AUTH_METHOD_SCREEN":raise SystemExit(1)
+ if report["result"]!="PASS_INSTALL_ATTEMPT_CAPTURED":raise SystemExit(1)
