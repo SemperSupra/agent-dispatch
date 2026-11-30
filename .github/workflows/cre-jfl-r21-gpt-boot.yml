@@ -1,0 +1,76 @@
+name: CRE JFL R21 synthetic Nano GPT APP disk-root boot and blind-spot critic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r21-gpt-boot.yml'
+      - 'qualification/cre_jfl_r21/gpt_systemboot.py'
+      - 'qualification/cre_jfl_r20/nano_gpt_app.py'
+      - 'qualification/cre_jfl_r20/disk_root_qualify.py'
+      - 'qualification/cre_jfl_r20/disk_root_init.go'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  true-source-nano-gpt-app-guest-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin original Go compiler
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - name: Install only source-available ARM QEMU and Linux GPT/ext4 tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm fdisk e2fsprogs
+          command -v qemu-system-aarch64
+          command -v sfdisk
+          command -v mkfs.ext4
+          command -v debugfs
+      - name: Fetch already compiled exact real GPL Nano-target ARM64 Linux source-built Image
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: kernel
+      - name: Compile real original AArch64 disk-root static Go PID1
+        env:
+          GO111MODULE: 'off'
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOARCH: arm64
+          GOOS: linux
+        run: |
+          set -euo pipefail
+          mkdir -p stage out
+          test "$(go env GOVERSION)" = 'go1.24.4'
+          go build -trimpath -ldflags='-s -w -buildid=' \
+            -o stage/disk-root-init qualification/cre_jfl_r20/disk_root_init.go
+          test -s stage/disk-root-init
+      - name: Native QEMU generic ARM reads real synthetic GPT ext4 APP plus independent corruption critics
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            qualification/cre_jfl_r20/nano_gpt_app.py \
+            qualification/cre_jfl_r20/disk_root_qualify.py \
+            qualification/cre_jfl_r21/gpt_systemboot.py
+          python3 qualification/cre_jfl_r21/gpt_systemboot.py \
+            --kernel kernel --go-init stage/disk-root-init --out out
+          test -s out/gpt-boot-causal-verdict.json
+          test -s out/positive-uart.txt
+          test -s out/negative-absent-block-uart.txt
+          test -s out/negative-wrong-app-marker-uart.txt
+          test -s out/negative-changed-boot-stage-uart.txt
+      - name: Retain original source/guest/host GPT evidence without NVIDIA vendor image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r21-real-synthetic-gpt-app-model-blindspot
+          path: out/
+          retention-days: 7
