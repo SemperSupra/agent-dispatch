@@ -1,0 +1,97 @@
+name: CRE JFL R15 owner Nano local-HIL SD overlay and manual PXE
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r15-hil-bootstrap.yml'
+      - 'qualification/cre_jfl_r15/**'
+      - 'qualification/cre_jfl_r12/readonly_hil.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-owned-local-hil-toolkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use pinned public Go source compiler
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - name: Native Go HMAC loopback, replay, privacy and destination refusal
+        env:
+          GO111MODULE: 'off'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+        run: |
+          set -euo pipefail
+          go test -count=1 -v ./qualification/cre_jfl_r15/hilbeacon
+      - name: Compile actual static Linux ARM64 beacon and local AMD64 listener
+        env:
+          CGO_ENABLED: '0'
+          GO111MODULE: 'off'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+        run: |
+          set -euo pipefail
+          mkdir -p stage out/kit
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w -buildid=' -o stage/beacon-arm64 ./qualification/cre_jfl_r15/hilbeacon
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w -buildid=' -o stage/beacon-amd64 ./qualification/cre_jfl_r15/hilbeacon
+          file stage/beacon-arm64 stage/beacon-amd64
+      - name: Exercise owner stock-Nano directory-only overlay against synthetic fixture
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r15/provision_stock_root.py qualification/cre_jfl_r15/test_provision_stock_root.py
+          python3 qualification/cre_jfl_r15/test_provision_stock_root.py stage/beacon-arm64
+      - name: Assemble and independently unpack reproducible public kit
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r15/stage_kit.py
+          python3 qualification/cre_jfl_r15/stage_kit.py --arm64 stage/beacon-arm64 --amd64 stage/beacon-amd64 --repo . --out out/kit
+          test -s out/kit/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz
+          test -s out/kit/verdict.json
+      - name: Retain only public source-derived tools and negative-control verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r15-public-safe-nano-local-hil-kit
+          path: out/kit/
+          retention-days: 7
+
+  manual-only-pxe-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire actual existing source-built Linux ARM64 Nano Image and DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: kernel
+      - name: Acquire actual original source-built Go ARM64 PID1 initramfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: rootfs
+      - name: Stage Nano A02/B01 manual-only PXELINUX candidates with exact hashes
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r15/make_pxe_stage.py
+          python3 qualification/cre_jfl_r15/make_pxe_stage.py --kernel kernel --rootfs rootfs --board nano-a02 --out out/nano-a02
+          python3 qualification/cre_jfl_r15/make_pxe_stage.py --kernel kernel --rootfs rootfs --board nano-b01 --out out/nano-b01
+          test -s out/nano-a02/candidate-manifest.json
+          test -s out/nano-b01/candidate-manifest.json
+          test ! -e out/nano-a02/tftp-CANDIDATE-NOT-DEPLOYED/pxelinux.cfg/default
+          test ! -e out/nano-b01/tftp-CANDIDATE-NOT-DEPLOYED/pxelinux.cfg/default
+      - name: Retain only candidate TFTP files, NOT a deployed DHCP or PXE server
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r15-nano-manual-pxe-source-candidates
+          path: out/
+          retention-days: 7
