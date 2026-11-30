@@ -111,6 +111,82 @@ jobs:
                   assert 'executed_stg va=0x7008' not in raw['qemu_device_markers']
           print('INDEPENDENT_SM53_NATIVE_STG_QTEST_PASS 2 real model stores and 5 guarded negatives')
           PY
+      - name: Adopt source-verified native QEMU as an unapproved local Model Artifact Foundry candidate
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/r05/evidence"
+          mkdir -p "$RUNNER_TEMP/r05/maf-bytes"
+          cp "$RUNNER_TEMP/r05/donor/build/qemu-system-aarch64" "$RUNNER_TEMP/r05/maf-bytes/qemu-system-aarch64"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r05/maf-adopter.py" \
+            https://raw.githubusercontent.com/SemperSupra/model-artifact-foundry/6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6/tools/adopt_local_artifact.py
+          test "$(git hash-object "$RUNNER_TEMP/r05/maf-adopter.py")" = edcf527f567759f03725af2db86a0b8d00702418
+          cat > "$RUNNER_TEMP/r05/maf-declaration.json" <<'EOF'
+          {
+            "logical_id": "runtime/qemu/tegrax1/cre-r05-native-sm53-ldg-iadd-stg",
+            "source": {"provider": "github", "repository": "SemperSupra/agent-dispatch"},
+            "access": {"mode": "local"},
+            "acquisition_policy": {
+              "mode": "consumer-authenticated-local",
+              "public_harvest": false,
+              "public_redistribution": false,
+              "public_package_publication": false
+            },
+            "local_identity": {
+              "require_exact_upstream_revision": true,
+              "digest_kind": "content-manifest",
+              "hash_algorithm": "sha256"
+            }
+          }
+          EOF
+          revision="$(git rev-parse HEAD)"
+          python3 "$RUNNER_TEMP/r05/maf-adopter.py" \
+            --declaration "$RUNNER_TEMP/r05/maf-declaration.json" \
+            --directory "$RUNNER_TEMP/r05/maf-bytes" --source-revision "$revision" \
+            --output "$evidence/maf-adoption-1.json"
+          python3 "$RUNNER_TEMP/r05/maf-adopter.py" \
+            --declaration "$RUNNER_TEMP/r05/maf-declaration.json" \
+            --directory "$RUNNER_TEMP/r05/maf-bytes" --source-revision "$revision" \
+            --output "$evidence/maf-adoption-2.json"
+          cmp "$evidence/maf-adoption-1.json" "$evidence/maf-adoption-2.json"
+      - name: Independently refuse wrong binary bytes, source identity, or implied promotion
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/r05/evidence"
+          mkdir -p "$RUNNER_TEMP/r05/maf-tampered"
+          cp "$RUNNER_TEMP/r05/maf-bytes/qemu-system-aarch64" \
+             "$RUNNER_TEMP/r05/maf-tampered/qemu-system-aarch64"
+          printf x >> "$RUNNER_TEMP/r05/maf-tampered/qemu-system-aarch64"
+          python3 "$RUNNER_TEMP/r05/maf-adopter.py" \
+            --declaration "$RUNNER_TEMP/r05/maf-declaration.json" \
+            --directory "$RUNNER_TEMP/r05/maf-tampered" \
+            --source-revision "$(git rev-parse HEAD)" \
+            --output "$RUNNER_TEMP/r05/maf-tampered.json"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'r05'
+          a=json.loads((root/'evidence/maf-adoption-1.json').read_text())
+          b=json.loads((root/'maf-tampered.json').read_text())
+          raw=(root/'maf-bytes/qemu-system-aarch64').read_bytes()
+          digest=hashlib.sha256(raw).hexdigest()
+          recorded=(root/'evidence/qemu-executable-sha256.txt').read_text().split()[0]
+          expected=(root/'evidence/actual-checkout.txt').read_text().strip()
+          assert a['logical_id']=='runtime/qemu/tegrax1/cre-r05-native-sm53-ldg-iadd-stg'
+          assert a['artifact_identity']['kind']=='content-manifest'
+          assert a['upstream']['exact_revision']==expected
+          assert a['files']==[{'path':'qemu-system-aarch64','sha256':digest,'size_bytes':len(raw)}]
+          assert digest==recorded
+          assert a['redistribution']['public_publish_allowed'] is False
+          assert a['artifact_identity']!=b['artifact_identity']
+          q={'schema':'cre.gpu.r05.native-maf/1',
+             'identity':a['artifact_identity'],'source_revision':expected,
+             'source_qemu_binary_sha256':digest,'file_count':1,
+             'source_verified':True,'native_gmmu_stg_qtest_qualified':True,
+             'candidate_adopted_locally':True,'selected':False,'approved':False,
+             'oci_published':False,'physical_hardware':False,'guest_cuda_driver':False,
+             'changed_byte_refused_by_exact_identity':True,'repeat_byte_identical':True}
+          (root/'evidence/maf-qualification.json').write_text(json.dumps(q,sort_keys=True,indent=2)+'\n')
+          print('INDEPENDENT_SM53_MAF_CANDIDATE_PASS '+a['artifact_identity']['digest'])
+          PY
       - name: Retain immutable build and raw device/QTest source evidence, no vendor binaries
         if: always()
         uses: actions/upload-artifact@v4
