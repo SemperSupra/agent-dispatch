@@ -48,10 +48,11 @@ jobs:
       - name: Native Tegra X1 register execution proof
         run: |
           set -euo pipefail
-          python3 qualification/cre_jfl_r3/tegraqemu_probe.py
           cp donor/build/qemu-system-aarch64 out/tegra-qemu-system-aarch64
           strip --strip-unneeded out/tegra-qemu-system-aarch64
           sha256sum out/tegra-qemu-system-aarch64 > out/executable-sha256.txt
+          ldd out/tegra-qemu-system-aarch64 > out/executable-ldd.txt
+          python3 qualification/cre_jfl_r3/tegraqemu_probe.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
