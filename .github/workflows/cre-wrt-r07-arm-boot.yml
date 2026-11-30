@@ -1,0 +1,42 @@
+name: CRE ARM Linux boot foundation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r07-arm-boot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Provision ARM QEMU and Debian public installer kernel
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          mkdir -p "$RUNNER_TEMP/arm-boot"
+          cd "$RUNNER_TEMP/arm-boot"
+          curl -fL --max-time 60 -o vmlinuz https://deb.debian.org/debian/dists/bookworm/main/installer-armhf/current/images/netboot/vmlinuz
+          curl -fL --max-time 60 -o initrd.gz https://deb.debian.org/debian/dists/bookworm/main/installer-armhf/current/images/netboot/initrd.gz
+          sha256sum vmlinuz initrd.gz > hashes.txt
+      - name: Boot generic ARM Linux with no network or physical devices
+        run: |
+          cd "$RUNNER_TEMP/arm-boot"
+          qemu-system-arm --version > qemu-version.txt
+          rc=0
+          timeout 100 qemu-system-arm -M virt -cpu cortex-a15 -m 512 -nodefaults -display none -monitor none -serial stdio -nic none -kernel vmlinuz -initrd initrd.gz -append 'console=ttyAMA0 earlycon loglevel=7' > serial.log 2>&1 || rc=$?
+          test "$rc" = 0 || test "$rc" = 124
+          grep -E 'Linux version' serial.log
+          grep -Ei 'GIC|interrupt controller' serial.log
+          grep -Ei 'arch_timer|clocksource' serial.log
+          grep -Ei 'Run /init as init process|Freeing unused kernel memory' serial.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: generic-arm-boot-evidence
+          path: |
+            ${{ runner.temp }}/arm-boot/serial.log
+            ${{ runner.temp }}/arm-boot/hashes.txt
+            ${{ runner.temp }}/arm-boot/qemu-version.txt
+          retention-days: 7
