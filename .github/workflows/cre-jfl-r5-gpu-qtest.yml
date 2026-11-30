@@ -1,0 +1,35 @@
+name: CRE JFL R5 GPU BAR0 and host1x native QTest
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r5-gpu-qtest.yml'
+      - 'qualification/cre_jfl_r5/gpu_native_qtest.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tegra-gpu-mmio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch previously verified public Tegra X1 native emulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Execute real GPU register and interrupt model probes
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          mkdir -p out
+          python3 qualification/cre_jfl_r5/gpu_native_qtest.py
+          test -s out/verdict.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r5-tegra-gpu-mmio
+          path: out/
+          retention-days: 7
