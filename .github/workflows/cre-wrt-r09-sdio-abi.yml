@@ -1,0 +1,32 @@
+name: CRE WRT R09 pinned SD8887 WLAN and Bluetooth host ABI source
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r09-sdio-abi.yml'
+      - 'qualification/cre_wrt_r09/sdio/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-sdio-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Produce exact pinned public-source command/event catalog
+        env:
+          CRE_SDIO_ABI_EVIDENCE: ${{ runner.temp }}/cre-wrt-r09-sdio
+        run: timeout 135 python3 qualification/cre_wrt_r09/sdio/sd8887_host_abi.py
+      - name: Publish source-only typed catalog
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r09-sd8887-host-abi
+          path: ${{ runner.temp }}/cre-wrt-r09-sdio/sd8887-host-abi.json
+          retention-days: 7
+          if-no-files-found: warn
