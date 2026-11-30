@@ -1,0 +1,47 @@
+name: CRE JFL R17 owner-local Nano SD raw image factory synthetic qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r17-stock-sd-factory.yml'
+      - 'qualification/cre_jfl_r17/**'
+      - 'qualification/cre_jfl_r15/provision_stock_root.py'
+      - 'qualification/cre_jfl_r16/pinned_ssh.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  owner-local-stock-image-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire existing exact original public Nano bootstrap beacon (NO vendor image)
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r15-public-safe-nano-local-hil-kit
+          run-id: 46364309529
+          github-token: ${{ github.token }}
+          path: kit-archive
+      - name: Verify and extract only original source-controlled public kit
+        run: |
+          set -euo pipefail
+          echo 'c3c0c9117ae28b13092fda6c9a66a951b51abfdaa700186644eb8e1411d26090  kit-archive/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz' | sha256sum -c -
+          mkdir -p kit
+          tar -xzf kit-archive/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz -C kit
+          test -s kit/bin/jfl-hil-beacon-linux-arm64
+          test -s kit/scripts/readonly_hil.py
+      - name: Exercise full local factory with synthetic stock image and guestmount double ONLY
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r17/stock_sd_factory.py qualification/cre_jfl_r17/test_stock_sd_factory.py
+          python3 qualification/cre_jfl_r17/test_stock_sd_factory.py --arm64 kit/bin/jfl-hil-beacon-linux-arm64 > out/synthetic-sd-factory-verdict.json
+          cat out/synthetic-sd-factory-verdict.json
+          test -s out/synthetic-sd-factory-verdict.json
+      - name: Retain only fake-guestmount acceptance record, no image/credentials
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r17-local-stock-image-factory-synthetic
+          path: out/
+          retention-days: 7
