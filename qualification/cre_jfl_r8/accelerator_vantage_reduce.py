@@ -83,8 +83,8 @@ def require_native_qtest_terminal(trace,session):
     if terminal not in trace or other in trace:
         raise RuntimeError("Missing or contradictory native source terminal field: "+session)
     code=trace[terminal]
-    if type(code) is not int or code!=-15:
-        raise RuntimeError("Native QEMU source terminal status must be exact SIGTERM integer")
+    if type(code) is not int or code!=0:
+        raise RuntimeError("Native QEMU source terminal status must be exact clean-exit integer zero")
     tail=trace.get("stderr_tail")
     if not isinstance(tail,str) or not 80<=len(tail)<=10000:
         raise RuntimeError("Missing or unbounded external QTest raw stderr")
@@ -103,7 +103,7 @@ def require_native_qtest_terminal(trace,session):
         final.get("command")!="readl 0x58000088" or
         final.get("response")!="OK 0x0000000000000001"):
         raise RuntimeError("External raw terminal QTest operation contradicts projection")
-    return {"source_session":session,"termination_status":"EXACT_EXTERNAL_SIGTERM",
+    return {"source_session":session,"termination_status":"EXACT_SOURCE_CLEAN_EXIT_0",
             "raw_qtest_closed":True,"terminal_command_concordance":True,
             "terminal_reply_concordance":True,"raw_log_occurrence":"BOUNDED_SUFFIX_ONLY",
             "source_clock_authenticated":False,"loss_measured":"UNKNOWN"}
