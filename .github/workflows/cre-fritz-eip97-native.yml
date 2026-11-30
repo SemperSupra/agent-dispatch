@@ -1,0 +1,91 @@
+name: CRE FRITZ native EIP97 synthetic QEMU laboratory
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-fritz-eip97-native.yml'
+      - 'qualification/cre_fritz_eip97_lab/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile and execute strict synthetic EIP97 core
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic \
+            qualification/cre_fritz_eip97_lab/test_eip97_core.c \
+            -o "$RUNNER_TEMP/cre-eip97-core"
+          "$RUNNER_TEMP/cre-eip97-core"
+          python3 -m py_compile qualification/cre_fritz_eip97_lab/qualify.py
+  native:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Retrieve immutable public official source-facts witness
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-fritz-eip97-source-contract
+          run-id: 46347848289
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cre-eip97-source
+      - name: Install public QEMU 10.2 build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config python3-venv \
+            libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Compile pinned upstream QEMU with disposable synthetic EIP97 device
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cre-eip97-qemu"
+          mkdir "$work" "$RUNNER_TEMP/cre-eip97-receipt"
+          git -C "$work" init -q
+          git -C "$work" fetch --depth=1 \
+            https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
+          git -C "$work" checkout --detach FETCH_HEAD
+          test "$(git -C "$work" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
+          cp qualification/cre_fritz_eip97_lab/eip97_core.h \
+            "$work/hw/mips/eip97_core.h"
+          cp qualification/cre_fritz_eip97_lab/eip97_lab.inc \
+            "$work/hw/mips/eip97_lab.inc"
+          printf '\n#include "eip97_lab.inc"\n' >> "$work/hw/mips/malta.c"
+          mkdir "$work/build"
+          cd "$work/build"
+          ../configure --target-list=mips-softmmu --disable-docs \
+            --disable-werror --disable-gtk --disable-sdl --disable-vnc
+          ninja -j 3 qemu-system-mips
+          ./qemu-system-mips --version
+      - name: Native QTest MMIO and source-known real MIPS TCG evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_fritz_eip97_lab/qualify.py \
+            "$RUNNER_TEMP/cre-eip97-qemu/build/qemu-system-mips" \
+            "$RUNNER_TEMP/cre-eip97-source/receipt.json" \
+            "$RUNNER_TEMP/cre-eip97-receipt/receipt.json" \
+            "$(git rev-parse HEAD)"
+      - name: Retain only bounded native receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-fritz-eip97-native
+          path: ${{ runner.temp }}/cre-eip97-receipt/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Dispose source-build and synthetic execution
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/cre-eip97-qemu" "$RUNNER_TEMP/cre-eip97-receipt" "$RUNNER_TEMP/cre-eip97-source"
