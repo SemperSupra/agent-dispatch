@@ -1,0 +1,26 @@
+name: CRE JFL R12 safe owner-HIL read-only collector fixture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-hil-readonly.yml'
+      - 'qualification/cre_jfl_r12/readonly_hil.py'
+      - 'qualification/cre_jfl_r12/test_readonly_hil.py'
+      - 'qualification/cre_jfl_r12/README-hil.md'
+permissions:
+  contents: read
+jobs:
+  offline-synthetic-hil-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prove collector cannot write to a real device or publish private board evidence
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r12/readonly_hil.py qualification/cre_jfl_r12/test_readonly_hil.py
+          python3 qualification/cre_jfl_r12/test_readonly_hil.py
+      - name: Document model-only result, never actual Jetson acceptance
+        run: |
+          set -euo pipefail
+          test -s qualification/cre_jfl_r12/README-hil.md
+          grep -q 'SYNTHETIC_FIXTURE_ONLY' qualification/cre_jfl_r12/README-hil.md
