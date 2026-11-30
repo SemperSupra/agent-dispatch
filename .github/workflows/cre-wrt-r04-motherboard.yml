@@ -29,6 +29,7 @@ jobs:
       - name: Compile public Rango board source into DTB and inventory devices
         env:
           CRE_BOARD_WORK: ${{ runner.temp }}/cre-wrt-r04
+          GITHUB_TOKEN: ${{ github.token }}
         run: timeout 300 python3 qualification/cre_wrt_r04/inventory.py
       - name: Preserve derived topology and source hashes only
         if: always()
