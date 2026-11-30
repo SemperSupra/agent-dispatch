@@ -1,0 +1,52 @@
+name: CRE JFL R18 reproducible unified owner-local HIL bootstrap tools
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r18-unified-kit.yml'
+      - 'qualification/cre_jfl_r18/unified_kit.py'
+      - 'qualification/cre_jfl_r18/**'
+      - 'qualification/cre_jfl/README.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  no-vendor-payload-unified-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire exact previously qualified original public R15 beacon/overlay kit
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r15-public-safe-nano-local-hil-kit
+          run-id: 46364309529
+          github-token: ${{ github.token }}
+          path: existing
+      - name: Qualify all local-only source imports and exact existing kit identity
+        run: |
+          set -euo pipefail
+          echo 'c3c0c9117ae28b13092fda6c9a66a951b51abfdaa700186644eb8e1411d26090  existing/jfl-nano-local-hil-PUBLIC-BOOTSTRAP-KIT.tar.gz' | sha256sum -c -
+          python3 -m py_compile \
+            qualification/cre_jfl_r15/provision_stock_root.py \
+            qualification/cre_jfl_r16/pinned_ssh.py \
+            qualification/cre_jfl_r17/stock_sd_factory.py \
+            qualification/cre_jfl_r18/watch_once.py \
+            qualification/cre_jfl_r18/unified_kit.py
+      - name: Build and independently read back deterministic source-only unified HIL kit
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 qualification/cre_jfl_r18/unified_kit.py \
+            --old-kit existing --repo . --out out
+          test -s out/jfl-nano-LOCAL-HIL-UNIFIED-NO-VENDOR-IMAGE.tar.gz
+          test -s out/verdict.json
+          tar -tzf out/jfl-nano-LOCAL-HIL-UNIFIED-NO-VENDOR-IMAGE.tar.gz | grep '^qualification/cre_jfl_r18/watch_once.py$'
+          tar -tzf out/jfl-nano-LOCAL-HIL-UNIFIED-NO-VENDOR-IMAGE.tar.gz | grep '^README-START-HERE.md$'
+          test -s qualification/cre_jfl/README.md
+      - name: Retain only qualified public tools, never stock vendor image or generated keys
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r18-unified-public-local-hil-kit
+          path: out/
+          retention-days: 7
