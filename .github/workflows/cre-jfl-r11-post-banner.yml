@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        memory_mib: [1024, 2048]
+        memory_mib: [512, 1024]
     steps:
       - uses: actions/checkout@v4
       - name: Acquire exact existing GPL Nano source-built ELF/BIN
