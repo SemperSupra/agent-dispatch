@@ -1,0 +1,80 @@
+name: CRE official OSP source census
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: ['.github/workflows/cre-public-osp-census.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch official public source and retain aggregate census only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/osp-XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          out="$RUNNER_TEMP/osp-receipt"
+          mkdir -p "$out"
+          rc=0
+          http="$(curl --fail --location --proto '=https' --proto-redir '=https' --max-redirs 4 --max-time 360 --retry 1 --max-filesize 633140613 --silent --output "$work/source.tar.gz" --write-out '%{http_code}' 'https://osp.avm.de/fritzbox/fritzbox-7590/source-files-FRITZ.Box_7590-grx5-08.25.tar.gz')" || rc=$?
+          python3 - "$work/source.tar.gz" "$out/receipt.json" "$rc" "$http" "$(git rev-parse HEAD)" <<'PY'
+          import hashlib,json,re,sys,tarfile
+          from pathlib import Path
+          src,out,rc,http,sha=sys.argv[1:]
+          p=Path(src)
+          r={"schemaVersion":1,"experiment":"official-public-osp-census/v1","sourceSha":sha,"transferExitCode":int(rc),"httpClass":http if re.fullmatch(r"[0-9]{3}",http) else "UNKNOWN","classification":"TRANSFER_FAILED","productAdmission":False}
+          def require(v):
+              if not v: raise ValueError("bounded source census rejected")
+          def scan(t,counts,nested=False):
+              n=expanded=0
+              for m in t:
+                  n+=1
+                  expanded+=m.size
+                  require(n<=1000000 and expanded<=8*1024**3)
+                  if not m.isfile(): continue
+                  name=m.name.lower()
+                  if name.endswith((".dts",".dtsi")): counts["deviceTreeSources"]+=1
+                  if "/drivers/tty/serial/" in name and ("lantiq" in name or "asc" in name): counts["serialCandidates"]+=1
+                  if "/drivers/mtd/nand/" in name: counts["nandSources"]+=1
+                  if "/drivers/net/ethernet/" in name and ("lantiq" in name or "intel" in name): counts["ethernetCandidates"]+=1
+                  if "/drivers/pci/" in name and ("lantiq" in name or "intel" in name): counts["pcieCandidates"]+=1
+                  if "/drivers/usb/" in name and ("dwc3" in name or "xhci" in name): counts["usbCandidates"]+=1
+                  if not nested and re.search(r"(?:^|/)(?:linux|kernel)[-_][^/]+\.tar(?:\.(?:gz|bz2|xz))?$",name):
+                      counts["nestedKernelCandidates"]+=1
+                      require(counts["nestedKernelCandidates"]<=12 and m.size<=2*1024**3)
+                      with t.extractfile(m) as f,tarfile.open(fileobj=f,mode="r|*") as child:
+                          scan(child,counts,True)
+                      counts["nestedKernelScanned"]+=1
+              counts["nestedEntries" if nested else "outerEntries"]+=n
+          if int(rc)==0 and http=="200" and p.is_file():
+              r["observedBytes"]=p.stat().st_size
+              r["classification"]="SIZE_MISMATCH"
+              if r["observedBytes"]==633140613:
+                  with p.open("rb") as f:r["observedSha256"]=hashlib.file_digest(f,"sha256").hexdigest()
+                  r["classification"]="CENSUS_FAILED"
+                  counts={k:0 for k in ("outerEntries","nestedEntries","nestedKernelCandidates","nestedKernelScanned","deviceTreeSources","serialCandidates","nandSources","ethernetCandidates","pcieCandidates","usbCandidates")}
+                  try:
+                      with tarfile.open(p,mode="r|*") as t: scan(t,counts)
+                      r["counts"]=counts
+                      r["classification"]="CENSUS_COMPLETE"
+                  except (OSError,ValueError,tarfile.TarError) as e:r["failureClass"]=type(e).__name__
+          Path(out).write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+          print(r["classification"])
+          sys.exit(0 if r["classification"]=="CENSUS_COMPLETE" else 2)
+          PY
+      - name: Upload source identity and counts only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-public-osp-census
+          path: ${{ runner.temp }}/osp-receipt/receipt.json
+          if-no-files-found: error
+          retention-days: 7
