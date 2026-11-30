@@ -1,0 +1,80 @@
+name: CRE FRITZ EIP97 exact vendor-source contract
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-fritz-eip97-source.yml'
+      - 'qualification/cre_fritz_eip97_r24/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise strict synthetic source and archive controls
+        run: |
+          set -euo pipefail
+          cd qualification/cre_fritz_eip97_r24
+          python3 -m unittest -v test_source_contract.py
+          python3 -m py_compile source_contract.py test_source_contract.py
+  source-identity:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Retrieve exact public AVM 7590 GPL source into disposable directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/osp-eip97-XXXXXX")"
+          echo "$work" > "$RUNNER_TEMP/osp-eip97-directory"
+          mkdir "$RUNNER_TEMP/osp-eip97-receipt"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --max-redirs 4 --max-time 420 --retry 1 --max-filesize 633140613 \
+            --silent --show-error \
+            --output "$work/official-source.tar.gz" \
+            'https://osp.avm.de/fritzbox/fritzbox-7590/source-files-FRITZ.Box_7590-grx5-08.25.tar.gz'
+      - name: Inspect exact header/platform identities, no source text in receipt
+        run: |
+          set -euo pipefail
+          work="$(cat "$RUNNER_TEMP/osp-eip97-directory")"
+          python3 qualification/cre_fritz_eip97_r24/source_contract.py \
+            "$work/official-source.tar.gz" \
+            "$(git rev-parse HEAD)" \
+            "$RUNNER_TEMP/osp-eip97-receipt/receipt.json"
+          python3 - "$RUNNER_TEMP/osp-eip97-receipt/receipt.json" <<'PY'
+          import json,sys
+          x=json.load(open(sys.argv[1],encoding='utf-8'))
+          assert x["status"]=="F0_EXACT_VENDOR_SOURCE_METADATA"
+          assert x["sourceBodyPublished"] is False
+          assert x["stockDriverBinaryMatched"] is False
+          assert x["nativeQemuQualified"] is False
+          assert x["actuatorAuthority"]=="NONE"
+          print("EIP97_EXACT_SOURCE_METADATA_PASS",x["archiveMembersScanned"],
+                x["header"]["macroDeclarations"],x["header"]["numericCandidateCount"])
+          PY
+      - name: Retain metadata-only receipt; no source bodies
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-fritz-eip97-source-contract
+          path: ${{ runner.temp }}/osp-eip97-receipt/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Destroy temporary vendor source
+        if: always()
+        run: |
+          set -euo pipefail
+          if test -f "$RUNNER_TEMP/osp-eip97-directory"; then
+            work="$(cat "$RUNNER_TEMP/osp-eip97-directory")"
+            case "$work" in "$RUNNER_TEMP"/osp-eip97-*) rm -rf -- "$work" ;; *) exit 2 ;; esac
+          fi
