@@ -18,7 +18,7 @@ jobs:
         with:
           name: cre-jfl-r3-tegra-qemu-native
           run-id: 46332654474
-          github-token: \${{ github.token }}
+          github-token: ${{ github.token }}
           path: replay
       - name: Verify executable provenance and installed dependencies
         run: |
