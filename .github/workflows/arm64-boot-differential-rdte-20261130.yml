@@ -63,8 +63,17 @@ jobs:
           new='EXPORT_SYMBOL_GPL(cpu_cgrp_subsys);\n#else\n#pragma clang attribute pop\n#endif\t/* CONFIG_CGROUP_SCHED */'
           assert s.count(old)==1 and s.count('#pragma clang attribute push')==1
           p.write_text(s.replace(old,new))
+          h=Path('upstream/kernel/sched/sched.h')
+          s=h.read_text()
+          decl='extern void sched_update_domains(void);\n'
+          stub='static inline void sched_update_domains(void) {}\n'
+          end='#endif\t/* CONFIG_CGROUP_SCHED */'
+          assert s.count(decl)==s.count(stub)==1 and end in s
+          s=s.replace(decl,'').replace(stub,'')
+          s=s.replace(end,end+'\n\n#ifdef CONFIG_SMP\n'+decl+'#else\n'+stub+'#endif',1)
+          h.write_text(s)
           PY
-          git -C upstream diff -- kernel/sched/autogroup.c kernel/sched/core.c > out/compat.patch
+          git -C upstream diff -- kernel/sched/autogroup.c kernel/sched/core.c kernel/sched/sched.h > out/compat.patch
           test -s out/compat.patch
           printf '%s\n' 'Source-built kernel with generic ARM64 defconfig, explicit virtual-platform options, disabled cgroups for the minimal Linux boot only, and recorded minimal scheduler include and disabled-cgroup pragma-balancing compatibility patches. This cannot qualify Android or vendor cgroup behavior. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
