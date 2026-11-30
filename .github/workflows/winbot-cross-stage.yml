@@ -2,6 +2,14 @@ name: WinBot public Windows payload cross-stage
 
 on:
   workflow_dispatch:
+    inputs:
+      verifier:
+        description: Exact public receipt verifier to qualify
+        type: choice
+        default: stable
+        options:
+          - stable
+          - strict-custody
 
 permissions:
   contents: read
@@ -116,11 +124,13 @@ jobs:
           path: ${{ runner.temp }}/winbot-cross-staged
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81
+          ref: ${{ inputs.verifier == 'strict-custody' && '3e6d47ce12d4731b85e5f37c6de8c8f59a886ce5' || '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81' }}
           persist-credentials: false
           sparse-checkout: rdte/winbot-api-smoke
       - name: Verify and execute the Linux-built WinBot payload on Windows
         shell: pwsh
+        env:
+          WINBOT_RECEIPT_VERIFIER: ${{ inputs.verifier }}
         run: |
           $ErrorActionPreference = 'Stop'
           $parent = Join-Path $env:RUNNER_TEMP 'winbot-cross-staged'
@@ -138,7 +148,14 @@ jobs:
             throw 'CROSS_STAGE_ARTIFACT_DIGEST_MISMATCH'
           }
           try {
-            if ((git rev-parse HEAD) -ne '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81') {
+            $actual = git rev-parse HEAD
+            $expected = '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81'
+            $verifierArgs = @()
+            if ($env:WINBOT_RECEIPT_VERIFIER -eq 'strict-custody') {
+              $expected = '3e6d47ce12d4731b85e5f37c6de8c8f59a886ce5'
+              $verifierArgs = @('--trusted-windows-host-receipt')
+            }
+            if ($actual -ne $expected) {
               throw 'PORTABLE_HELPER_SOURCE_MISMATCH'
             }
             $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
@@ -151,10 +168,10 @@ jobs:
               Get-Content -LiteralPath $guestReceipt
             }
             if ($probeExit -ne 0) { throw "PORTABLE_WINBOT_RUNTIME_EXIT_$probeExit" }
-            & py -3.12 $verifier $guestReceipt $nonce $receipt.bundle_sha256 $receipt.drain_sha256
+            & py -3.12 $verifier $guestReceipt $nonce $receipt.bundle_sha256 $receipt.drain_sha256 @verifierArgs
             if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_RECEIPT_REJECTED' }
             $otherNonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
-            & py -3.12 $verifier $guestReceipt $otherNonce $receipt.bundle_sha256 $receipt.drain_sha256
+            & py -3.12 $verifier $guestReceipt $otherNonce $receipt.bundle_sha256 $receipt.drain_sha256 @verifierArgs
             if ($LASTEXITCODE -ne 2) { throw 'PORTABLE_RECEIPT_ACCEPTED_WRONG_NONCE' }
             Write-Output 'WINBOT_PORTABLE_WINDOWS_RUNTIME_AND_RECEIPT_PASS'
           } finally {
