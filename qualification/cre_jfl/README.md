@@ -70,6 +70,47 @@ The [independent existing-workflow comparator](../cre_jfl_r11/compare_memory.py)
 
 Next frontier is the exact source-backed DRAM reporter/board-memory mapping and the earliest boot-stage where UART output stops, with targeted additional virtual peripherals only after a missing behavior is actually isolated. Existing Foundry identities remain unapproved local candidates; CRE VHE retains the sole generic importer. No new scheduler, artifact registry or publication gate is created.
 
+## R12: approved liberation MVP — source readiness, CRE VHE critics, and safe HIL
+
+This section is a **single code-adjacent index** for the latest public-safe
+qualifications; the actual source, native runner jobs and structured receipts
+remain authoritative. The owner-approved MVP prioritizes real Jetson control,
+then accelerator virtual hardware, then CRE improvements. Source compilation,
+emulator results and local synthetic HIL fixtures do **not** qualify any real
+Jetson image as loadable, reversible or production-ready.
+
+| Capability | Source / actual public workflow | Observed scope and limits |
+| --- | --- | --- |
+| **Five-board liberation source/rights readiness** | `qualification/cre_jfl_r12/readiness.py`; `.github/workflows/cre-jfl-r12-readiness.yml` | Actual pinned R7 GPL TX1/Nano/TX2 ELF/BIN/notice, EDK2 donor, 15 NVIDIA firmware objects **metadata only**; five profiles and 55 component claims, 5 actual negative controls. Physical identity, loadability and safe rollback UNKNOWN. |
+| **GPU/Host1x causal critic hardening** | `qualification/cre_jfl_r8/accelerator_vantage_reduce.py`, `qualification/cre_jfl_r12/causal_holdout.py`; existing `.github/workflows/cre-jfl-r8-accelerator-vantages.yml` | Two independent actual native GPU models, 52 DMA+41 Host1x QTest events; 16 forged/omitted/extra control negatives rejected; exact model/MAF verified. **Source-specific**, not generic VHE importer or physical GPU claim. |
+| **Evidence/CRE flywheel checkpoint** | `qualification/cre_jfl_r12/flywheel_evidence.py`; `.github/workflows/cre-jfl-r12-flywheel.yml` | Actual R9–R11 no-banner→documented X0 handoff→UART correction and QMP-versus-firmware DRAM contradiction independently replayed; 9 evidence mutations refused. Cross-target and generic CRE/runtime improvement **NOT_RUN/NOT_ADMITTED**. |
+| **Fail-closed read-only owner HIL collector** | `qualification/cre_jfl_r12/readonly_hil.py`, `qualification/cre_jfl_r12/README-hil.md`; `.github/workflows/cre-jfl-r12-hil-readonly.yml` | Local-only private 0600 JSON, overwrite/absent/wrong hardware rejection, collects no serial/MAC/keys/fuses. Public CI is **SYNTHETIC_FIXTURE_ONLY**, no real Jetson was touched. |
+| **Source-controlled Nano Linux Image / DTB candidate** | `qualification/cre_jfl_r12/nano_linux_build_receipt.py`; `.github/workflows/cre-jfl-r12-nano-linux.yml` | GPL Linux v6.12 source pin, `CONFIG_LOCALVERSION=-jfl-mvp-r12` and actual arm64 Image + `tegra210-p3450-0000.dtb` build workcell. **Source build acceptance remains pending until native terminal receipt and artifact identity are inspected.** No physical boot/rollback. |
+
+### Next physical admission step
+
+An admitted local actor, not a public GHA runner, must independently read the
+real board/carrier revision and stock boot-trust/storage/recovery state.
+`readonly_hil.py --help` describes the local-only read path; the companion
+README gives human, automation and agent entrypoints. Do not send private
+real-board logs, vendor firmware, keys or personal device identifiers to public
+GitHub Actions or claim real-device testing from a synthetic cloud fixture.
+Even a successful private inventory is **not** authorization to write a fuse,
+boot partition or firmware. The first MVP physical acceptance is actual
+owner-modified kernel/DTB/rootfs boot with independently verified backups,
+three cold boots and a successful reversible change/rollback.
+
+### Evidence boundaries for all consumers
+
+The single source of capability truth is the current checked-in source plus
+its exact public native receipt. Device-internal QEMU logs and QTest are
+different observations from one virtual provider, not independent silicon.
+Source-compiled U-Boot and a real model UART banner are useful boot-contract
+evidence, but not physical NVIDIA ROM/MB1 signature-chain compatibility.
+An unknown or unqualified actuator must remain unavailable. Rate/loss,
+clock-domain reconciliation, shader execution, silicon behavior and full CRE
+native runtime admission remain separately gated.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
