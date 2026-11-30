@@ -1,0 +1,44 @@
+name: CRE R08 GIC DTB compatibility hypothesis
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r08-gic.yml'
+      - 'qualification/cre_wrt_r08/gic/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gic-fault-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision QEMU ARM and devicetree utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler gcc
+      - name: Compile exact public Rango board DTB
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CRE_BOARD_WORK: ${{ runner.temp }}/cre-wrt-r08-gic/target
+        run: timeout 130 python3 qualification/cre_wrt_r04/inventory.py
+      - name: Experiment with GIC DTB binding substitution under QEMU
+        env:
+          CRE_GIC_OUTPUT: ${{ runner.temp }}/cre-wrt-r08-gic
+        run: timeout 160 python3 qualification/cre_wrt_r08/gic/probe.py
+      - name: Retain only bounded derived/serial evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r08-gic-shim-evidence
+          path: |
+            ${{ runner.temp }}/cre-wrt-r08-gic/gic-probe.json
+            ${{ runner.temp }}/cre-wrt-r08-gic/original-rango.serial.log
+            ${{ runner.temp }}/cre-wrt-r08-gic/adapted-gic.serial.log
+          if-no-files-found: warn
+          retention-days: 7
