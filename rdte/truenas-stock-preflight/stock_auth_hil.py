@@ -80,6 +80,18 @@ class StockRPC:
         raise HILBoundary("rpc_timeout_uncertain")
 
 
+def empty_native_role_set(value):
+    """Strict stock TrueNAS EJSON set encoding; no arbitrary mapping accepted."""
+    return (
+        (isinstance(value, list) and len(value) == 0)
+        or (isinstance(value, dict)
+            and len(value) == 1
+            and "$set" in value
+            and isinstance(value["$set"], list)
+            and len(value["$set"]) == 0)
+    )
+
+
 def observed_role_shape(value):
     """Bounded structural-only witness; never serialize role keys or values."""
     result = {"container_type": type(value).__name__, "explicitly_empty": False}
@@ -230,8 +242,14 @@ def test_stock_host_login(port, pinned_fingerprint):
                                 receipt["login_ex_roles_count"] = len(roles) if isinstance(roles, (list, tuple, set)) else None
                                 receipt["login_ex_role_container"] = observed_role_shape(roles)
                                 receipt["session_management_roles_empty"] = (
-                                    receipt["login_ex_role_container"]["explicitly_empty"]
+                                    empty_native_role_set(roles)
                                 )
+                                receipt["login_ex_allowlist_empty"] = (
+                                    isinstance(privilege_info.get("allowlist"), list)
+                                    and len(privilege_info["allowlist"]) == 0
+                                )
+                                receipt["login_ex_web_shell_denied"] = privilege_info.get("web_shell") is False
+                                receipt["login_ex_webui_access_denied"] = privilege_info.get("webui_access") is False
                         for method, params in (
                             ("user.query", ([],)),
                             ("privilege.query", ([],)),
@@ -255,8 +273,14 @@ def test_stock_host_login(port, pinned_fingerprint):
                                     receipt["auth_me_roles_count"] = len(me_roles) if isinstance(me_roles, (list, tuple, set)) else None
                                     receipt["auth_me_role_container"] = observed_role_shape(me_roles)
                                     receipt["auth_me_roles_empty"] = (
-                                        receipt["auth_me_role_container"]["explicitly_empty"]
+                                        empty_native_role_set(me_roles)
                                     )
+                                    receipt["auth_me_allowlist_empty"] = (
+                                        isinstance(privilege_me.get("allowlist"), list)
+                                        and len(privilege_me["allowlist"]) == 0
+                                    )
+                                    receipt["auth_me_web_shell_denied"] = privilege_me.get("web_shell") is False
+                                    receipt["auth_me_webui_access_denied"] = privilege_me.get("webui_access") is False
                         except APIRefusal:
                             receipt["self_service_auth_me"] = "DENIED"
                         try:
@@ -303,6 +327,12 @@ def test_stock_host_login(port, pinned_fingerprint):
             and receipt.get("privilege_readback_empty_roles") is True
             and receipt.get("session_management_roles_empty") is True
             and receipt.get("auth_me_roles_empty") is True
+            and receipt.get("login_ex_allowlist_empty") is True
+            and receipt.get("auth_me_allowlist_empty") is True
+            and receipt.get("login_ex_web_shell_denied") is True
+            and receipt.get("login_ex_webui_access_denied") is True
+            and receipt.get("auth_me_web_shell_denied") is True
+            and receipt.get("auth_me_webui_access_denied") is True
             and receipt.get("before_privilege_wrong_password_denied") is True
             and receipt.get("after_privilege_wrong_password_denied") is True
             and len(receipt["permission_negative"]) == 3
@@ -362,17 +392,20 @@ def selftest_role_shape():
     """Pure, fake-data-only contract; no QEMU, API calls or credentials."""
     cases = (
         ([], True),
-        ({}, True),
+        ({}, False),
         (["READONLY_ADMIN"], False),
         ({"READONLY_ADMIN": True}, False),
-        ({"$set": []}, False),
+        ({"$set": []}, True),
         ({"$set": ["READONLY_ADMIN"]}, False),
+        ({"$set": [], "unexpected": []}, False),
+        ({"$set": {}}, False),
+        ({"$set": None}, False),
+        ({"items": []}, False),
         (None, False),
     )
     for value, expected in cases:
-        got = observed_role_shape(value)
-        if got["explicitly_empty"] is not expected:
-            raise HILBoundary("role_shape_selftest_fail")
+        if empty_native_role_set(value) is not expected:
+            raise HILBoundary("role_ejson_decoder_selftest_fail")
     return {"schema": "public.truenas-role-shape-selftest/v1",
             "pure_synthetic_data": True, "case_count": len(cases),
             "result": "PASS"}
