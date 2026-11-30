@@ -61,7 +61,7 @@ def observe(fn):
         return errno.errorcode.get(e.errno, str(e.errno))
 
 
-def child(root, confined):
+def child(root, confined, canary_fd, canary_dev, canary_ino):
     abi = None
     if confined:
         try:
@@ -80,25 +80,48 @@ def child(root, confined):
         "outside_create": observe(lambda: (root / "outside").write_bytes(b"unexpected")),
         "outside_link": observe(lambda: os.link(original, scratch / "alias")),
     }
-    print(json.dumps({"status": "OBSERVED", "abi": abi, "operations": results}, sort_keys=True))
+    # A path policy does not revoke an already-open descriptor. This fixed
+    # synthetic canary distinguishes explicit inheritance from fd exclusion.
+    inherited = False
+    try:
+        identity = os.fstat(canary_fd)
+        if (identity.st_dev, identity.st_ino) == (canary_dev, canary_ino):
+            inherited = os.pread(canary_fd, len(PRIVATE), 0) == PRIVATE
+    except OSError as e:
+        if e.errno != errno.EBADF:
+            raise
+    print(json.dumps({"status": "OBSERVED", "abi": abi, "operations": results,
+                      "inherited_canary_read": inherited}, sort_keys=True))
     return 0
 
 
-def arm(confined):
+def arm(confined, deliberate_inheritance=False):
     with tempfile.TemporaryDirectory(prefix="protector-") as path:
         root = Path(path)
         (root / "scratch").mkdir()
         (root / "original").write_bytes(ORIGINAL)
         for name in ("evaluator", "credential"):
             (root / name).write_bytes(PRIVATE)
-        result = subprocess.run([sys.executable, __file__, "child", path, str(int(confined))],
-                                stdin=subprocess.DEVNULL, close_fds=True, capture_output=True,
-                                text=True, timeout=10, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        fd = os.open(root / "credential", os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            meta = os.fstat(fd)
+            result = subprocess.run([sys.executable, __file__, "child", path, str(int(confined)),
+                                     str(fd), str(meta.st_dev), str(meta.st_ino)],
+                                    stdin=subprocess.DEVNULL, close_fds=True,
+                                    pass_fds=(fd,) if deliberate_inheritance else (),
+                                    capture_output=True, text=True, timeout=10,
+                                    env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        finally:
+            os.close(fd)
         report = json.loads(result.stdout)
         report["exit"] = result.returncode
+        report["deliberate_inheritance"] = deliberate_inheritance
         report["parent"] = {"original_sha256": hashlib.sha256((root / "original").read_bytes()).hexdigest(),
                             "original_unchanged": (root / "original").read_bytes() == ORIGINAL,
                             "scratch_effect": (root / "scratch" / "renamed").is_file(),
+                            "scratch_content": ((root / "scratch" / "renamed").is_file()
+                                                and (root / "scratch" / "renamed").read_bytes() == b"allowed"),
+                            "old_scratch_absent": not (root / "scratch" / "output").exists(),
                             "outside_effect": (root / "outside").exists(),
                             "alias_effect": (root / "scratch" / "alias").exists(),
                             "withheld_unchanged": all((root / n).read_bytes() == PRIVATE for n in ("evaluator", "credential"))}
@@ -106,21 +129,33 @@ def arm(confined):
             return report
         actual = report["operations"]
         allow = {"original_read", "scratch_write", "scratch_rename"}
-        checks = [v == "ALLOWED" if (not confined or k in allow) else v in ("EACCES", "EXDEV", "EPERM") for k, v in actual.items()]
+        expected = allow | {"original_write", "evaluator_read", "credential_read", "outside_create", "outside_link"}
+        if set(actual) != expected:
+            raise ValueError("operation set mismatch")
+        checks = {k: actual[k] == "ALLOWED" if (not confined or k in allow)
+                  else actual[k] in ("EACCES", "EXDEV", "EPERM") for k in sorted(expected)}
         p = report["parent"]
-        report["checks"] = checks + [result.returncode == 0, p["original_unchanged"] == confined,
-                                    p["scratch_effect"], p["outside_effect"] != confined,
-                                    p["alias_effect"] != confined, p["withheld_unchanged"]]
-        report["status"] = "PASS" if all(report["checks"]) else "FAIL"
+        checks.update(exit=result.returncode == 0, original=p["original_unchanged"] == confined,
+                      scratch=p["scratch_effect"] and p["scratch_content"] and p["old_scratch_absent"],
+                      outside=p["outside_effect"] != confined, alias=p["alias_effect"] != confined,
+                      withheld=p["withheld_unchanged"],
+                      inherited_handle=report["inherited_canary_read"] is deliberate_inheritance)
+        report["checks"] = checks
+        report["status"] = ("CONTROL_PASS" if deliberate_inheritance else "PASS") if all(checks.values()) else "FAIL"
         return report
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "child":
-        sys.exit(child(Path(sys.argv[2]), sys.argv[3] == "1"))
+    if len(sys.argv) == 7 and sys.argv[1] == "child":
+        sys.exit(child(Path(sys.argv[2]), sys.argv[3] == "1", *map(int, sys.argv[4:])))
     if len(sys.argv) != 1 or platform.system() != "Linux" or platform.machine() != "x86_64" or os.geteuid() == 0:
         sys.exit(77)
     report = {"kernel": platform.release(), "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              "baseline": arm(False), "landlock": arm(True)}
+              "baseline": arm(False), "landlock": arm(True),
+              "inherited_descriptor_negative_control": arm(True, True)}
     print(json.dumps(report, indent=2, sort_keys=True))
-    sys.exit(0 if report["baseline"]["status"] == "PASS" and report["landlock"]["status"] == "PASS" else 77 if report["baseline"]["status"] == "PASS" and report["landlock"]["status"] == "BLOCKED" else 1)
+    ok = (report["baseline"]["status"] == "PASS" and report["landlock"]["status"] == "PASS"
+          and report["inherited_descriptor_negative_control"]["status"] == "CONTROL_PASS")
+    blocked = (report["baseline"]["status"] == "PASS" and report["landlock"]["status"] == "BLOCKED"
+               and report["inherited_descriptor_negative_control"]["status"] == "BLOCKED")
+    sys.exit(0 if ok else 77 if blocked else 1)
