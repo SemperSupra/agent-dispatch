@@ -1,0 +1,11 @@
+# R05 — original L4T 4.9 B01 kernel first-boot qualification
+
+Owner: GPU #27, with Jetson firmware/physical work owned by JFL #26 and reference custody owned by MAF #40. This is a genuine Linux 4.9 ARM64 source build and bounded first-boot attempt in the publicly qualified Tegra X1 QEMU model, not an Ubuntu generic ARM virt substitution.
+
+Source is the publicly mirrored GPL OE4T/linux-tegra-4.9 at pinned commit 6944a5ce1dae5947ff24ada6b6592d9e3062d38c. It includes the source B01 board device tree nvidia/platform/t210/porg/kernel-dts/tegra210-p3448-0000-p3449-0000-b00.dts and NVGPU kernel source overlays. This mirror is not yet independently byte-compared against NVIDIA's official R32.7.6 public_sources archive. Original NVIDIA QSPI/SD image, proprietary firmware and installed guest root filesystem are not present.
+
+The public GHA workflow compiles the original GPL 4.9 ARM64 kernel Image and exact source B01 DTB (or retains first native failure). Then it acquires a previously qualified hash-pinned GPL Tegra QEMU binary through the existing public GHA artifact and tries to direct-boot via QEMU -kernel/-dtb. We retain bounded original UART, stderr, QEMU exit/timeout, binary/source identities and an explicit missing-kernel negative. Actual Linux version and nvgpu initialization can be asserted only if the UART bytes support it; QEMU refusing the direct-boot argument is a useful first-failure result, not a Linux GPU initialization success.
+
+Native Linux kernel boot may fail at old-compiler dependencies, boot ROM handoff, QEMU -kernel support, ARM64 CPU features, UART routing, or absent platform controller and firmware model. Do not repair by booting generic ARM virt while claiming native T210 compatibility. If original driver init is not observed, record DRIVER_NOT_REACHED and the earliest traceable failure. Physical Nano and CRE live protection remain NOT QUALIFIED. Never flash, alter fuses, publish vendor blobs, or promote MAF identities from this experiment.
+
+Success for this workcell means source-pinned build-and-first-failure diagnostics with independent evidence, not full Jetson Linux/cuda/graphics. Subsequent work uses the first failure to implement authentic T210 hardware and firmware-facing behavior, preserving source and license boundaries.
