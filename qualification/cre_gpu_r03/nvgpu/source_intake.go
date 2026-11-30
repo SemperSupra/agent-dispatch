@@ -74,7 +74,7 @@ func licensePresent(license string, b []byte) bool {
  return false
 }
 func validPath(p string) bool {
- return p != "" && filepath.IsLocal(p) && !strings.Contains(p, "\") && p == filepath.ToSlash(filepath.Clean(p)) && !strings.HasPrefix(p, ".")
+ return p != "" && filepath.IsLocal(p) && !strings.Contains(p, "\\") && p == filepath.ToSlash(filepath.Clean(p)) && !strings.HasPrefix(p, ".")
 }
 func verifySource(source Source, content []byte) error {
  if !validPath(source.Path) {return errors.New("unsafe source path")}
@@ -127,10 +127,8 @@ func run(out string) error {
  if !result.Negatives["wrong_git_blob_refused"]||!result.Negatives["altered_license_refused"] {return errors.New("adversarial checks failed")}
  result.ByteVerified=true
  raw,err:=json.MarshalIndent(result,"","  ");if err!=nil{return err}
- if err:=os.WriteFile(filepath.Join(out,"source-intake.json"),append(raw,'
-'),0600);err!=nil{return err}
- fmt.Printf("SOURCE_PIN_PASS files=%d bad_blob_refused=%v changed_license_refused=%v exact_revision=%s
-",
+ if err:=os.WriteFile(filepath.Join(out,"source-intake.json"),append(raw,'\n'),0600);err!=nil{return err}
+ fmt.Printf("SOURCE_PIN_PASS files=%d bad_blob_refused=%v changed_license_refused=%v exact_revision=%s\n",
   len(result.Members),result.Negatives["wrong_git_blob_refused"],result.Negatives["altered_license_refused"],revision)
  return nil
 }
