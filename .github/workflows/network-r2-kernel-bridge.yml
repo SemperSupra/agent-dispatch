@@ -1,0 +1,75 @@
+name: Network R2 isolated Linux kernel L2 wired bridge and DHCP
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r2-kernel-bridge.yml'
+      - 'qualification/network_r2_l2bridge/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-r2-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  actual-kernel-bridge-synthetic-endpoints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify source syntax before privileged synthetic test
+        run: |
+          set -euo pipefail
+          bash -n qualification/network_r2_l2bridge/network-r2.sh
+          sh -n qualification/network_r2_l2bridge/udhcpc-hook.sh
+          test -f qualification/network_r2_l2bridge/README.md
+      - name: Install only public Ubuntu packages on disposable runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 dnsmasq-base busybox iputils-ping
+      - name: Exercise actual namespace-to-namespace kernel network path and synthetic link fault
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/network-r2"
+          bash qualification/network_r2_l2bridge/network-r2.sh "$RUNNER_TEMP/network-r2/verdict.json" \
+            2>&1 | tee "$RUNNER_TEMP/network-r2/test.log"
+      - name: Independently verify evidence and deny physical claims
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "network-r2/verdict.json"
+          obj = json.loads(path.read_text())
+          for field in ("bridge_l2_test_executed", "single_upstream_dhcp_observed",
+                        "client_dhcp_lease_observed", "client_gateway_reachable",
+                        "link_down_failure_observed", "link_up_recovery_observed",
+                        "ap_ipv4_forwarding_disabled"):
+              assert obj[field] is True, field
+          for field in ("real_wrt_device_tested", "real_fritz_device_tested",
+                        "real_wifi_roaming_tested", "native_mesh_membership_proven",
+                        "private_source_used", "owner_physical_permission_used"):
+              assert obj[field] is False, field
+          assert obj["synthetic"] is True
+          print("Observed Linux L2 synthetic test accepted; all physical claims denied")
+          PY
+          sha256sum "$RUNNER_TEMP/network-r2/verdict.json" | tee "$RUNNER_TEMP/network-r2/sha256.txt"
+      - name: Preserve only synthetic derived evidence and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r2-kernel-l2-bridge-synthetic
+          path: |
+            ${{ runner.temp }}/network-r2/test.log
+            ${{ runner.temp }}/network-r2/verdict.json
+            ${{ runner.temp }}/network-r2/sha256.txt
+          if-no-files-found: warn
+          retention-days: 7
