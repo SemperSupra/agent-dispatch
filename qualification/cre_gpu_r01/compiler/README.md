@@ -10,7 +10,7 @@ Use Linux with GCC, G++, Meson, Ninja, Python 3.12 with Mako and `distutils` com
 python3 qualification/cre_gpu_r01/compiler/check_witness.py /tmp/maxwell-witness-evidence
 ```
 
-The script verifies both source archive hashes before building UAM and envytools in scratch. It checks that two compilations agree byte for byte, then requires exactly one plain register-form `IADD` in the independent disassembly. It compares the reported offset and word with the raw code and exercises those exact eight bytes against the existing Go emulator. The output directory retains the compiler outputs, build logs, model test log, and `receipt.json`. A passing receipt is written only after the race test succeeds.
+The script verifies both source archive hashes before building UAM and envytools in scratch. It checks that two compilations agree byte for byte, then requires exactly one plain register-form `IADD` in the independent disassembly. It compares the reported offset and word with the raw code and exercises those exact eight bytes against the Go emulator. It also runs the exact emitted loads, add and store on CPU-backed memory with a caller-supplied address pair and compares the whole memory image. The constant-buffer bootstrap, scheduling and shader termination are outside that slice. The output directory retains the compiler outputs, build logs, model test log, and `receipt.json`. A passing receipt is written only after the race tests succeed.
 
 The [Ubuntu 24.04 qualification workflow](../../../.github/workflows/cre-gpu-uam-witness.yml) runs the same script on pull requests and retains the evidence for seven days.
 

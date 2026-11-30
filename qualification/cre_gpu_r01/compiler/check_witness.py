@@ -83,22 +83,25 @@ def verify_witness(compiler, decoder, fixture, output, scratch):
     offset, instruction, registers = extract_iadd(raw, (output / "witness.disasm").read_text())
     model = scratch / "model"
     model.mkdir()
-    implementation = fixture.parent / "isa" / "iadd.go"
-    shutil.copyfile(implementation, model / implementation.name)
+    model_sources = sorted(path for path in (fixture.parent / "isa").glob("*.go")
+                           if not path.name.endswith("_test.go"))
+    for path in model_sources:
+        shutil.copyfile(path, model / path.name)
     shutil.copyfile(fixture / "witness_test.go", model / "witness_test.go")
     (model / "go.mod").write_text("module compiler-witness\n\ngo 1.22\n")
     (model / "witness.iadd").write_bytes(instruction)
     (model / "witness.registers").write_bytes(bytes(registers))
+    (model / "witness.bin").write_bytes(raw)
     run_logged(["go", "test", "-race", "-count=1", "-v", "./..."], output / "model-test.log",
                timeout=180, cwd=model)
 
     receipt = {
         "result": "pass",
-        "scope": "compiler output, independent disassembly, and CPU single-instruction emulation",
+        "scope": "compiler output, independent disassembly, and CPU instruction-slice emulation",
         "uam": {"revision": UAM, "archive_sha256": UAM_SHA256, "binary_sha256": sha256(compiler)},
         "envytools": {"revision": ENVYTOOLS, "archive_sha256": ENVYTOOLS_SHA256,
                       "binary_sha256": sha256(decoder)},
-        "model_source_sha256": sha256(implementation),
+        "model_source_sha256": {path.name: sha256(path) for path in model_sources},
         "model_test_sha256": sha256(fixture / "witness_test.go"),
         "output_sha256": {name: sha256(output / name) for name in (shader.name, *names)},
         "raw_code_size": len(raw),

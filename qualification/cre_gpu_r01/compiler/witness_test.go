@@ -2,6 +2,7 @@ package isa
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"testing"
 )
@@ -35,6 +36,24 @@ func TestCompilerWitness(t *testing.T) {
 		registers = before
 		if err := ExecuteIADD(refused, &registers); err == nil || registers != before {
 			t.Fatalf("predicated variant must refuse without changing registers, error %v", err)
+		}
+	}
+}
+
+func TestCompilerWitnessMemorySlice(t *testing.T) {
+	code, err := os.ReadFile("witness.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = 0x8001020000
+	for _, pair := range [][2]uint32{{0xffffffff, 2}, {7, 2}, {7, 4}} {
+		memory := bytes.Repeat([]byte{0xa5}, 20)
+		binary.LittleEndian.PutUint32(memory[4:], pair[0])
+		binary.LittleEndian.PutUint32(memory[8:], pair[1])
+		want := bytes.Clone(memory)
+		binary.LittleEndian.PutUint32(want[12:], uint32(uint64(pair[0])+uint64(pair[1])))
+		if err := RunWitnessMemorySlice(code, memory, base, base+4); err != nil || !bytes.Equal(memory, want) {
+			t.Fatalf("operands %#v: memory %x, expected %x, error %v", pair, memory, want, err)
 		}
 	}
 }

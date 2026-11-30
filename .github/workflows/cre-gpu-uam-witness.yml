@@ -5,7 +5,7 @@ on:
     paths:
       - .github/workflows/cre-gpu-uam-witness.yml
       - qualification/cre_gpu_r01/compiler/**
-      - qualification/cre_gpu_r01/isa/iadd.go
+      - qualification/cre_gpu_r01/isa/**
 
 permissions:
   contents: read
