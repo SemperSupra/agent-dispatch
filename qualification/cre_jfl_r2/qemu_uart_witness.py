@@ -77,7 +77,7 @@ def main():
         "native_pl011": positive,
         "native_tegra210_uart": not negative,
         "serial_mm_donor_listed": "serial-mm" in device_list,
-        "tegra_named_machine_lines": [ln.strip() for ln in machine_list.splitlines() if re.search(r"tegra", ln, re.IGNORECASE)],
+        "tegra_named_machine_lines": [ln.strip() for ln in machine_list.splitlines() if re.search(r"(?i)(?<![A-Za-z])tegra(?:[0-9]|x[0-9])", ln)],
         "tegra210_machine_named": bool(re.search(r"(?i)tegra(?:210|x1)", machine_list)),
         "fidelity": "F0_MODEL_GAP_WITH_NATIVE_QTEST_WITNESS",
         "tegra210_qemu_model_verified": False,
