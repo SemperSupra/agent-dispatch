@@ -1,0 +1,41 @@
+name: CRE JFL R4 synthetic BPMP instruction execution
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r4-bpmp-execution.yml'
+      - 'qualification/cre_jfl_r4/bpmp_execution_probe.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bpmp-execution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact public Tegra QEMU executable
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Fetch exact original 24-byte BPMP firmware binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-synthetic-bpmp
+          run-id: 46332352359
+          github-token: ${{ github.token }}
+          path: firmware
+      - name: Execute original firmware under real Tegra X1 virtual hardware
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          mkdir -p out
+          python3 qualification/cre_jfl_r4/bpmp_execution_probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r4-bpmp-execution
+          path: out/
+          retention-days: 7
