@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Disposable stock TrueNAS 25.10.8 installed-disk first-boot witness.
+"""Disposable stock TrueNAS 25.10.8 synthetic host authentication HIL witness.
 
 The only guest media is the official verified ISO and a new blank sparse virtual
-disk. No host appliance, private product, public API credential or guest network.
-This stage also verifies an observed stock installation-success framebuffer on a fresh owned qcow2, shuts down the installer VM, removes the ISO and boots only the installed disk with networking disabled. OS boot acceptance requires independently reviewing captured frames.
+disk. No host appliance, private product, user credential or guest Internet.
+An installed stock system is booted behind QEMU user-mode network restrict=on;
+only two host localhost-forwarded ports connect to guest HTTP/HTTPS. First
+capture a genuine anonymous browser first-login page; then create exclusively
+synthetic accounts and ephemeral in-RAM credentials using supported middleware.
+No private product, production account, public credential, or persistent disk.
 """
 from pathlib import Path
-import fcntl,hashlib,json,os,shutil,socket,struct,subprocess,tempfile,time,urllib.request,zlib,binascii
+import fcntl,hashlib,json,os,shutil,socket,ssl,http.client,struct,subprocess,tempfile,time,urllib.request,zlib,binascii,re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCALE-25.10.8.iso"
 PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
 result_dir=Path(__file__).parent/"results"
 result_dir.mkdir(exist_ok=True)
-report={"schema":"public.stock-truenas25.10.8-installed-disk-firstboot/v1","release":"25.10.8",
+report={"schema":"public.stock-truenas25.10.8-synthetic-host-auth/v1","release":"25.10.8",
  "official_iso_sha256":PIN,"private_product_tested":False,
- "physical_appliance_touched":False,"guest_has_network":False,
+ "physical_appliance_touched":False,"guest_has_network":True,
  "used_default_system_changes":False,"screenshots":[],"checks":[],
  "result":"NOT_RUN","cleanup":"PENDING"}
 def expect(name,passed,detail=None):
@@ -22,6 +28,126 @@ def expect(name,passed,detail=None):
  if detail is not None:item["detail"]=detail
  report["checks"].append(item)
  if not passed:raise RuntimeError("fixture admission failed: "+name)
+
+def random_loopback_port():
+ # Only disposable runner localhost binds are admitted. The short gap between
+ # releasing the reservation and QEMU binding is handled fail-closed by QEMU.
+ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+  sock.bind(("127.0.0.1",0))
+  return sock.getsockname()[1]
+
+def probe_http(port):
+ # No authentication, POST, cookies or browser insecure-mode workarounds.
+ result={"transport":"http","response":False}
+ try:
+  c=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+  try:
+   c.request("GET","/",headers={"Host":"truenas.local","Connection":"close"})
+   res=c.getresponse()
+   data=res.read(1024)
+   result={"transport":"http","response":True,"status":res.status,
+           "body_prefix_sha256":hashlib.sha256(data).hexdigest(),
+           "content_type":str(res.getheader("Content-Type",""))[:48]}
+  finally:c.close()
+ except (OSError,TimeoutError,http.client.HTTPException) as e:
+  result["error_class"]=type(e).__name__
+ return result
+
+def probe_tls(port):
+ # TLS certificate readback only. The stock first-boot certificate is not a
+ # trusted issuer, therefore NO credentials or API requests are transmitted.
+ result={"transport":"tls","handshake":False,"credentials_sent":False}
+ try:
+  with socket.create_connection(("127.0.0.1",port),timeout=3) as tcp:
+   context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+   context.check_hostname=False
+   context.verify_mode=ssl.CERT_NONE  # inspect only, never authenticate
+   with context.wrap_socket(tcp,server_hostname="truenas.local") as conn:
+    raw=conn.getpeercert(binary_form=True)
+    result={"transport":"tls","handshake":bool(raw),
+            "cert_sha256":hashlib.sha256(raw or b"").hexdigest(),
+            "protocol":conn.version(),"credentials_sent":False,
+            "trust":"UNVERIFIED_BOOTSTRAP_ONLY"}
+ except (OSError,TimeoutError,ssl.SSLError) as e:
+  result["error_class"]=type(e).__name__
+ return result
+
+class PublicPageText(HTMLParser):
+ def __init__(self):
+  super().__init__()
+  self.ignore=0;self.labels=[]
+ def handle_starttag(self,tag,attrs):
+  if tag in ("script","style","noscript"):self.ignore+=1
+ def handle_endtag(self,tag):
+  if tag in ("script","style","noscript"):self.ignore=max(0,self.ignore-1)
+ def handle_data(self,data):
+  if self.ignore:return
+  value=" ".join(data.split())
+  if 2<=len(value)<=96 and value[0].isalnum() and all(ch.isalnum() or ch.isspace() or ch in ".,:;!?()/\u0027\u0022-" for ch in value):
+   if value not in self.labels:self.labels.append(value)
+
+def capture_readonly_bootstrap_page(port):
+ # Playwright uses the runner's pre-installed Chrome and the exact stock
+ # guest loopback HTTPS forward. This is anonymous first-login UI only.
+ # Self-signed boot cert is allowed for visual inspection; no credentials,
+ # API calls, or real appliance networking are permitted.
+ chrome=next((c for c in ("google-chrome","google-chrome-stable","chromium","chromium-browser")
+              if shutil.which(c)),None)
+ node=shutil.which("node")
+ result={"browser_available":chrome is not None and node is not None,
+         "submitted_credentials":False,
+         "ssl_trust":"UNVERIFIED_BOOTSTRAP_UI_READ_ONLY",
+         "screenshot_captured":False}
+ if not chrome or not node:
+  result["error_class"]="BrowserRuntimeUnavailable"
+  return result
+ with tempfile.TemporaryDirectory(prefix="hlib-public-playwright-") as tmp:
+  metadata=Path(tmp)/"playwright-browser.json"
+  image=result_dir/"truenas25.10.8-bootstrap-login-readonly.png"
+  argv=[node,str(Path(__file__).with_name("browser_capture.cjs")),
+        f"https://127.0.0.1:{port}/",str(image),str(metadata),shutil.which(chrome)]
+  try:
+   proc=subprocess.run(argv,capture_output=True,timeout=90)
+   result["process_exit_code"]=proc.returncode
+   result["stderr_sha256"]=hashlib.sha256(proc.stderr).hexdigest()
+   if metadata.is_file():
+    d=json.loads(metadata.read_text(encoding="utf-8"))
+    result["page"]=d
+    result["dom_observed"]=bool(d.get("rendered_body_present"))
+    result["screenshot_captured"]=bool(d.get("browser_capture")) and image.is_file()
+    if result["screenshot_captured"]:
+     result["screenshot_sha256"]=hashlib.sha256(image.read_bytes()).hexdigest()
+   else:
+    result["error_class"]="NoVisualReceipt"
+  except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+   result["error_class"]=type(e).__name__
+ return result
+
+def probe_https_anonymous(port):
+ # Never send a credential or trust this bootstrap certificate as a PKI CA.
+ # This is a one-shot read-only response and redirect classification.
+ result={"response":False,"credentials_sent":False}
+ try:
+  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+  ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE
+  c=http.client.HTTPSConnection("127.0.0.1",port,timeout=5,context=ctx)
+  try:
+   c.request("GET","/",headers={"Host":"127.0.0.1","Connection":"close"})
+   res=c.getresponse()
+   location=res.getheader("Location","")
+   redirect=urlsplit(location) if location else None
+   result={"response":True,"status":res.status,
+           "redirect_present":bool(location),
+           "redirect_host_is_loopback":(redirect.hostname in ("127.0.0.1","localhost") if redirect else None),
+           "redirect_absolute":bool(redirect and redirect.netloc),
+           "content_type":str(res.getheader("Content-Type",""))[:50],
+           "credentials_sent":False}
+   res.read(256)
+  finally:c.close()
+ except (OSError,TimeoutError,ssl.SSLError,http.client.HTTPException) as exc:
+  result["error_class"]=type(exc).__name__
+ return result
+
 def system(*a,timeout=150):
  return subprocess.run(list(a),capture_output=True,text=True,check=True,timeout=timeout)
 def make_png(ppm:Path,png:Path):
@@ -246,21 +372,52 @@ try:
    iso.unlink()
    monitor=work/"firstboot-monitor.sock"
    bootserial=work/"firstboot-serial.log"
+   http_port=random_loopback_port()
+   https_port=random_loopback_port()
+   if http_port==https_port: raise RuntimeError("loopback port collision")
+   report["network"]={"mode":"QEMU_slirp_restrict_on","host_bind":"127.0.0.1",
+                        "guest_egress_allowed":False,"ports":[80,443],
+                        "credential_testing":False,"http":{},"tls":{}}
    bootargv=["qemu-system-x86_64","-machine","q35","-enable-kvm",
               "-cpu","host","-m","8192","-smp","2","-boot","c",
               "-drive",f"file={diskimage},format=qcow2,if=virtio",
               "-display","none","-vga","std",
               "-monitor",f"unix:{monitor},server=on,wait=off",
-              "-serial",f"file:{bootserial}","-net","none"]
+              "-serial",f"file:{bootserial}",
+              "-netdev",f"user,id=isolated,ipv4=on,ipv6=off,restrict=on,hostfwd=tcp:127.0.0.1:{http_port}-:80,hostfwd=tcp:127.0.0.1:{https_port}-:443",
+              "-device","virtio-net-pci,netdev=isolated"]
    guest=subprocess.Popen(bootargv,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
    until=time.monotonic()+35
    while not monitor.exists() and time.monotonic()<until:
     if guest.poll() is not None:
      raise RuntimeError("installed-disk QEMU exited before monitor ready")
     time.sleep(.25)
-   expect("new QEMU started from installed disk only",monitor.exists())
+   expect("new QEMU started from installed disk with loopback-only forwarding",monitor.exists())
    report["installed_disk_boot_attempted"]=True
    report["boot_start_elapsed_seconds"]=round(time.monotonic()-started,1)
+  if index>=16:
+   # Unauthenticated loopback-only probes. Never infer an admin setup or
+   # functioning HLIB backend from TCP or an untrusted bootstrap certificate.
+   report["network"]["http"]=probe_http(http_port)
+   report["network"]["tls"]=probe_tls(https_port)
+   report["network"]["anonymous_https"]=probe_https_anonymous(https_port)
+  if index==20:
+   # This is a read-only actual Chrome browser render of stock first login.
+   # No synthetic or real password ever enters Chrome, stdout or artifacts.
+   report["browser"]=capture_readonly_bootstrap_page(https_port)
+   expect("real Chrome rendered stock first-login page and wrote screenshot",
+          report["browser"].get("screenshot_captured") is True
+          and report["browser"].get("dom_observed") is True
+          and report["browser"].get("page",{}).get("visible_setup_text") is True)
+   certificate=report["network"]["tls"]
+   if not certificate.get("handshake") or not certificate.get("cert_sha256"):
+    raise RuntimeError("no verified local stock TLS pin for synthetic API HIL")
+   # Private HLIB is never checked out. Native TrueNAS calls use synthetic
+   # accounts only, on the run-owned disk and isolated loopback transport.
+   from stock_auth_hil import test_stock_host_login
+   report["auth_hil"]=test_stock_host_login(https_port,certificate["cert_sha256"])
+   expect("stock synthetic API experiment executed (not policy accepted)",
+          report["auth_hil"].get("state")=="SOURCE_HYPOTHESIS_EXECUTED")
 
  expect("20 owned installer and disk boot framebuffer captures",len(report["screenshots"])==20)
  if len(report["screenshots"])==20:
@@ -272,7 +429,7 @@ try:
          any(f["sha256"]!=report["screenshots"][7]["sha256"] for f in report["screenshots"][8:]))
 
  report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
- report["result"]="PASS_INSTALLED_DISK_BOOT_FRAMES"
+ report["result"]="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED"
 except Exception as exc:
  report["result"]="FAIL"
  report["failure_class"]=type(exc).__name__
@@ -294,6 +451,15 @@ finally:
   "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
   "installer_reported_success":report.get("installer_reported_success",False),
   "disk_boot_attempted":report.get("installed_disk_boot_attempted",False),
-  "boot_acceptance":"PENDING_FRAME_REVIEW","private_product_tested":False,
+  "webui_http_observed":report.get("network",{}).get("http",{}).get("response",False),
+  "webui_tls_observed":report.get("network",{}).get("tls",{}).get("handshake",False),
+  "guest_egress_allowed":False,
+  "bootstrap_screenshot":report.get("browser",{}).get("screenshot_captured",False),
+  "bootstrap_dom":report.get("browser",{}).get("dom_observed",False),
+  "synthetic_hil_state":report.get("auth_hil",{}).get("state","NOT_RUN"),
+  "semantic_auth_policy":report.get("auth_hil",{}).get("semantic_auth_policy","NOT_RUN"),
+  "auth_logout":report.get("auth_hil",{}).get("auth_logout","NOT_RUN"),
+  "no_role_login_outcome":report.get("auth_hil",{}).get("no_role_login","NOT_RUN"),
+  "private_product_tested":False,
   "cleanup":report["cleanup"]}))
- if report["result"]!="PASS_INSTALLED_DISK_BOOT_FRAMES":raise SystemExit(1)
+ if report["result"]!="PASS_SYNTHETIC_EXPERIMENT_EXECUTED_NOT_ACCEPTED":raise SystemExit(1)

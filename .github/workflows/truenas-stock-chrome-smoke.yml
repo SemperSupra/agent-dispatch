@@ -1,0 +1,56 @@
+name: Public Chrome headless screenshot selfcheck for stock appliance fixture
+
+on:
+  pull_request:
+    branches: [exp/truenas25-restricted-webui-20261129]
+    paths:
+      - '.github/workflows/truenas-stock-chrome-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  chrome-fixture-selfcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Verify chrome headless screenshot and dump-dom without guest or credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n python3 - <<'PY'
+          import hashlib,json,os,pathlib,shutil,subprocess,tempfile
+          with tempfile.TemporaryDirectory(prefix="stock-chrome-smoke-") as d:
+              root=pathlib.Path(d)
+              testpage=root/"synthetic-static.html"
+              testpage.write_text("<!doctype html><html><head><title>Stock browser selfcheck</title></head><body><h1>Stock browser selfcheck</h1><p>No credentials</p></body></html>")
+              browser=next((p for p in ("google-chrome","google-chrome-stable","chromium","chromium-browser") if shutil.which(p)),None)
+              report={"browser":browser,"root":os.geteuid()==0,"tests":[]}
+              if browser is None:
+                  print(json.dumps(report))
+                  raise SystemExit("Chrome missing on public runner")
+              version=subprocess.run([browser,"--version"],capture_output=True,text=True,timeout=10)
+              report["version"]=version.stdout.strip()[:100]
+              for name,extra in (
+                  ("original",[ "--headless=new","--virtual-time-budget=12000","--proxy-server=direct://","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]),
+                  ("minimal",[ "--headless=new","--disable-dev-shm-usage","--no-proxy-server"]),
+                  ("legacy",[ "--headless","--disable-dev-shm-usage","--no-proxy-server"]),
+              ):
+                  result={"variant":name}
+                  for op in ("screenshot","dump-dom"):
+                      profile=root/(name+"-"+op+"-profile")
+                      screenshot=root/(name+"-"+op+".png")
+                      flags=[browser,"--no-sandbox","--disable-gpu","--disable-background-networking","--disable-extensions","--no-first-run","--no-default-browser-check","--window-size=1280,900",f"--user-data-dir={profile}"]+extra
+                      flags+=([f"--screenshot={screenshot}"] if op=="screenshot" else ["--dump-dom"])
+                      flags.append(testpage.as_uri())
+                      try:
+                          p=subprocess.run(flags,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+                          result[op]={"exit":p.returncode,"stdout_bytes":len(p.stdout),"stderr_bytes":len(p.stderr),"stderr_sha256":hashlib.sha256(p.stderr).hexdigest(),"png_exists":screenshot.is_file(),"png_bytes":screenshot.stat().st_size if screenshot.is_file() else 0,
+                                      "dom_marker":b"Stock browser selfcheck" in p.stdout}
+                      except (subprocess.TimeoutExpired,OSError) as e:
+                          result[op]={"error_class":type(e).__name__}
+                  report["tests"].append(result)
+              print(json.dumps(report,separators=(",",":")))
+              if not any(t.get("screenshot",{}).get("png_bytes",0)>1000 and t.get("dump-dom",{}).get("dom_marker") for t in report["tests"]):
+                  raise SystemExit("No headless Chrome variant captured both static screenshot and DOM")
+          PY
