@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Included by pinned hw/mips/mipssim.c only in disposable lab builds.
+ * Included by pinned hw/mips/malta.c only in disposable lab builds.
  * The test address is synthetic, not a recovered target physical address.
  */
 #include "chardev/char-fe.h"
@@ -59,8 +59,25 @@ static void cre_asc_lab_init(MachineState *machine)
         error_report("cre-asc-lab requires a dedicated creasc chardev");
         exit(1);
     }
-    /* Retain the existing MIPS reference machine, not a target board claim. */
-    mips_mipssim_init(machine);
+    /* Dedicated minimal lab: no borrowed board devices or target map. */
+    Clock *cpuclk = clock_new(OBJECT(machine), "cre-asc-cpu-clock");
+    MemoryRegion *bios = g_new0(MemoryRegion, 1);
+    MIPSCPU *cpu;
+
+    clock_set_hz(cpuclk, 12000000);
+    cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk,
+                                     TARGET_BIG_ENDIAN);
+    cpu_mips_irq_init_cpu(cpu);
+    cpu_mips_clock_init(cpu);
+    memory_region_add_subregion(get_system_memory(), 0, machine->ram);
+    memory_region_init_rom(bios, OBJECT(machine), "cre-asc-lab.bios",
+                           0x10000, &error_fatal);
+    memory_region_add_subregion(get_system_memory(), 0x1fc00000, bios);
+    if (!machine->firmware ||
+        load_image_targphys(machine->firmware, 0x1fc00000, 0x10000) <= 0) {
+        error_report("cre-asc-lab requires a bounded source-known BIOS");
+        exit(1);
+    }
     qemu_chr_fe_init(&s->chr, chr, &error_fatal);
     memory_region_init_io(&s->io, OBJECT(machine), &cre_asc_lab_ops, s,
                           "cre-asc-lab.tx", 0x100);
@@ -69,7 +86,14 @@ static void cre_asc_lab_init(MachineState *machine)
 
 static void cre_asc_lab_machine_init(MachineClass *mc)
 {
-    mips_mipssim_machine_init(mc);
+    mc->default_cpu_type = MIPS_CPU_TYPE_NAME("24Kf");
+    mc->default_ram_id = "cre-asc-lab.ram";
+    mc->default_ram_size = 32 * MiB;
+    mc->max_cpus = 1;
+    mc->no_serial = 1;
+    mc->no_parallel = 1;
+    mc->no_floppy = 1;
+    mc->no_cdrom = 1;
     mc->desc = "CRE bounded ASC TX laboratory (synthetic address map)";
     mc->init = cre_asc_lab_init;
 }
