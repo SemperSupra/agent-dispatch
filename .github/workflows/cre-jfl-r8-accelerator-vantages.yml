@@ -1,0 +1,61 @@
+name: CRE JFL R8 MAF-bound accelerator cross-vantage experiment
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-accelerator-vantages.yml'
+      - 'qualification/cre_jfl_r8/accelerator_vantage_reduce.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualified-accelerator-vantages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hydrate exact previously verified public Tegra QEMU binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Acquire actual Model Artifact Foundry local adoption evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r8-maf-identity-tegra-qemu
+          run-id: 46338424204
+          github-token: ${{ github.token }}
+          path: maf
+      - name: Observe real native GPU GPFIFO GMMU DMA session
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          mkdir -p out
+          python3 qualification/cre_jfl_r6/gpfifo_semaphore_probe.py
+          test -s out/qtest-transcript.json
+          mv out dma
+      - name: Observe real native GPU GPFIFO host1x syncpoint session
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 qualification/cre_jfl_r6/gpfifo_host1x_probe.py
+          test -s out/qtest-gpfifo-trace.json
+          mv out host1x
+      - name: Independently correlate vantages under immutable MAF content identity
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/accelerator_vantage_reduce.py \
+            --qemu replay/tegra-qemu-system-aarch64 \
+            --maf maf --dma dma --host1x host1x --out out
+          test -s out/cross-vantage-verdict.json
+          test -s out/vantage-events.ndjson
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r8-maf-cross-vantage-evidence
+          path: |
+            out/
+            dma/
+            host1x/
+          retention-days: 7
