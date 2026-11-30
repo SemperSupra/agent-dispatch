@@ -51,11 +51,9 @@ func validID(id string) bool {
 }
 
 func canonical(b Beacon) []byte {
-	return []byte(b.Schema+"
-"+b.DeviceID+"
-"+strconv.FormatInt(b.Timestamp,10)+"
-"+b.Nonce+"
-")
+    return []byte(strings.Join([]string{
+        b.Schema, b.DeviceID, strconv.FormatInt(b.Timestamp,10), b.Nonce, "",
+    }, string(rune(10))))
 }
 
 func sign(b *Beacon,key []byte) {
@@ -169,8 +167,7 @@ func listen(id string,key []byte,bind string,seconds int,receipt string) error {
 		f,err:=os.OpenFile(receipt,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
 		if err!=nil{return err}
 		defer f.Close()
-		_,err=f.Write(append(body,'
-'))
+		_,err=f.Write(append(body,byte(10)))
 		if err!=nil{return err}
 		fmt.Println("JFL_ENROLLED_LAN_DEVICE_SEEN_READONLY")
 		return nil
