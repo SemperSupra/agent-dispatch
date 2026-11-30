@@ -41,7 +41,8 @@ jobs:
           set -euo pipefail
           cd donor/build
           ../configure --target-list=aarch64-softmmu --enable-gcrypt \
-            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers
           ninja -j2 qemu-system-aarch64
           test -x qemu-system-aarch64
       - name: Native Tegra X1 register execution proof
