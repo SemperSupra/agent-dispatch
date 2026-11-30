@@ -1,0 +1,139 @@
+name: ARM64 reference corrective boot
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-boot-differential-rdte-20261130.yml'
+permissions:
+  contents: read
+jobs:
+  boot:
+    name: ${{ matrix.role }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [debian-reference]
+    env:
+      ROLE: ${{ matrix.role }}
+      PIN: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+    steps:
+      - name: Install public distribution tools
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio device-tree-compiler
+          qemu-system-aarch64 --version | tee out/qemu-version.txt
+          dpkg-query -W qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio device-tree-compiler > out/tool-versions.txt
+      - name: Acquire checksum-matched distribution kernel
+        if: matrix.role == 'debian-reference'
+        run: |
+          set -euo pipefail
+          base=https://deb.debian.org/debian/dists/trixie/main/installer-arm64/current/images
+          path=netboot/debian-installer/arm64/linux
+          curl --retry 3 -fLsS "$base/SHA256SUMS" -o out/upstream-SHA256SUMS
+          curl --retry 3 -fLsS "$base/$path" -o out/kernel
+          expected=$(awk '$2 ~ /(^|\/)netboot\/debian-installer\/arm64\/linux$/ {print $1}' out/upstream-SHA256SUMS)
+          test "$expected" = 0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65
+          echo "$expected  out/kernel" | sha256sum -c
+          printf '%s\n' "$base/$path" > out/kernel-origin.txt
+          printf '%s\n' "$expected" > out/kernel-upstream-sha256.txt
+          curl --retry 2 -fLsS "$base/MANIFEST" -o out/upstream-MANIFEST || true
+          printf '%s\n' 'HTTPS and publisher checksum match; signed release chain not independently established. Debian installer kernel, not board-specific.' > out/source-scope.txt
+      - name: Acquire exact public kernel and attempt generic ARM64 build
+        if: matrix.role == 'pinned-kernel'
+        run: |
+          set -euo pipefail
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin "$PIN"
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$PIN"
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          cp upstream/arch/arm64/configs/vendor/oculus_eureka_defconfig out/
+          printf '%s\n' 'Source-built kernel with generic ARM64 defconfig and explicit virtual-platform options. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
+          make -C upstream ARCH=arm64 LLVM=1 defconfig > out/configure.log 2>&1
+          upstream/scripts/config --file upstream/.config -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE -e PROC_FS -e SYSFS -e BINFMT_ELF -e ARM_PSCI_FW -e POWER_RESET -e POWER_RESET_SYSCON -d MODULE_SIG -d WERROR --set-str SYSTEM_TRUSTED_KEYS ""
+          make -C upstream ARCH=arm64 LLVM=1 olddefconfig >> out/configure.log 2>&1
+          cp upstream/.config out/kernel.config
+          set +e
+          timeout 32m make -C upstream ARCH=arm64 LLVM=1 -j"$(nproc)" Image > out/build.log 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > out/build-exit.txt
+          tail -80 out/build.log
+          test "$rc" = 0
+          cp upstream/arch/arm64/boot/Image out/kernel
+      - name: Build deterministic minimal userspace and run repeated real TCG boots
+        run: |
+          set -euo pipefail
+          cat > out/init.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <sys/mount.h>
+          #include <sys/reboot.h>
+          #include <sys/utsname.h>
+          int main(void) {
+              struct utsname u;
+              setvbuf(stdout, NULL, _IONBF, 0);
+              if (mount("proc", "/proc", "proc", 0, NULL) != 0) { perror("proc"); return 2; }
+              if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0) { perror("sysfs"); return 3; }
+              if (uname(&u) != 0) return 4;
+              printf("RDTE_UNAME=%s %s\n", u.release, u.machine);
+              int fd=open("/sys/firmware/devicetree/base/model",O_RDONLY);
+              char b[256]={0}; if(fd < 0 || read(fd,b,sizeof(b)-1)<=0) return 5; close(fd);
+              printf("RDTE_MODEL=%s\n", b);
+              puts("RDTE_INIT_READY");
+              sync();
+              if (reboot(RB_POWER_OFF)!=0) perror("poweroff");
+              for (;;) pause();
+          }
+          EOF
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -o rootfs/init out/init.c
+          chmod 755 rootfs/init
+          sudo mknod rootfs/dev/console c 5 1
+          sudo chmod 600 rootfs/dev/console
+          cp rootfs/init out/init-aarch64
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/initramfs.cpio.gz
+          mkdir -p empty
+          (cd empty && printf '.\n' | cpio -o -H newc --reproducible 2>/dev/null | gzip -n) > out/negative-initramfs.cpio.gz
+          qemu-system-aarch64 -machine virt,dumpdtb=out/virt.dtb -cpu cortex-a57 -smp 2 -m 1024 -nographic -nic none > out/dumpdtb.log 2>&1 || { cat out/dumpdtb.log; exit 1; }
+          dtc -I dtb -O dts out/virt.dtb > out/virt.dts 2> out/dtc.log
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, time
+          o=pathlib.Path("out")
+          results=[]
+          for name, mem, initrd, expect in [
+              ("cold-512",512,"initramfs.cpio.gz",True),
+              ("cold-1024",1024,"initramfs.cpio.gz",True),
+              ("repeat-1024",1024,"initramfs.cpio.gz",True),
+              ("negative-no-init",512,"negative-initramfs.cpio.gz",False)]:
+              args=["qemu-system-aarch64","-machine","virt","-accel","tcg","-cpu","cortex-a57","-smp","2","-m",str(mem),"-nographic","-no-reboot","-nic","none","-kernel","out/kernel","-initrd","out/"+initrd,"-append","console=ttyAMA0 rdinit=/init panic=1","-d","unimp,guest_errors","-D","out/"+name+".trace"]
+              start=time.monotonic()
+              with (o/(name+".serial")).open("wb") as f:
+                  try: rc=subprocess.run(args,stdout=f,stderr=subprocess.STDOUT,timeout=100).returncode
+                  except subprocess.TimeoutExpired: rc=124
+              s=(o/(name+".serial")).read_text(errors="replace")
+              marker="RDTE_INIT_READY" in s and "RDTE_UNAME=" in s and "RDTE_MODEL=" in s
+              panic="Kernel panic" in s and ("No working init" in s or "No init found" in s or "Failed to execute" in s or "Unable to mount root fs" in s)
+              ok=(marker and rc==0) if expect else (not marker and panic)
+              results.append({"name":name,"memory_mib":mem,"argv":args,"exit":rc,"seconds":round(time.monotonic()-start,3),"expected_ready":expect,"ready":marker,"observed_expected_panic":panic,"pass":ok})
+              print(name, "PASS" if ok else "FAIL", "exit",rc, "ready",marker, "panic",panic,flush=True)
+          (o/"boot-results.json").write_text(json.dumps(results,indent=2)+"\n")
+          files=[p for p in o.iterdir() if p.is_file()]
+          (o/"raw-sha256.txt").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n" for p in sorted(files)))
+          raise SystemExit(0 if all(r["pass"] for r in results) else 1)
+          PY
+      - name: Preserve source, tool, boot, trace and failure receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-boot-rdte-${{ matrix.role }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
