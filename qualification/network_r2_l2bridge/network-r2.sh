@@ -82,6 +82,10 @@ if ! kill -0 "$DAEMON_PID" >/dev/null 2>&1; then
 fi
 
 UDHCPC_SCRIPT="$PWD/qualification/network_r2_l2bridge/udhcpc-hook.sh"
+# GitHub contents API stores new files as 0644; udhcpc execs its -s hook directly.
+# Make the reviewed synthetic hook executable in this disposable checkout.
+chmod 0755 "$UDHCPC_SCRIPT"
+test -x "$UDHCPC_SCRIPT"
 sudo ip netns exec "$NS_STA" busybox udhcpc -q -n -t 6 -T 1 -i sta0 -s "$UDHCPC_SCRIPT"
 echo "Client link IPv4 after DHCP (isolated, synthetic):"
 sudo ip -n "$NS_STA" -4 -o addr show dev sta0
