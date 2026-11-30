@@ -1,0 +1,52 @@
+name: CRE JFL R13 original ARM64 Linux and PID1 system-mode execution
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r13-systemboot.yml'
+      - 'qualification/cre_jfl_r13/systemboot.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-verified-arm64-systemboot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire pinned actual source-built Nano Linux Image/DTB receipt
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: input/kernel
+      - name: Acquire pinned original source-built ARM64 Go PID1 initramfs receipt
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: input/rootfs
+      - name: Install public GNU GPL QEMU ARM system-mode
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version
+      - name: Execute actual GPL kernel and original PID1 in disposable generic QEMU virt positive/negative
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r13/systemboot.py
+          python3 qualification/cre_jfl_r13/systemboot.py \
+            --kernel input/kernel --rootfs input/rootfs --out out
+          test -s out/verdict.json
+          test -s out/positive-uart.txt
+          test -s out/negative-missing-init-uart.txt
+      - name: Preserve bounded UART positive/negative plus truthful fidelity evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r13-arm64-linux-pid1-virt-native
+          path: out/
+          retention-days: 7
