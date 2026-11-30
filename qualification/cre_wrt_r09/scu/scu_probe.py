@@ -92,7 +92,7 @@ try:
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1",0))
         port=probe.getsockname()[1]
-    argv=["qemu-system-arm","-M","vexpress-a9","-cpu","cortex-a9",
+    argv=["qemu-system-arm","-M","vexpress-a9,audiodev=noaudio","-audiodev","none,id=noaudio","-cpu","cortex-a9",
           "-smp","2","-m","256","-nodefaults","-display","none",
           "-monitor","none","-serial","null","-nic","none","-S",
           "-gdb",f"tcp:127.0.0.1:{port}"]
