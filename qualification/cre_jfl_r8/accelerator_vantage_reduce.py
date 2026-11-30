@@ -69,6 +69,46 @@ def bind_foundry(root,executable):
             "locally_verified":True,"approved":False,
             "oci_digest_obtained":False,"consumer_selected":False}
 
+def require_native_qtest_terminal(trace,session):
+    """Admit source-defined QTest final process and bounded raw stderr closure.
+
+    DMA has final_returncode; Host1x has final_exit, both SIGTERM and QTest
+    last stderr CLOSE. Not physical clock/loss/device authentication.
+    """
+    fields={"gpu-dma":"final_returncode","gpu-host1x":"final_exit"}
+    if session not in fields:
+        raise RuntimeError("Unknown source-specific native QTest session")
+    terminal=fields[session]
+    other="final_exit" if terminal=="final_returncode" else "final_returncode"
+    if terminal not in trace or other in trace:
+        raise RuntimeError("Missing or contradictory native source terminal field: "+session)
+    code=trace[terminal]
+    if type(code) is not int or code!=-15:
+        raise RuntimeError("Native QEMU source terminal status must be exact SIGTERM integer")
+    tail=trace.get("stderr_tail")
+    if not isinstance(tail,str) or not 80<=len(tail)<=10000:
+        raise RuntimeError("Missing or unbounded external QTest raw stderr")
+    lines=tail.splitlines()
+    if not lines or not re.fullmatch(r"\[I \+[0-9.]+\] CLOSED",lines[-1]) or tail.count("CLOSED")!=1:
+        raise RuntimeError("No exact terminal external QTest CLOSED record")
+    requests=[m.group(1) for line in lines if
+              (m:=re.fullmatch(r"\[R \+[0-9.]+\] (readl 0x[0-9a-fA-F]+|writel 0x[0-9a-fA-F]+ 0x[0-9a-fA-F]+)",line))]
+    replies=[m.group(1) for line in lines if
+             (m:=re.fullmatch(r"\[S \+[0-9.]+\] (OK(?: 0x[0-9a-fA-F]+)?)",line))]
+    if not requests or not replies or not trace["events"]:
+        raise RuntimeError("Missing external source-defined QTest terminal command/ack")
+    final=trace["events"][-1]
+    if (requests[-1]!=final.get("command") or
+        replies[-1]!=final.get("response") or
+        final.get("command")!="readl 0x58000088" or
+        final.get("response")!="OK 0x0000000000000001"):
+        raise RuntimeError("External raw terminal QTest operation contradicts projection")
+    return {"source_session":session,"termination_status":"EXACT_EXTERNAL_SIGTERM",
+            "raw_qtest_closed":True,"terminal_command_concordance":True,
+            "terminal_reply_concordance":True,"raw_log_occurrence":"BOUNDED_SUFFIX_ONLY",
+            "source_clock_authenticated":False,"loss_measured":"UNKNOWN"}
+
+
 def parse(trace,session):
     argv=trace.get("argv") or trace.get("command")
     if not isinstance(argv,list) or "-S" not in argv or "-qtest" not in argv:
@@ -79,6 +119,7 @@ def parse(trace,session):
         raise RuntimeError("Guest already exited before trace closeout")
     if not isinstance(trace["events"],list) or not 15<=len(trace["events"])<=150:
         raise RuntimeError("Event collection outside admitted bounded session size")
+    require_native_qtest_terminal(trace,session)
     out=[]
     for n,e in enumerate(trace.get("events",[])):
         m=re.fullmatch(r"(readl|writel)\s+0x([0-9a-fA-F]+)(?:\s+0x([0-9a-fA-F]+))?",e.get("command",""))
@@ -309,6 +350,8 @@ def main():
     verdict={
         "schema":"cre.accelerator.cross-vantage/1",
         "pass":True,"fidelity":"F2_TWO_DISTINCT_QTEST_GUEST_SESSIONS",
+        "exact_source_terminal_closure_and_raw_suffix_concordance":True,
+        "raw_transport_loss_or_clock_authentication":"UNKNOWN",
         "artifact":identity,"source_test_scenarios":2,
         "same_virtual_machine_instance":False,"guest_cpu_stopped":True,
         "vantages":sorted(set(e["vantage"] for e in events)),
