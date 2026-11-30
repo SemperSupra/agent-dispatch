@@ -11,7 +11,7 @@
 
 typedef struct CreAscLab {
     MemoryRegion io;
-    CharBackend chr;
+    CharFrontend chr;
 } CreAscLab;
 
 static bool cre_asc_lab_emit(void *opaque, uint8_t byte)
@@ -74,7 +74,7 @@ static void cre_asc_lab_init(MachineState *machine)
                            0x10000, &error_fatal);
     memory_region_add_subregion(get_system_memory(), 0x1fc00000, bios);
     if (!machine->firmware ||
-        load_image_targphys(machine->firmware, 0x1fc00000, 0x10000) <= 0) {
+        load_image_targphys(machine->firmware, 0x1fc00000, 0x10000, &error_fatal) <= 0) {
         error_report("cre-asc-lab requires a bounded source-known BIOS");
         exit(1);
     }
