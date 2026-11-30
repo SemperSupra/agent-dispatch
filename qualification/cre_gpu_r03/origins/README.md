@@ -1,0 +1,7 @@
+# R03 original NVIDIA T210 official URL availability
+
+Source authority: existing MAF #40 (private), GPU #27 and JFL #26. This is a fixed list of **official public download page origin links** for NVIDIA Jetson Linux 32.7.6 T210 BSP, BSP source archive, Ubuntu 18.04 sample filesystem, plus the *distinct older* JetPack 4.6.1 4GB Nano stock SD ZIP. It is not a new provider, broker or download registry.
+
+The independent Go stdlib probe issues a bounded HTTP HEAD, follows only NVIDIA-controlled HTTPS hosts, and retains HTTP status, reported content length/type and final host. It **does not authenticate, accept EULAs, GET payload bytes, verify archive SHA256, create MAF content-manifest identities, or qualify original Jetson guest boot**. HEAD failures, blocked redirects, absent content length, or HTML responses are UNKNOWN/INCONCLUSIVE, not proof artifacts are unavailable.
+
+Version/board checks refuse a 32.7.5 source substituted as 32.7.6, a Nano 2GB stock image substituted for 4GB, untrusted URL hosts, unexpected package type and tokenized URL. Public workflow outputs only a metadata JSON receipt and independent negative check, never original NVIDIA archives. Actual GPL public source acquisition is the separate R03 nvgpu workcell. Original proprietary firmware/SDK/stock images require per-artifact license and private custody review before byte acquisition. No actual physical Nano is accessed.
