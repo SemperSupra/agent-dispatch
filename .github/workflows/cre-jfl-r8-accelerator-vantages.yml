@@ -44,6 +44,20 @@ jobs:
           python3 qualification/cre_jfl_r6/gpfifo_host1x_probe.py
           test -s out/qtest-gpfifo-trace.json
           mv out host1x
+      - name: Inspect bounded source-defined native QTest process terminal fields
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          for name,field in (
+              ("dma/qtest-transcript.json","final_returncode"),
+              ("host1x/qtest-gpfifo-trace.json","final_exit")):
+              with open(name) as f:
+                  record=json.load(f)
+              print("JFL_NATIVE_TERMINAL",name,field,
+                    repr(record.get(field)),type(record.get(field)).__name__,
+                    "tail_last_line",repr(record.get("stderr_tail","").splitlines()[-1:]))
+          PY
       - name: Independently correlate vantages under immutable MAF content identity
         run: |
           set -euo pipefail
