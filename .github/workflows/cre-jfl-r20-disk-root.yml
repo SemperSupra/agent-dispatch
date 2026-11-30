@@ -1,0 +1,70 @@
+name: CRE JFL R20 actual Linux root on SD-like ext4 without initramfs
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r20-disk-root.yml'
+      - 'qualification/cre_jfl_r20/disk_root_qualify.py'
+      - 'qualification/cre_jfl_r20/disk_root_init.go'
+      - 'qualification/cre_jfl_r19/sd_witness.go'
+      - 'qualification/cre_jfl_r19/sd_cre_witness.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  original-nano-source-kernel-boot-from-real-ext4-block:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin standard-library Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - name: Install public GNU QEMU ARM generic machine and native MBR/ext4 + debugfs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm fdisk e2fsprogs
+          command -v qemu-system-aarch64
+          command -v sfdisk
+          command -v debugfs
+      - name: Acquire actual previous pinned GNU GPL source-built Nano Linux image
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: kernel
+      - name: Compile original Go ARM64 disk-root PID1 directly, not initramfs probe
+        env:
+          GO111MODULE: 'off'
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOARCH: arm64
+          GOOS: linux
+        run: |
+          set -euo pipefail
+          mkdir -p stage out
+          test "$(go env GOVERSION)" = 'go1.24.4'
+          go build -trimpath -ldflags='-s -w -buildid=' \
+            -o stage/sd-guest-init qualification/cre_jfl_r20/disk_root_init.go
+          test -s stage/sd-guest-init
+      - name: Actual block-root boot positive / missing device / mutated host-marker negatives
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r20/disk_root_qualify.py
+          python3 qualification/cre_jfl_r20/disk_root_qualify.py \
+            --kernel kernel --go-init stage/sd-guest-init --out out
+          test -s out/disk-root-verdict.json
+          test -s out/positive-uart.txt
+          test -s out/negative-absent-block-uart.txt
+          test -s out/negative-modified-fs-uart.txt
+      - name: Retain actual GPL Linux guest UART, real ext4 disk/host sensor receipts only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r20-disk-root-without-initrd-boot-sensors
+          path: out/
+          retention-days: 7
