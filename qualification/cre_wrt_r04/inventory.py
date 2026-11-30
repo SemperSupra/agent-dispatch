@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reproducible source-derived virtual-motherboard inventory; no target effects."""
 import hashlib
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -34,8 +35,16 @@ def fetch(path):
     if path.startswith("/") or ".." in PurePosixPath(path).parts or not path.startswith(("arch/arm/boot/dts/", "include/dt-bindings/")):
         raise ValueError(f"rejected include path {path}")
     url = BASE + path
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CRE-WRT-public-board-inventory"}), timeout=35) as r:
-        data = r.read(512001)
+    api = f"https://api.github.com/repos/torvalds/linux/contents/{path}?ref={TAG}"
+    headers = {"User-Agent": "CRE-WRT-public-board-inventory", "Accept": "application/vnd.github+json"}
+    token = os.getenv("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    with urllib.request.urlopen(urllib.request.Request(api, headers=headers), timeout=35) as r:
+        response = json.loads(r.read(900000))
+    if response.get("encoding") != "base64" or not isinstance(response.get("content"), str):
+        raise ValueError("source API did not return base64 content")
+    data = base64.b64decode(response["content"], validate=False)
     if len(data) > 512000:
         raise ValueError("oversized source")
     dest = SOURCE / path
