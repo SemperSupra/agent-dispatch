@@ -1,0 +1,62 @@
+name: CRE WRT R22 real original radio HostCmd handler bounded probe
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r22-handler-probe.yml'
+      - 'qualification/cre_wrt_r22/**'
+
+permissions:
+  contents: read
+
+jobs:
+  original-handler-instruction-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare exact isolated emulator
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/wrt-r22-env"
+          "$RUNNER_TEMP/wrt-r22-env/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute bounded original firmware handler instruction cases
+        env:
+          WRT_R22_OUT: ${{ runner.temp }}/wrt-r22
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$WRT_R22_OUT"
+          timeout 150 "$RUNNER_TEMP/wrt-r22-env/bin/python" qualification/cre_wrt_r22/handler_probe.py
+      - name: Independent claim ceiling check
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"wrt-r22/original-handler-probe-receipt.json"
+          r=json.loads(p.read_text())
+          assert r["verdict"] == "PASS_BOUNDED_HANDLER_INSTRUCTION_EXECUTION_WITH_UNRESOLVED_ABI"
+          assert r["loader_segments_verified"] == 855
+          assert len(r["cases"]) == 12
+          for key in ["source_built_handler_differential",
+                      "full_original_handler_execution_proven",
+                      "physical_device_executed", "rf_or_calibration_affected",
+                      "firmware_replaced", "native_driver_or_pcie_executed"]:
+              assert r[key] is False, key
+          print("Original instruction-entry probe executed; full HostCmd ABI/status remains UNKNOWN")
+          PY
+          sha256sum "$RUNNER_TEMP/wrt-r22/original-handler-probe-receipt.json"
+      - name: Retain only derived instruction-coverage and first-fault evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r22-original-handler-entry-receipt
+          path: ${{ runner.temp }}/wrt-r22/original-handler-probe-receipt.json
+          retention-days: 7
+          if-no-files-found: warn
