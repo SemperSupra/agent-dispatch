@@ -1,0 +1,38 @@
+name: CRE Accelerator Vantage Replay Contract
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-accelerator-vantage.yml'
+      - 'qualification/cre_accel_vantage_r23/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify Go version and native static typecheck
+        run: |
+          set -euo pipefail
+          go version
+          cd qualification/cre_accel_vantage_r23
+          go vet main.go main_test.go
+      - name: Run strict offline positive and adversarial QTest evidence tests
+        run: |
+          set -euo pipefail
+          cd qualification/cre_accel_vantage_r23
+          go test -v main.go main_test.go
+          go test -json main.go main_test.go > "$RUNNER_TEMP/cre-accelerator-vantage-tests.json"
+      - name: Upload only public synthetic Go test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-accelerator-vantage-contract
+          path: ${{ runner.temp }}/cre-accelerator-vantage-tests.json
+          if-no-files-found: warn
+          retention-days: 7
