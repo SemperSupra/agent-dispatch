@@ -1,0 +1,88 @@
+name: CRE GPU R05 source-pinned original NVIDIA nvgpu POSIX HAL execution
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r05-nvgpu-source-hal.yml"
+      - "qualification/cre_gpu_r05/driver_hal/**"
+permissions:
+  contents: read
+jobs:
+  source-driver-hal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      DONOR_REV: 7fbefcbf4b39643ab414454e6e4154865b333757
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exact published GPL NVIDIA nvgpu release source from public OE4T mirror
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r05-nvgpu/evidence"
+          donor="$RUNNER_TEMP/r05-nvgpu/donor"
+          mkdir -p "$donor"
+          git init -q "$donor"
+          git -C "$donor" remote add origin https://github.com/OE4T/linux-nvgpu.git
+          git -C "$donor" fetch --depth=1 origin "$DONOR_REV"
+          git -C "$donor" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$donor" rev-parse HEAD)" = "$DONOR_REV"
+          test "$(git -C "$donor" hash-object include/uapi/linux/nvgpu.h)" = 873e787f17b67e8140fc7fc6d95b055f31de8ae2
+          test "$(git -C "$donor" hash-object userspace/Makefile)" = 7ce5179daa0bd21d54985d2fb8f294d1a5b022a4
+          test "$(git -C "$donor" hash-object userspace/src/args.c)" = cf17c9838d66cd8c89d76fbfe864cf7d33efcb6f
+          git -C "$donor" status --porcelain --untracked-files=all | tee "$RUNNER_TEMP/r05-nvgpu/evidence/original-git-status.txt"
+          git -C "$donor" rev-parse HEAD > "$RUNNER_TEMP/r05-nvgpu/evidence/source-commit.txt"
+          sha256sum "$donor"/userspace/{Makefile,Makefile.sources,Makefile.configs} |
+            tee "$RUNNER_TEMP/r05-nvgpu/evidence/source-manifest-sha256.txt"
+      - name: Install ordinary public native C toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential make pkg-config libglib2.0-dev gdb
+          cc --version > "$RUNNER_TEMP/r05-nvgpu/evidence/compiler-version.txt"
+          cat /etc/os-release > "$RUNNER_TEMP/r05-nvgpu/evidence/os-release.txt"
+      - name: Actually build original NVIDIA GPL nvgpu userspace driver and POSIX test harness
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05-nvgpu/donor"
+          evidence="$RUNNER_TEMP/r05-nvgpu/evidence"
+          make -C "$donor/userspace" -j4 all CC="gcc -Wno-error=shift-negative-value" 2>&1 | tee "$evidence/source-native-build.log"
+          test -x "$donor/userspace/build/nvgpu_unit"
+          test -f "$donor/userspace/build/libnvgpu-drv.so"
+          file "$donor/userspace/build/libnvgpu-drv.so" |
+            tee "$evidence/compiled-original-source-filetype.txt"
+          readelf -h "$donor/userspace/build/libnvgpu-drv.so" |
+            tee "$evidence/compiled-driver-elf-header.txt"
+      - name: Actually execute original GPL nvgpu POSIX HAL mockio tests on CPU
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05-nvgpu/donor"
+          evidence="$RUNNER_TEMP/r05-nvgpu/evidence"
+          test -f "$donor/userspace/build/units/libposix-mockio.so"
+          export LD_LIBRARY_PATH="$donor/userspace/build:$donor/userspace/build/units"
+          set +e
+          "$donor/userspace/build/nvgpu_unit" -C \
+            -L "$donor/userspace/build/units" posix-mockio 2>&1 |
+            tee "$evidence/posix-mockio-runtime.log"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "NVGPU_ORIGINAL_HAL_RUNTIME_FAIL exit=$status" | tee "$evidence/terminal-verdict.txt"
+            gdb --batch --quiet \
+              -ex "set pagination off" \
+              -ex "run" -ex "bt 24" \
+              --args "$donor/userspace/build/nvgpu_unit" -C \
+                -L "$donor/userspace/build/units" posix-mockio \
+              > "$evidence/crash-gdb-backtrace.txt" 2>&1 || true
+            tail -80 "$evidence/crash-gdb-backtrace.txt"
+            exit "$status"
+          fi
+          echo "NVGPU_ORIGINAL_HAL_MOCKIO_TEST_PASS" | tee "$evidence/terminal-verdict.txt"
+      - name: Retain original source runtime receipts only (no source/binary or restricted firmware)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r05-original-nvgpu-source-hal
+          path: ${{ runner.temp }}/r05-nvgpu/evidence/
+          retention-days: 7
+          if-no-files-found: warn
