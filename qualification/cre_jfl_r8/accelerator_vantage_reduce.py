@@ -79,15 +79,18 @@ def parse(trace,session):
     for n,e in enumerate(trace.get("events",[])):
         m=re.fullmatch(r"(readl|writel)\s+0x([0-9a-fA-F]+)(?:\s+0x([0-9a-fA-F]+))?",e.get("command",""))
         response=e.get("response","")
-        if not m or not response.startswith("OK"):
-            raise RuntimeError("Invalid QTest event "+str(n))
+        if m is None:
+            raise RuntimeError("Invalid QTest command at event "+str(n))
         op,address=m.group(1),int(m.group(2),16)
         requested=int(m.group(3),16) if m.group(3) else None
+        # Write acknowledgements are exactly OK; accepting an OK-prefix here
+        # would allow a malformed/forged producer response to pass as evidence.
         returned=re.fullmatch(r"OK\s+0x([0-9a-fA-F]+)",response)
-        if (op=="readl") != (returned is not None):
-            raise RuntimeError("Read/write response mismatch")
-        if op=="writel" and requested is None:
-            raise RuntimeError("No MMIO write request value")
+        if op=="writel":
+            if requested is None or response!="OK":
+                raise RuntimeError("Malformed QTest write request/ack at event "+str(n))
+        elif requested is not None or returned is None:
+            raise RuntimeError("Malformed QTest read request/response at event "+str(n))
         observed=int(returned.group(1),16) if returned else None
         vantage=("gpu.mmio" if 0x57000000<=address<0x59000000
                  else "host1x.mmio" if 0x50000000<=address<0x50040000
@@ -114,6 +117,34 @@ def sequence(events,steps,description):
             raise RuntimeError(description+" missing/out-of-order "+repr((op,hex(addr),value,readback)))
     return indices
 
+def reject_direct_effect_spoofing(events, effect_address, allow_zero_setup):
+    """No QTest write may manufacture a claimed accelerator effect.
+
+    The DMA fixture initializes the target RAM to zero exactly once before
+    the first observation; host1x has no legitimate syncpoint writes.
+    A GP_GET write can also fake completion and is forbidden in both arms.
+    """
+    setup=[]
+    first_read=next((e["ordinal"] for e in events if
+                     e["operation"]=="readl" and e["address"]==effect_address),None)
+    if first_read is None:
+        raise RuntimeError("No independent external effect readback")
+    for e in events:
+        if e["operation"]!="writel":
+            continue
+        if e["address"]==GET:
+            raise RuntimeError("QTest direct write spoofed FIFO completion")
+        if e["address"]!=effect_address:
+            continue
+        if (allow_zero_setup and e["requested"]==0 and
+                e["ordinal"]<first_read and not setup):
+            setup.append(e["ordinal"])
+            continue
+        raise RuntimeError("QTest direct write spoofed accelerator effect")
+    if allow_zero_setup and len(setup)!=1:
+        raise RuntimeError("Missing or duplicate permitted zero setup write")
+
+
 def corroborate(dma,host,dma_trace,host_trace):
     if dma.get("pass") is not True or dma.get("fidelity")!="F2_SYNTHETIC_GPFIFO_GMMU_DMA_EFFECT":
         raise RuntimeError("No accepted GMMU/DMA source observation")
@@ -128,6 +159,8 @@ def corroborate(dma,host,dma_trace,host_trace):
                 h.get("consumed_gpfifo_get")==1)):
         raise RuntimeError("Native source verdict contradicts trace")
     de,he=parse(dma_trace,"gpu-dma"),parse(host_trace,"gpu-host1x")
+    reject_direct_effect_spoofing(de,RAM,True)
+    reject_direct_effect_spoofing(he,SYNC,False)
     def arm(addr,result):
         return [("readl",addr,None,0),("writel",PUT,1,None),
                 ("readl",addr,None,0),("writel",PUT,0,None),
@@ -162,6 +195,34 @@ def main():
     try:corroborate(dma,host,dt,missing)
     except RuntimeError:pass
     else:raise RuntimeError("Missing host1x actuator incorrectly admitted")
+    # Adversarial alternatives keep legitimate GPU submission/readback events
+    # intact while attempting to inject fabricated testbench "effects".
+    direct_ram=copy.deepcopy(dt)
+    direct_ram["events"].append({"command":"writel 0x80007000 0xbeefcafe","response":"OK"})
+    try:corroborate(dma,host,direct_ram,ht)
+    except RuntimeError:pass
+    else:raise RuntimeError("Direct RAM effect spoof incorrectly admitted")
+    direct_sync=copy.deepcopy(ht)
+    direct_sync["events"].append({"command":"writel 0x50003084 0x00000001","response":"OK"})
+    try:corroborate(dma,host,dt,direct_sync)
+    except RuntimeError:pass
+    else:raise RuntimeError("Direct host1x syncpoint spoof incorrectly admitted")
+    fake_get=copy.deepcopy(ht)
+    fake_get["events"].append({"command":"writel 0x58000088 0x00000001","response":"OK"})
+    try:corroborate(dma,host,dt,fake_get)
+    except RuntimeError:pass
+    else:raise RuntimeError("Direct FIFO completion spoof incorrectly admitted")
+    forged_ack=copy.deepcopy(dt)
+    changed_ack=0
+    for e in forged_ack["events"]:
+        if e["command"]=="writel 0x57002254 0x10000000":
+            e["response"]="OK:fake"
+            changed_ack+=1
+    if changed_ack!=1:
+        raise RuntimeError("Cannot construct exact write-ack negative")
+    try:corroborate(dma,host,forged_ack,ht)
+    except RuntimeError:pass
+    else:raise RuntimeError("Forged QTest write acknowledgement admitted")
     if identity["digest"]!=MAF_DIGEST or MAF_DIGEST=="sha256:"+"0"*64:
         raise RuntimeError("Foundry digest sentinel negative failed")
     events=[{"schema":"cre.accelerator.vantage-observation/1",
@@ -182,6 +243,10 @@ def main():
              "effect":"modeled_host1x_syncpoint_0_to_1"}
         ],"negative_tampered_memory_rejected":True,
         "negative_missing_actuator_rejected":True,
+        "negative_direct_guest_ram_effect_rejected":True,
+        "negative_direct_host1x_syncpoint_effect_rejected":True,
+        "negative_direct_fifo_completion_rejected":True,
+        "negative_forged_qtest_ack_rejected":True,
         "negative_wrong_maf_identity_rejected":True,
         "gpu_microinstructions_observed":False,"gmmu_internal_pagewalk_observed":False,
         "physical_irq_wire_observed":False,"physical_jetson_observed":False,
@@ -195,7 +260,7 @@ def main():
         "Foundry content-manifest identity: "+MAF_DIGEST+" (verified local candidate; not approved OCI).\n"
         "Modeled GPFIFO -> GMMU -> DMA guest RAM 0 to 0xBEEFCAFE.\n"
         "Modeled GPFIFO -> host1x syncpoint 0 to 1.\n"
-        "Disabled BAR1 negatives and independent tampering tests are required.\n"
+        "Disabled BAR1 negatives, exact QTest acknowledgement and injected-effect spoofing tests are required.\n"
         "Read the JSON verdict and ordered NDJSON events for human/automation/agent inspection.\n")
     print(json.dumps({"pass":True,"maf_digest":MAF_DIGEST,"sessions":2,
                       "event_count":len(events),"dma_sequence":di,"host1x_sequence":hi,
