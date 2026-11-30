@@ -1,0 +1,75 @@
+name: CRE JFL R8 in-model GPU accelerator sensors
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-inmodel-sensor.yml'
+      - 'qualification/cre_jfl_r8/inmodel_accelerator_probe.py'
+      - 'qualification/cre_jfl_r8/patches/**'
+permissions:
+  contents: read
+jobs:
+  native-accelerator-vantage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install exact-source QEMU host dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential meson ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+      - name: Acquire original pinned GPL Tegra QEMU source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch tegra https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          test -s donor/LICENSE
+          mkdir -p donor/build out
+      - name: Add already-qualified host compiler compatibility and bounded accelerator sensors
+        run: |
+          set -euo pipefail
+          git -C donor apply --check ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor apply ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor apply --check ../qualification/cre_jfl_r8/patches/0001-cre-accelerator-inmodel-vantage.patch
+          git -C donor apply ../qualification/cre_jfl_r8/patches/0001-cre-accelerator-inmodel-vantage.patch
+          git -C donor diff --check
+          git -C donor diff -- hw/arm/tegra2/ahb/gpu/gpu.c > out/accelerator-source-change.diff
+          cp qualification/cre_jfl_r8/patches/0001-cre-accelerator-inmodel-vantage.patch out/sensor-source.patch
+          cp donor/LICENSE out/GPL-LICENSE.txt
+      - name: Compile native QEMU 9.2 source with internal GPU command sensors
+        run: |
+          set -euo pipefail
+          cd donor/build
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt \
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+          cd ../..
+          cp donor/build/qemu-system-aarch64 out/tegra-qemu-instrumented
+          strip --strip-unneeded out/tegra-qemu-instrumented
+          sha256sum out/tegra-qemu-instrumented > out/instrumented-executable-sha256.txt
+      - name: Acquire pinned existing Model Artifact Foundry offline adopter
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+      - name: Cross-check real internal GPU sensor events vs external synthetic QTest
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r8/inmodel_accelerator_probe.py
+          test -s out/vantage-inmodel.json
+          test -s out/maf-content-manifest.json
+          test -s out/qtest-transcript.json
+          test -s out/gpu-gpfifo-errors.txt
+      - name: Preserve GPL executable and bounded source/observation receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r8-inmodel-accel-sensor
+          path: out/
+          retention-days: 7
