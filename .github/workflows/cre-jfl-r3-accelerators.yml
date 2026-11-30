@@ -1,0 +1,53 @@
+name: CRE JFL Tegra accelerator and interface topology
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-accelerators.yml'
+      - 'qualification/cre_jfl_r3/accelerator_census.py'
+permissions:
+  contents: read
+jobs:
+  accelerator-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain pinned public Linux source and compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y device-tree-compiler
+          git clone --depth=1 --filter=blob:none --sparse --branch v6.12 https://github.com/torvalds/linux.git linux
+          git -C linux sparse-checkout set arch/arm64/boot/dts/nvidia include
+          test "$(git -C linux rev-parse HEAD)" = adc218676eef25575469234709c2d87185ca223a
+      - name: Compile T210 T186 T194 board device trees
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          shopt -s nullglob
+          count=0
+          for soc in tegra210 tegra186 tegra194; do
+            for src in linux/arch/arm64/boot/dts/nvidia/"$soc"-*.dts; do
+              name=$(basename "$src" .dts)
+              cpp -nostdinc -I linux/include -undef -D__DTS__ -x assembler-with-cpp "$src" > "out/$name.pp"
+              dtc -q -I dts -O dtb -o "out/$name.dtb" "out/$name.pp"
+              rm "out/$name.pp"
+              count=$((count+1))
+            done
+          done
+          test "$count" -ge 11
+          echo "Compiled $count real upstream board DTBs"
+      - name: Emit engine mapping and human report
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r3/accelerator_census.py out
+          test -s out/accelerator-census.json
+          test -s out/accelerator-census.md
+          cat out/accelerator-census.md
+      - name: Preserve bounded evidence (no proprietary firmware)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r3-accelerator-topology
+          path: out/
+          retention-days: 7
