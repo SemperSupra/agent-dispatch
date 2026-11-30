@@ -42,14 +42,14 @@ def main():
         passed_percent, failed, total=map(int,counts.groups())
     else:
         passed_percent, failed, total=-1,-1,0
-    translated=run([str(build/"rouge-compiler/ptx2ir"),str(ptx),str(out/"vadd.ll")])
+    translated=run([str(build/"ptx2ir"),str(ptx),str(out/"vadd.ll")])
     (out/"translator-stdout.txt").write_text(translated.stdout+"\n"+translated.stderr)
     compiled=run(["clang","-O2","-c",str(out/"vadd.ll"),"-o",str(out/"vadd.o")]) if translated.returncode==0 else None
     if compiled:
         (out/"clang-stdout.txt").write_text(compiled.stdout+"\n"+compiled.stderr)
     bad=out/"invalid.ptx"
     bad.write_text("This is deliberately not valid PTX.\n!@\n")
-    refused=run([str(build/"rouge-compiler/ptx2ir"),str(bad),str(out/"invalid.ll")])
+    refused=run([str(build/"ptx2ir"),str(bad),str(out/"invalid.ll")])
     (out/"invalid-stdout.txt").write_text(refused.stdout+"\n"+refused.stderr)
     native_pass=native.returncode==0 and passed_percent==100 and failed==0 and total>=3
     compile_pass=translated.returncode==0 and compiled is not None and compiled.returncode==0 and (out/"vadd.o").is_file()
