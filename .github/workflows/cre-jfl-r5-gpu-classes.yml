@@ -1,0 +1,37 @@
+name: CRE JFL R5 NVIDIA GPU class source qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r5-gpu-classes.yml'
+      - 'qualification/cre_jfl_r5/gpu_class_census.go'
+permissions:
+  contents: read
+jobs:
+  gpu-classes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire pinned NVIDIA public GPU method class headers
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/NVIDIA/open-gpu-doc.git donor
+          git -C donor sparse-checkout set --no-cone classes/3d/clb197.h classes/3d/clc097.h classes/3d/clc397.h classes/3d/clc797.h LICENSE.md
+          test "$(git -C donor rev-parse HEAD)" = 9fdf5c4062007929d9f4e6cbad9c9771fe61b880
+          test -s donor/LICENSE.md
+          for f in clb197.h clc097.h clc397.h clc797.h; do test -s "donor/classes/3d/$f"; done
+      - name: Run Go stdlib numeric command-class census
+        run: |
+          set -euo pipefail
+          go version
+          go run qualification/cre_jfl_r5/gpu_class_census.go -root donor/classes/3d -out out
+          test -s out/gpu-class-source.json
+          test -s out/gpu-class-source.md
+          cat out/gpu-class-source.md
+      - name: Retain bounded source-evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r5-gpu-class-catalog
+          path: out/
+          retention-days: 7
