@@ -56,13 +56,20 @@ def first_region(records):
         raise RuntimeError("first instruction region out of scope")
     return begin,end,relevant
 
-def new_cpu(begin,end,relevant):
+def new_cpu(records):
+    # Only pages containing actual downloader payload are admitted. The
+    # first vector may transfer to a discontiguous region in its own image.
     emulator=Uc(UC_ARCH_ARM,UC_MODE_ARM|UC_MODE_LITTLE_ENDIAN)
-    start=align_down(begin)
-    length=align_up(end)-start
-    emulator.mem_map(start,length)
-    for addr,blob in relevant:
-        emulator.mem_write(addr,blob)
+    pages=set()
+    for addr,blob in records:
+        if not blob: continue
+        pages.update(range(align_down(addr),align_up(addr+len(blob)),PAGE))
+    if not pages or len(pages)>500:
+        raise RuntimeError("invalid group page budget")
+    for page in sorted(pages):
+        emulator.mem_map(page,PAGE)
+    for addr,blob in records:
+        if blob:emulator.mem_write(addr,blob)
     return emulator
 
 def execute(actual_version,group_no,records):
@@ -79,7 +86,7 @@ def execute(actual_version,group_no,records):
         blob[vector_load-addr:vector_load-addr+4]
         for addr,blob in relevant if addr<=vector_load and vector_load+4<=addr+len(blob)
     ),"little")
-    u=new_cpu(begin,end,relevant)
+    u=new_cpu(records)
     observed=[]
     def memory(uc,kind,address,size,value,_):
         if kind==UC_MEM_READ:
@@ -96,7 +103,7 @@ def execute(actual_version,group_no,records):
     # One-instruction negative test: corrupt only ephemeral memory literal to an
     # unmapped destination, then require the next fetch to fail instead of
     # silently extending the model to invented hardware.
-    neg=new_cpu(begin,end,relevant)
+    neg=new_cpu(records)
     neg.mem_write(vector_load,INVALID_TARGET.to_bytes(4,"little"))
     invalid=[]
     def missing(uc,access,address,size,value,_):
@@ -115,6 +122,7 @@ def execute(actual_version,group_no,records):
         "group_identity":"UNKNOWN",
         "first_contiguous_address":hex(begin),
         "first_contiguous_end_exclusive":hex(end),
+        "mapped_payload_pages":len(set(p for a,b in records for p in range(align_down(a),align_up(a+len(b)),PAGE))),
         "first_opcode":hex(first),
         "literal_address":hex(vector_load),
         "encoded_branch_target":hex(expected),
