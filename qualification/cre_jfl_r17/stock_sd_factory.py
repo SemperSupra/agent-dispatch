@@ -29,6 +29,60 @@ ACK="I_AUTHORIZE_LOCAL_STOCK_SD_COPY_AND_HIL_OVERLAY"
 SCHEMA="cre.jfl.owner-local-stock-sd-repackager/1"
 MIN_IMAGE_BYTES=64*1024*1024
 
+def loopback_partition_bounds(path):
+    """Safety-limited kernel-loop backend: exactly one original MBR ext4 fixture.
+
+    A real vendor Nano image may have many GPT partitions. Never guess APP
+    offsets or silently treat this synthetic qualification backend as a
+    general image flasher. The existing libguestfs path stays the default.
+    """
+    p=subprocess.run(["sfdisk","--json",str(path)],capture_output=True,text=True,timeout=20)
+    if p.returncode:
+        raise ValueError("cannot independently inspect raw image partition table")
+    try:
+        table=json.loads(p.stdout)["partitiontable"]
+        parts=table["partitions"]
+        sector=int(table.get("sectorsize",512))
+        entry=parts[0]
+        start=int(entry["start"])
+        size=int(entry["size"])
+    except (KeyError,ValueError,TypeError,IndexError,json.JSONDecodeError):
+        raise ValueError("unrecognized real raw-disk partition geometry")
+    if (table.get("label")!="dos" or len(parts)!=1 or
+        str(entry.get("type","")).lower().removeprefix("0x")!="83" or
+        sector!=512 or start<2048 or size<8192 or
+        (start+size)*sector>path.stat().st_size):
+        raise ValueError("kernel-loop only admits a single 512-byte-sector MBR Linux APP fixture")
+    return start*sector,size*sector
+
+def mount_owner_image(image,where,backend,app_partition):
+    if backend=="guestmount":
+        subprocess.run(["guestmount","-a",str(image),"-m",app_partition,"--rw",str(where)],
+                       capture_output=True,check=True,timeout=90)
+        return
+    if backend!="kernel-loop":
+        raise ValueError("unknown explicit local disk mounting backend")
+    if os.geteuid()!=0 or app_partition!="/dev/sda1":
+        raise ValueError("kernel-loop backend requires local root and inspected first APP")
+    offset,length=loopback_partition_bounds(image)
+    # Only an original local raw image regular FILE; the approved MBR
+    # partition table controls bounds. Never accept /dev/sdX.
+    options="loop,offset="+str(offset)+",sizelimit="+str(length)+",rw,nosuid,nodev,noexec"
+    subprocess.run(["mount","-t","ext4","-o",options,str(image),str(where)],
+                   capture_output=True,check=True,timeout=90)
+    if not os.path.ismount(where):
+        raise ValueError("real isolated loopback partition not mounted")
+
+def unmount_owner_image(where,backend):
+    if backend=="guestmount":
+        subprocess.run(["guestunmount",str(where)],
+                       capture_output=True,check=True,timeout=90)
+    elif backend=="kernel-loop":
+        subprocess.run(["umount",str(where)],
+                       capture_output=True,check=True,timeout=90)
+    else:
+        raise ValueError("unknown explicit mounting backend")
+
 def sha(path):
  h=hashlib.sha256()
  with path.open("rb") as f:
@@ -84,9 +138,15 @@ def factory(a):
   return result
  if a.ack!=ACK:
   raise ValueError("apply requires explicit local stock SD copy/overlay acknowledgement")
- for util in ("guestmount","guestunmount"):
+ backend=getattr(a,"mount_backend","guestmount")
+ if backend not in ("guestmount","kernel-loop"):
+  raise ValueError("unknown explicit local disk mounting backend")
+ utilities=("guestmount","guestunmount") if backend=="guestmount" else ("mount","umount","sfdisk")
+ for util in utilities:
   if shutil.which(util) is None:
-   raise ValueError("local libguestfs "+util+" not installed; no stock image copied")
+   raise ValueError("explicit local disk backend missing tool "+util)
+ if backend=="kernel-loop" and os.geteuid()!=0:
+  raise ValueError("kernel-loop native ext4 mount requires local root; no image copied")
  # Keep result filename absent until every overlay/key and unmount has succeeded.
  # This intentionally operates on a NEW copy, never on /dev/sdX or the original.
  fd,tmp=tempfile.mkstemp(prefix=".jfl-stock-sd-INCOMPLETE-",suffix=".img",dir=target.parent)
@@ -101,8 +161,7 @@ def factory(a):
    raise ValueError("stock raw image copy size mismatch")
   # libguestfs hosts a disposable guest block model. No user-provided shell,
   # commands, partition offsets, public URI or privileged real block device.
-  subprocess.run(["guestmount","-a",str(tmp),"-m",a.app_partition,"--rw",str(mount_dir)],
-                 capture_output=True,check=True,timeout=90)
+  mount_owner_image(tmp,mount_dir,backend,a.app_partition)
   mounted=True
   opts=argparse.Namespace(root=mount_dir,user=a.user,board=a.board,
       owner_key=a.owner_key,beacon=a.beacon,collector=a.collector,
@@ -116,8 +175,7 @@ def factory(a):
    raise ValueError("R16 per-device host identity not admitted")
   # Prevent accidental stock kernel, extlinux or boot partitions changes by
   # these entrypoints; actual source validation happens inside R15 preflight.
-  subprocess.run(["guestunmount",str(mount_dir)],
-                 capture_output=True,check=True,timeout=90)
+  unmount_owner_image(mount_dir,backend)
   mounted=False
   if tmp.stat().st_size!=original.stat().st_size:
    raise ValueError("derived stock image changed block size")
@@ -144,7 +202,9 @@ def factory(a):
   return result
  finally:
   if mounted:
-   subprocess.run(["guestunmount",str(mount_dir)],capture_output=True,timeout=90,check=False)
+   try:unmount_owner_image(mount_dir,backend)
+   except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):
+    print("JFL_PRIVATE_MOUNT_STILL_ACTIVE_REQUIRES_OWNER_REVIEW",file=sys.stderr)
   if mount_dir.exists():
    try:mount_dir.rmdir()
    except OSError:pass
@@ -166,6 +226,8 @@ def main():
  p.add_argument("--controller-port",type=int,default=45881)
  p.add_argument("--private-host-dir",type=Path,required=True)
  p.add_argument("--app-partition",default="/dev/sda1")
+ p.add_argument("--mount-backend",choices=("guestmount","kernel-loop"),default="guestmount",
+                help="Default libguestfs; kernel-loop only permits local root and one MBR APP fixture")
  p.add_argument("--apply",action="store_true")
  p.add_argument("--ack",default="")
  # no actual caller-provided mountpoint accepted
