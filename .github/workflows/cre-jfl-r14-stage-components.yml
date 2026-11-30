@@ -1,0 +1,62 @@
+name: CRE JFL R14 deterministic source-only Nano evaluation bundle
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r14-stage-components.yml'
+      - 'qualification/cre_jfl_r14/stage_components.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-source-non-flashable-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get exact existing GPL Linux Nano Image and source DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: inputs/kernel
+      - name: Get exact original Go static AArch64 initramfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: inputs/rootfs
+      - name: Acquire verified existing Foundry kernel and DTB metadata only
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r13-kernel-and-dtb-unapproved-foundry-candidates
+          run-id: 46361295674
+          github-token: ${{ github.token }}
+          path: inputs/maf-kernel-dtb
+      - name: Acquire verified existing Foundry original rootfs metadata only
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-rootfs-maf-candidate
+          run-id: 46359823577
+          github-token: ${{ github.token }}
+          path: inputs/maf-rootfs
+      - name: Verify actual GPL original inputs, MAF unapproved identities and reproducible non-flashable staging
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r14/stage_components.py
+          python3 qualification/cre_jfl_r14/stage_components.py \
+            --kernel inputs/kernel --rootfs inputs/rootfs \
+            --maf-kernel-dtb inputs/maf-kernel-dtb \
+            --maf-rootfs inputs/maf-rootfs --out out
+          test -s out/jetson-nano-SOURCE-EVAL-NOT-FLASHABLE.tar.gz
+          test -s out/manifest.json
+          test -s out/verdict.json
+      - name: Retain bounded actual source evaluation bundle and machine controls, not a release
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r14-nano-nonflashable-source-eval
+          path: out/
+          retention-days: 7
