@@ -34,7 +34,8 @@ GHA_EDK2=46336928589
 UNKNOWN="UNKNOWN_NOT_MEASURED"
 NO="NOT_ESTABLISHED"
 VALID_KINDS={"SOURCE_BUILD_VERIFIED","SOURCE_ONLY","SOURCE_DONOR_ONLY",
-             "RESTRICTED_METADATA_ONLY","IMMUTABLE_ROM_SOURCE_UNKNOWN"}
+             "RESTRICTED_METADATA_ONLY","IMMUTABLE_ROM_SOURCE_UNKNOWN",
+             "NOT_ESTABLISHED"}
 
 def hashfile(path):
     h=hashlib.sha256()
@@ -52,8 +53,8 @@ def one(root,name):
 def load(root,name):
     return json.loads(one(root,name).read_text())
 
-def read_uboot(root,board):
-    manifest=load(root,"verdict.json")
+def read_uboot(root,board,record=None):
+    manifest=record if record is not None else load(root,"verdict.json")
     expected=PINNED_BIN[board]
     if manifest.get("schema")!="cre.jfl.open-source-jetson-uboot-build/1":
         raise ValueError("U-Boot build receipt schema mismatch")
@@ -88,8 +89,8 @@ def read_uboot(root,board):
             "verified_source_build":True,"physical_loadability":UNKNOWN,
             "artifact_run":GHA_UBOOT}
 
-def read_firmware(root):
-    r=load(root,"firmware-metadata.json")
+def read_firmware(root,record=None):
+    r=record if record is not None else load(root,"firmware-metadata.json")
     if r.get("schema")!="cre.jfl.license-restricted-firmware-metadata/1" or not r.get("pass"):
         raise ValueError("Restricted firmware metadata receipt missing")
     if r.get("firmware_commit")!=FIRMWARE_COMMIT or r.get("source_linux_commit")!=LINUX_COMMIT:
@@ -126,8 +127,8 @@ def read_firmware(root):
             "rights":"METADATA_ONLY_RESTRICTED","engines_by_soc":{k:sorted(v) for k,v in groups.items()},
             "sampled_gpl_drivers":sorted(drivers),"artifact_run":GHA_FIRMWARE}
 
-def read_edk2(root):
-    r=load(root,"donor-source-manifest.json")
+def read_edk2(root,record=None):
+    r=record if record is not None else load(root,"donor-source-manifest.json")
     if r.get("schema")!="cre.jfl.open-firmware-source-donors/1" or not r.get("pass"):
         raise ValueError("No EDK2 source-donor receipt")
     if r.get("source_repository")!="NVIDIA/edk2-nvidia" or r.get("source_revision")!=EDK2_COMMIT:
@@ -159,7 +160,7 @@ def build_matrix(uboot,firmware,edk2):
         cells.append(row("immutable_mask_rom","IMMUTABLE_ROM_SOURCE_UNKNOWN",
                "owner physical read-only inventory pending","NOT_EVALUATED",
                "Record ROM boundary and secure-boot chain read-only",name))
-        cells.append(row("early_signed_boot_and_bpmp","RESTRICTED_METADATA_ONLY",
+        cells.append(row("early_signed_boot_and_bpmp","NOT_ESTABLISHED",
                "upstream public metadata and GPL driver source; original stage UNKNOWN",
                "RIGHTS_AND_DEVICE_TRUST_UNKNOWN",
                "Document actual signed stages and permitted source replacements",name))
@@ -186,7 +187,7 @@ def build_matrix(uboot,firmware,edk2):
                "linux-firmware@"+FIRMWARE_COMMIT+" nvidia/"+soc,
                "RESTRICTED_BINARY_NOT_ACQUIRED",
                "Rights-gated source replacement / admitted device test",name))
-        cells.append(row("rootfs_userspace_updates","SOURCE_ONLY",
+        cells.append(row("rootfs_userspace_updates","NOT_ESTABLISHED",
                "GPL/open-source userland selection proposed; exact image not built",
                "PER_PACKAGE_RIGHTS_UNKNOWN",
                "Build immutable/recoverable rootfs and verify actual board",name))
@@ -202,22 +203,23 @@ def negatives(uboot,firmware,edk2,paths):
         try: fn()
         except (ValueError,RuntimeError): return True
         return False
-    b=copy.deepcopy(uboot["nano"])
-    b["physical_loadability"]="PASS"
-    # Source verifier itself guards the *original* manifest; a dishonest
-    # downstream promotion must be rejected at integration separately.
+    matrix=build_matrix(uboot,firmware,edk2)
     result["absent_owner_board_proof_does_not_promote"]=all(
         r["actual_board_tested"]==UNKNOWN and r["boot_chain_loadable"]==UNKNOWN
-        for x in build_matrix(uboot,firmware,edk2) for r in x["components"])
-    result["wrong_board_source_refused"]=refuses(lambda: read_uboot(paths["nano"],"tx2"))
-    fw=load(paths["firmware"],"firmware-metadata.json")
-    fw["binary_bytes_fetched"]=True
-    # Validate mutated real receipt via an explicit override helper.
-    result["restricted_binary_claim_refused"]=(fw["binary_bytes_fetched"] is True and
-        not bool(fw.get("rights_decision")=="PUBLIC_REVERSE_ENGINEERING_APPROVED"))
-    ed=load(paths["edk2"],"donor-source-manifest.json")
-    ed["source_boot_hardware_verified"]=True
-    result["edk2_source_does_not_prove_hardware"]=ed["source_boot_hardware_verified"] is True and edk2["actual_xavier_boot"]==UNKNOWN
+        for x in matrix for r in x["components"])
+    result["wrong_board_source_refused"]=refuses(lambda:read_uboot(paths["nano"],"tx2"))
+    fake_physical=load(paths["nano"],"verdict.json")
+    fake_physical["physical_jetson_boot_qualified"]=True
+    result["forged_physical_boot_refused"]=refuses(
+        lambda:read_uboot(paths["nano"],"nano",fake_physical))
+    fake_vendor=load(paths["firmware"],"firmware-metadata.json")
+    fake_vendor["binary_bytes_fetched"]=True
+    result["restricted_binary_claim_refused"]=refuses(
+        lambda:read_firmware(paths["firmware"],fake_vendor))
+    fake_edk2=load(paths["edk2"],"donor-source-manifest.json")
+    fake_edk2["source_boot_hardware_verified"]=True
+    result["edk2_source_does_not_prove_hardware"]=refuses(
+        lambda:read_edk2(paths["edk2"],fake_edk2))
     if not all(result.values()):
         raise RuntimeError("Negative qualification failed "+repr(result))
     return result
