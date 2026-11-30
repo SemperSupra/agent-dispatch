@@ -1,0 +1,50 @@
+name: CRE JFL R1 compiled Tegra topology
+on:
+  pull_request:
+    paths: ['.github/workflows/cre-jfl-r1-dtb.yml']
+permissions:
+  contents: read
+jobs:
+  topology:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y device-tree-compiler
+          git clone --depth=1 --filter=blob:none --sparse --branch v6.12 https://github.com/torvalds/linux.git linux
+          git -C linux sparse-checkout set arch/arm64/boot/dts/nvidia include/dt-bindings
+          test "$(git -C linux rev-parse HEAD)" = adc218676eef25575469234709c2d87185ca223a
+          mkdir out
+          for src in linux/arch/arm64/boot/dts/nvidia/tegra210-*.dts; do
+            name=$(basename "$src" .dts)
+            cpp -nostdinc -I linux/include -undef -D__DTS__ -x assembler-with-cpp "$src" > "out/$name.pp"
+            dtc -I dts -O dtb -o "out/$name.dtb" "out/$name.pp" 2>>out/dtc.log
+            rm "out/$name.pp"
+          done
+          python3 - <<'PY'
+          import pathlib, subprocess, json, hashlib
+          def get(p,*args):
+              return subprocess.check_output(["fdtget",*args],text=True).strip()
+          def walk(p,node):
+              try: compatible=get(p,str(p),node,"compatible").split()
+              except subprocess.CalledProcessError: compatible=[]
+              if compatible: yield {"node":node,"compatible":compatible}
+              for child in get(p,"-l",str(p),node).splitlines():
+                  yield from walk(p,node.rstrip("/")+"/"+child)
+          boards={}
+          for p in sorted(pathlib.Path("out").glob("*.dtb")):
+              boards[p.stem]={"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"nodes":list(walk(p,"/"))}
+          assert boards and all(b["nodes"] for b in boards.values())
+          assert any("p2371" in k for k in boards) and any("p3450" in k for k in boards)
+          sets=[{c for n in b["nodes"] for c in n["compatible"]} for b in boards.values()]
+          pathlib.Path("out/topology.json").write_text(json.dumps({"fidelity":"F0_COMPILED_DTB_ONLY","boards":boards,"common_compatible":sorted(set.intersection(*sets))},indent=2))
+          print({k:len(v["nodes"]) for k,v in boards.items()})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tegra-topology
+          path: out/
+          retention-days: 7
