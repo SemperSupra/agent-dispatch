@@ -1,0 +1,61 @@
+name: CRE JFL R3 donor Tegra X1 QEMU native build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r3-tegraqemu.yml'
+      - 'qualification/cre_jfl_r3/tegraqemu_probe.py'
+      - 'qualification/cre_jfl_r3/patches/**'
+permissions:
+  contents: read
+jobs:
+  tegra-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU build dependencies on standard public runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential meson ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+      - name: Fetch and check exact GPL-compatible donor source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch tegra \
+            https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          test -s donor/LICENSE
+          mkdir -p out donor/build
+          git -C donor rev-parse HEAD > out/donor-commit.txt
+          cp donor/LICENSE out/QEMU-LICENSE.txt
+      - name: Apply bounded compiler const-correctness patch
+        run: |
+          set -euo pipefail
+          git -C donor apply --check ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor apply ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor diff --check
+          git -C donor diff -- util/log.c > out/upstream-compatibility.diff
+      - name: Build real Tegra-capable QEMU on public GHA
+        run: |
+          set -euo pipefail
+          cd donor/build
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt \
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+      - name: Native Tegra X1 register execution proof
+        run: |
+          set -euo pipefail
+          cp donor/build/qemu-system-aarch64 out/tegra-qemu-system-aarch64
+          strip --strip-unneeded out/tegra-qemu-system-aarch64
+          sha256sum out/tegra-qemu-system-aarch64 > out/executable-sha256.txt
+          ldd out/tegra-qemu-system-aarch64 > out/executable-ldd.txt
+          python3 qualification/cre_jfl_r3/tegraqemu_probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          path: out/
+          retention-days: 7
