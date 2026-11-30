@@ -1,0 +1,32 @@
+name: CRE WRT R14 actual 88E6352 switch source crosswalk
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r14-switch-donors.yml'
+      - 'qualification/cre_wrt_r14/switch/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exact-switch-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Correlate pinned vendor DSDT registers and Linux 88E6352 DSA definitions
+        env:
+          CRE_SWITCH_EVIDENCE: ${{ runner.temp }}/cre-wrt-r14-switch
+        run: timeout 200 python3 qualification/cre_wrt_r14/switch/crosswalk.py
+      - name: Publish derived register corpus and source provenance only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r14-88e6352-switch-crosswalk
+          path: ${{ runner.temp }}/cre-wrt-r14-switch/switch-donor-crosswalk.json
+          retention-days: 7
+          if-no-files-found: warn
