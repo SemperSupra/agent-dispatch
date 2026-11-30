@@ -83,7 +83,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-mesh-v87-schema-facts
-          path: ${{ runner.temp }}/cre-mesh-public/receipt.json
+          path: ${{ runner.temp }}/cre-mesh-public/*receipt.json
           if-no-files-found: warn
           retention-days: 7
       - name: Destroy temporary vendor schema bytes
