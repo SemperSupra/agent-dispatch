@@ -16,11 +16,12 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24.4'
+          cache: false
       - name: Install open QEMU AArch64 user-mode interpreter
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user-static
+          sudo apt-get install -y --no-install-recommends qemu-user
       - name: Compile original source to static Linux AArch64 PID1
         env:
           CGO_ENABLED: '0'
@@ -40,7 +41,7 @@ jobs:
       - name: Native AArch64 QEMU-user exercise of owner source without mounts
         run: |
           set -euo pipefail
-          JFL_SELFTEST=1 qemu-aarch64-static stage/init > stage/qemu-selftest.json
+          JFL_SELFTEST=1 qemu-aarch64 stage/init > stage/qemu-selftest.json
           python3 - <<'PY'
           import json
           with open('stage/qemu-selftest.json') as f:
