@@ -5,6 +5,7 @@ on:
       - '.github/workflows/cre-jfl-r10-boot-stall.yml'
       - 'qualification/cre_jfl_r10/boot_stall_differential.py'
       - 'qualification/cre_jfl_r9/uboot_execution_probe.py'
+      - 'qualification/cre_jfl/README.md'
 permissions:
   contents: read
   actions: read
