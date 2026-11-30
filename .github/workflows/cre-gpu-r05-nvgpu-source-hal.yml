@@ -58,7 +58,8 @@ jobs:
           set -euo pipefail
           donor="$RUNNER_TEMP/r05-nvgpu/donor"
           evidence="$RUNNER_TEMP/r05-nvgpu/evidence"
-          export LD_LIBRARY_PATH="$donor/userspace/build"
+          test -f "$donor/userspace/build/units/libposix-mockio.so"
+          export LD_LIBRARY_PATH="$donor/userspace/build:$donor/userspace/build/units"
           set +e
           "$donor/userspace/build/nvgpu_unit" -C \
             -L "$donor/userspace/build/units" posix-mockio 2>&1 |
