@@ -1,0 +1,62 @@
+name: CRE public preemption and CPU hierarchy
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-oci-preemption-hierarchy.yml'
+      - 'qualification/cre/oci_resources/r5_*.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-r5-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  preemption:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [cpu, pid]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Observe actual provider STOP under pressure
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          test "$(id -u)" -ne 0
+          git rev-parse HEAD
+          sha256sum qualification/cre/oci_resources/{static_resources,r5_preemption}.py
+          timeout 180 python3 qualification/cre/oci_resources/r5_preemption.py "$ARM"
+  hierarchy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Execute bounded nonroot work in an isolated transient delegated unit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          git rev-parse HEAD
+          sha256sum qualification/cre/oci_resources/{static_resources,r5_hierarchy}.py
+          test -f /sys/fs/cgroup/cgroup.controllers
+          unit="cre-r5-hierarchy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # Standard disposable hosted runner orchestration only; no persistent
+          # host configuration or privilege change. Workload runs as runner user.
+          trap 'sudo -n systemctl stop "$unit.service" >/dev/null 2>&1 || true' EXIT
+          timeout 60 sudo -n systemd-run --wait --pipe --collect --unit="$unit" \
+            --property="User=$(id -un)" --property=Delegate=yes \
+            --property=CPUQuota=25% --property=MemoryMax=64M \
+            --property=MemorySwapMax=0 --property=TasksMax=16 \
+            --property=RuntimeMaxSec=30s --property=NoNewPrivileges=yes \
+            /usr/bin/python3 "$GITHUB_WORKSPACE/qualification/cre/oci_resources/r5_hierarchy.py" "$unit.service"
+          test ! -e "/sys/fs/cgroup/system.slice/$unit.service"
+          echo 'transient_unit_cgroup_absent=true'
