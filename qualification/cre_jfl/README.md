@@ -44,6 +44,12 @@ Evidence semantics: all event order is local to its originating observation sour
 Source-derived emitter format CRE_ACCEL_V1 has phase, register/method or address and operation-specific fields. Do not treat its test-only format as a generic CRE/CLIP/Observatory API; the owning VHE/CRE adapters must independently qualify mapping and source-event identity. Backends should preserve unknown clock or loss data as UNKNOWN rather than inventing observed rates.
 
 Model Artifact Foundry owns exact input and derived binary identity, not experiments or model hardware fidelity. Base QEMU and sensor-patched QEMU have **different** MAF content-manifest candidate digests. Local adoption is reproducible, hash-verified, not approval or GHCR publication.
+## R9: public Nano GNU GPL U-Boot chip-model entry witness
+
+The source-only [R9 native probe](../cre_jfl_r9/uboot_execution_probe.py) and [public workflow](../../.github/workflows/cre-jfl-r9-nano-uboot-execution.yml) reuse **existing exact-source, content-hash-verified** Jetson Nano U-Boot ELF/BIN and pinned Tegra X1 QEMU. The probe derives actual AArch64 ELF load and entry coordinates; it checks guest RAM via QTest independently of a CPU-stop vs CPU-running TCG translation-block observation. Read the workflow artifact `out/verdict.json` and bounded CPU/serial evidence, including first failures; acceptance requires a valid stopped-CPU negative.
+
+**Proven scope:** `ENTRY_TRANSLATED_BOOT_NOT_PROVEN` — actual public GHA native execution observed ELF entry translation and matching guest memory under the software-model CPU. **No U-Boot serial banner was observed.** Bootloader initialization, correct Nano board peripherals, NVIDIA original ROM/MB1 firmware, signing/loadability and a physical Jetson are **not** qualified. This is not NVIDIA proprietary firmware reverse engineering or physical device actuation. Existing Foundry content-manifest candidates remain unapproved and not published; the R9 fixture does not create a new registry.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.

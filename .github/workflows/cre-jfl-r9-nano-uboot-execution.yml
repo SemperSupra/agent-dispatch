@@ -1,0 +1,44 @@
+name: CRE JFL R9 Nano GPL U-Boot native Tegra QEMU entry witness
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r9-nano-uboot-execution.yml'
+      - 'qualification/cre_jfl_r9/uboot_execution_probe.py'
+      - 'qualification/cre_jfl/README.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-nano-uboot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire previously accepted GPL Nano U-Boot ELF and raw BIN
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-nano
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: firmware
+      - name: Acquire exact previously verified native GPL Tegra X1 emulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Derive actual ELF entry and run paired native CPU stopped / running QTest
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -m py_compile qualification/cre_jfl_r9/uboot_execution_probe.py
+          python3 qualification/cre_jfl_r9/uboot_execution_probe.py
+          test -s out/verdict.json
+      - name: Retain bounded native results and first failures
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r9-nano-uboot-entry-evidence
+          path: out/
+          retention-days: 7
