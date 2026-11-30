@@ -68,14 +68,28 @@ def command(qemu, root, bios, serial, log):
             "-d", "guest_errors"]
 
 
+def diagnostics(stderr, exit_code):
+    # This executable is an original synthetic laboratory, not a firmware
+    # guest. Bounded printable diagnostics may describe public QEMU only.
+    text = stderr.decode("utf-8", errors="replace")
+    text = re.sub(r"/[^\s:\"']+", "<path>", text)
+    text = "".join(c for c in text if c.isprintable() or c in "\n\t")
+    return {"processExit": exit_code,
+            "stderrSha256": hashlib.sha256(stderr).hexdigest(),
+            "stderrTail": text[-1000:]}
+
+
 def qtest(qemu, root):
     bios, serial, log, sock = (root / x for x in ("empty.bin", "qtest.serial", "qtest.log", "q.sock"))
     bios.write_bytes(b"\x00" * 4096)
     proc = subprocess.Popen(command(qemu, root, bios, serial, log) + [
         "-accel", "qtest", "-S", "-qtest", f"unix:{sock},server=on,wait=off"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    failure = None
+    stage = "socket-ready"
     try:
         wait_for(sock.exists, proc)
+        stage = "connect"
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(5)
             client.connect(str(sock))
@@ -91,28 +105,37 @@ def qtest(qemu, root):
             def read_status():
                 return cmd(f"read {BASE+0x48:#x} 4").lower() == "ok 0x01000000"
 
+            stage = "initial-status"
             first = read_status()
+            stage = "positive-writes"
             for b in MESSAGE:
                 if cmd(f"writeb {BASE+0x23:#x} {b:#x}") != "OK":
                     raise ValueError("positive write rejected")
+            stage = "post-write-status"
             second = read_status()
+            stage = "serial-readback"
             wait_for(lambda: serial.exists() and serial.read_bytes() == MESSAGE, proc)
             # QTest may acknowledge the transport even on a failed MMIO transaction.
             # Require actual model rejection logs AND independently unchanged output.
+            stage = "negative-access"
             cmd(f"writeb {BASE+0x20:#x} 0x58")
             cmd(f"writel {BASE+0x20:#x} 0x58585858")
             cmd(f"readl {BASE+0x40:#x}")
             third = read_status()
             f.close()
+    except (OSError, ValueError, TimeoutError, RuntimeError) as exc:
+        failure = {"failureClass": type(exc).__name__, "stage": stage}
     finally:
         stop(proc)
         stderr = proc.stderr.read()
         proc.stderr.close()
-    diagnostics = log.read_text(errors="replace")
+    if failure is not None:
+        return dict(failure, **diagnostics(stderr, proc.returncode))
+    rawlog = log.read_text(errors="replace")
     return {"initialStatus": first, "postWriteStatus": second, "afterDenialStatus": third,
             "exactSerial": serial.read_bytes() == MESSAGE,
-            "deniedWrites": diagnostics.count("CRE_ASC_REFUSED_WRITE"),
-            "deniedReads": diagnostics.count("CRE_ASC_REFUSED_READ"),
+            "deniedWrites": rawlog.count("CRE_ASC_REFUSED_WRITE"),
+            "deniedReads": rawlog.count("CRE_ASC_REFUSED_READ"),
             "launcherRetired": proc.poll() is not None}
 
 
@@ -121,12 +144,18 @@ def tcg(qemu, root):
     guest_bios(bios)
     proc = subprocess.Popen(command(qemu, root, bios, serial, log) + ["-accel", "tcg"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    failure = None
     try:
         wait_for(lambda: serial.exists() and serial.read_bytes() == MESSAGE, proc)
         alive = proc.poll() is None
+    except (OSError, ValueError, TimeoutError, RuntimeError) as exc:
+        failure = {"failureClass": type(exc).__name__, "stage": "guest-serial"}
     finally:
         stop(proc)
+        stderr = proc.stderr.read()
         proc.stderr.close()
+    if failure is not None:
+        return dict(failure, **diagnostics(stderr, proc.returncode))
     return {"guestSha256": sha(bios), "exactSerial": serial.read_bytes() == MESSAGE,
             "guestAliveAfterEffect": alive, "launcherRetired": proc.poll() is not None,
             "unexpectedRejections": log.read_text(errors="replace").count("CRE_ASC_REFUSED_")}
@@ -146,11 +175,11 @@ def main():
             root = Path(tmp)
             result["qtest"] = a = qtest(qemu, root)
             result["tcg"] = b = tcg(qemu, root)
-        if (all(a[k] for k in ("initialStatus", "postWriteStatus", "afterDenialStatus",
+        if (all(a.get(k) for k in ("initialStatus", "postWriteStatus", "afterDenialStatus",
                                "exactSerial", "launcherRetired")) and
-            a["deniedWrites"] == 2 and a["deniedReads"] == 1 and
-            all(b[k] for k in ("exactSerial", "guestAliveAfterEffect", "launcherRetired")) and
-            b["unexpectedRejections"] == 0):
+            a.get("deniedWrites") == 2 and a.get("deniedReads") == 1 and
+            all(b.get(k) for k in ("exactSerial", "guestAliveAfterEffect", "launcherRetired")) and
+            b.get("unexpectedRejections") == 0):
             result["qualification"] = "PASS"
     except (OSError, ValueError, TimeoutError, RuntimeError, subprocess.SubprocessError) as exc:
         result["failureClass"] = type(exc).__name__
