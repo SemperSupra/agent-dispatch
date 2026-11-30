@@ -1,0 +1,40 @@
+name: CRE JFL R2 TX1 Nano board graph
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r2-board-diff.yml'
+      - 'qualification/cre_jfl_r2/tegra_diff.py'
+permissions:
+  contents: read
+jobs:
+  tx1-nano-diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile pinned public Tegra210 DTS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y device-tree-compiler
+          git clone --depth=1 --filter=blob:none --sparse --branch v6.12 https://github.com/torvalds/linux.git linux
+          git -C linux sparse-checkout set arch/arm64/boot/dts/nvidia include
+          test "$(git -C linux rev-parse HEAD)" = adc218676eef25575469234709c2d87185ca223a
+          mkdir -p out
+          for src in linux/arch/arm64/boot/dts/nvidia/tegra210-*.dts; do
+            name=$(basename "$src" .dts)
+            cpp -nostdinc -I linux/include -undef -D__DTS__ -x assembler-with-cpp "$src" > "out/$name.pp"
+            dtc -q -I dts -O dtb -o "out/$name.dtb" "out/$name.pp"
+            rm "out/$name.pp"
+          done
+      - name: Generate independent TX1 and Nano hardware evidence
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r2/tegra_diff.py out
+          test -s out/tx1-nano-diff.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r2-tx1-nano-board-graph
+          path: out/
+          retention-days: 7
