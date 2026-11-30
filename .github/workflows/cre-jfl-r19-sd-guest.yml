@@ -1,0 +1,70 @@
+name: CRE JFL R19 independent host/guest SD boot sensors + bounded virtual faults
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r19-sd-guest.yml'
+      - 'qualification/cre_jfl_r19/sd_witness.go'
+      - 'qualification/cre_jfl_r19/sd_cre_witness.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  original-virtual-arm-sd-cre-causal-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin Go source compiler, original guest witness only
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - name: Install open QEMU ARM system, MBR/ext4 and independent debugfs source reader
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-utils fdisk e2fsprogs
+          command -v qemu-system-aarch64
+          command -v debugfs
+          command -v mkfs.ext4
+      - name: Obtain exact previously GPL source-built Nano-target ARM64 Linux Image
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-source-built-nano-linux-image-dtb
+          run-id: 46358419375
+          github-token: ${{ github.token }}
+          path: kernel
+      - name: Cross-compile original Go static guest SD sensor PID1
+        env:
+          GO111MODULE: 'off'
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOARCH: arm64
+          GOOS: linux
+        run: |
+          set -euo pipefail
+          mkdir -p stage out
+          test "$(go env GOVERSION)" = 'go1.24.4'
+          go build -trimpath -ldflags='-s -w -buildid=' \
+            -o stage/sd-guest-init qualification/cre_jfl_r19/sd_witness.go
+          test -s stage/sd-guest-init
+          file stage/sd-guest-init
+      - name: Run positive and two negative real SD disk/guest mount checks with independent host critic
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r19/sd_cre_witness.py
+          python3 qualification/cre_jfl_r19/sd_cre_witness.py \
+            --kernel kernel --guest-init stage/sd-guest-init --out out
+          test -s out/sd-cre-witness.json
+          test -s out/positive-uart.txt
+          test -s out/negative-absent-device-uart.txt
+          test -s out/negative-corrupt-marker-uart.txt
+      - name: Retain bounded real original GPL guest UART and independent host/guest cause critic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r19-independent-qemu-sd-guest-critics
+          path: out/
+          retention-days: 7
