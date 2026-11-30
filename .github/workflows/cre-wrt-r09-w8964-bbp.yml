@@ -1,0 +1,40 @@
+name: CRE WRT R09 actual 88W8964 firmware BBP instruction emulation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r09-w8964-bbp.yml'
+      - 'qualification/cre_wrt_r09/bbp/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r09-bbp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  actual-firmware-bbp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install isolated pinned Unicorn runtime
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cre-unicorn-venv"
+          "$RUNNER_TEMP/cre-unicorn-venv/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Reconstruct and execute actual W8964 firmware helper instructions under bounded Unicorn
+        env:
+          CRE_BBP_EVIDENCE: ${{ runner.temp }}/cre-wrt-r09-bbp
+        run: timeout 135 "$RUNNER_TEMP/cre-unicorn-venv/bin/python" qualification/cre_wrt_r09/bbp/rehost.py
+      - name: Publish derived execution receipts without firmware payload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r09-w8964-real-bbp-instructions
+          path: ${{ runner.temp }}/cre-wrt-r09-bbp/bbp-instruction-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
