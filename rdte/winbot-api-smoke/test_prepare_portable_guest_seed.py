@@ -94,6 +94,34 @@ class SeedTests(unittest.TestCase):
                 seed.stage(*self.args())
         self.assertFalse(self.output.exists())
 
+
+    def test_windows_crlf_checkout_canonicalizes_only_to_pinned_source(self):
+        source_dir = self.root / "windows-source"
+        source_dir.mkdir()
+        for name, expected in seed.HELPERS.items():
+            canonical = (seed.SOURCE / name).read_bytes()
+            self.assertEqual(seed.hashlib.sha256(canonical).hexdigest(), expected)
+            self.assertNotIn(b"\r\n", canonical)
+            (source_dir / name).write_bytes(canonical.replace(b"\n", b"\r\n"))
+        with patch.object(seed, "SOURCE", source_dir):
+            stage_receipt = seed.stage(*self.args())
+        for name, expected in seed.HELPERS.items():
+            actual = (self.output / "runtime" / name).read_bytes()
+            self.assertEqual(seed.hashlib.sha256(actual).hexdigest(), expected)
+            self.assertNotIn(b"\r\n", actual)
+            self.assertEqual(stage_receipt["files"]["runtime/" + name], expected)
+
+        # Digest pin, not newline tolerance, remains the admission authority.
+        helper = source_dir / "portable_guest_receipt.py"
+        helper.write_bytes(helper.read_bytes() + b"# an unreviewed source change\r\n")
+        second = self.args()
+        second[-1] = self.root / "mutated-seed"
+        with patch.object(seed, "SOURCE", source_dir):
+            with self.assertRaisesRegex(ValueError, "SEED_SOURCE_DIGEST_MISMATCH"):
+                seed.stage(*second)
+        self.assertFalse(second[-1].exists())
+
+
     def test_symlink_input_refused(self):
         alias = self.root / "alias.zip"
         alias.symlink_to(self.payload)
