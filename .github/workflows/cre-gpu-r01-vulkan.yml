@@ -1,0 +1,75 @@
+name: CRE GPU R01 Vulkan host-device execution and oracle
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r01-vulkan.yml'
+      - 'qualification/cre_gpu_r01/vulkan/**'
+      - 'qualification/cre_gpu_r01/translate/**'
+permissions:
+  contents: read
+jobs:
+  r01-host-vulkan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install public Mesa CPU Vulkan ICD and compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libvulkan-dev mesa-vulkan-drivers glslang-tools vulkan-tools
+          echo 'Installed Vulkan ICD manifests:'
+          find /usr/share/vulkan/icd.d -maxdepth 1 -type f -name '*.json' -print | sort
+          echo 'Mesa software driver candidates:'
+          dpkg -L mesa-vulkan-drivers | grep -E 'icd|lvp|lavapipe' || true
+          mapfile -t lvp < <(find /usr/share/vulkan/icd.d -maxdepth 1 -type f \( -iname '*lvp*.json' -o -iname '*lavapipe*.json' \) | sort)
+          if [ "${#lvp[@]}" -ne 1 ]; then
+            echo "Lavapipe software ICD discovery unresolved; found ${#lvp[@]}"; exit 1
+          fi
+          echo "VK_DRIVER_FILES=${lvp[0]}" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=${lvp[0]}" >> "$GITHUB_ENV"
+      - name: Build original Vulkan executor
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror qualification/cre_gpu_r01/vulkan/vulkan_runner.c -lvulkan -o vulkan_runner
+      - name: Translate synthetic IR and actually dispatch on public Mesa Lavapipe CPU Vulkan
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/vecadd.json --out out/cpu --backend cpu
+          go run qualification/cre_gpu_r01/translate/main.go --request qualification/cre_gpu_r01/translate/fixtures/vecadd.json --out out/glsl --backend glsl
+          glslangValidator -V -S comp out/glsl/shader.comp -o out/shader.spv
+          python3 - <<'PY'
+          import json,struct,pathlib
+          q=json.loads(pathlib.Path('qualification/cre_gpu_r01/translate/fixtures/vecadd.json').read_text())
+          assert q['operation']=='vecadd.u32' and len(q['a'])==len(q['b']) and len(q['a'])<=4096
+          data=struct.pack('<I',len(q['a']))+b''.join(struct.pack('<I',x) for a in ('a','b') for x in q[a])
+          pathlib.Path('out/input.bin').write_bytes(data)
+          PY
+          ./vulkan_runner out/input.bin out/shader.spv out/host-device.json | tee out/host-log.txt
+      - name: Independent host-vs-oracle and explicit physical fidelity critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          out=pathlib.Path('out')
+          cpu=json.loads((out/'cpu/receipt.json').read_text())
+          host=json.loads((out/'host-device.json').read_text())
+          assert host['host_device_execution_observed'] is True
+          assert host['device_type']=='cpu_software',host
+          assert host['mismatches']==0 and host['result']==cpu['result']
+          assert host['physical_gpu_independently_qualified'] is False
+          assert host['cre_live_isolation_qualified'] is False
+          assert host['guest_gpu_isa_executed'] is False
+          assert host['count']==len(cpu['result'])
+          witness={'schema':'cre.gpu.r01.vulkan-qualification/1','public_runner':True,'vulkan_host_execution':True,'host_backend':'mesa-lavapipe-cpu','verified_discrete_gpu':False,'cre_sensors_live':False,'comparator':True,'result_match':True,'source_spirv_sha256':hashlib.sha256((out/'shader.spv').read_bytes()).hexdigest()}
+          (out/'verdict.json').write_text(json.dumps(witness,indent=2)+'\n')
+          print(json.dumps(witness,indent=2))
+          PY
+      - name: Retain bounded actual Vulkan device and numerical evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r01-vulkan-lavapipe-evidence
+          path: out/
+          retention-days: 7

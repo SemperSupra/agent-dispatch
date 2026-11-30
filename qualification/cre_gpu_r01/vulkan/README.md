@@ -1,0 +1,9 @@
+# CRE GPU R01 Vulkan backend qualification
+
+Source consumer of synthetic semantic vector-add IR from [translation PR #1197](https://github.com/SemperSupra/agent-dispatch/pull/1197). **This is not CUDA/Maxwell instruction translation.**
+
+`vulkan_runner.c` creates a Vulkan logical compute device, allocates bounded staging/storage buffers, binds an admitted SPIR-V shader, dispatches a vector addition, waits up to 5 seconds for completion, reads results and checks them against an independent unsigned 32-bit modular CPU oracle. It emits `cre.gpu.host-vulkan/1` with **reported** device type and counts. GHA Mesa Lavapipe is CPU software, not physical GPU acceleration; physical host proof remains HILDA work.
+
+Input wire format: little-endian uint32 count (1..4096), followed by count uint32 values for `a`, then count uint32 values for `b`. Only use public original synthetic input for public CI. The program does not accept guest pointers, executable dynamic code or opaque vendor firmware. Bad size or invalid SPIR-V is rejected. CRE's real policy/identity/resource/loss/host process mediation is **not** implemented here; using this program alone cannot provide isolation or protection from malicious shader or driver code. Only feed trusted generated test shader until #12/#4 admission.
+
+Build using `cc -std=c11 -O2 -Wall -Wextra -Werror vulkan_runner.c -lvulkan -o vulkan_runner` with development Vulkan headers, loader and an ICD. Run `./vulkan_runner input.bin shader.spv receipt.json` and confirm `mismatches=0`. On public GHA, install `mesa-vulkan-drivers` and pin `VK_ICD_FILENAMES` to the Mesa lavapipe JSON path so that the CPU software backend is unambiguous. Run CI only with a read-only public-safe workflow and retains exact device properties/sha and independent negative controls.
