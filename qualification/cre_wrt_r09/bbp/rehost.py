@@ -85,14 +85,22 @@ def simulate(chunks,entry,index,value,initial,label):
     u.reg_write(UC_ARM_REG_R3,0)
     u.reg_write(UC_ARM_REG_SP,STACK+0x8000)
     u.reg_write(UC_ARM_REG_LR,STOP)
-    insns=[];accesses=[];unknown=[]
+    insns=[];accesses=[];unknown=[];denials=[]
     def instruction(u,address,size,_):
         if len(insns)<16:
             insns.append(hex(address))
     def memory(u,access,address,size,value,_):
         if MMIO_BASE<=address<MMIO_BASE+0x1000:
+            op="write" if access==UC_MEM_WRITE else "read"
+            if address!=MMIO_REG or size!=4:
+                denials.append({"address":hex(address),"size":size,
+                                "type":op,"reason":"NOT_ADMITTED_MMIO"})
+                # A mapped Unicorn memory page is not a blanket permission grant.
+                # Fail closed before a register becomes an observed successful effect.
+                u.emu_stop()
+                return
             accesses.append({"address":hex(address),"size":size,
-                            "type":"write" if access==UC_MEM_WRITE else "read",
+                            "type":op,
                             "value":value if access==UC_MEM_WRITE else None})
     def invalid(u,access,address,size,value,_):
         unknown.append({"address":hex(address),"size":size,"access":access})
@@ -113,6 +121,7 @@ def simulate(chunks,entry,index,value,initial,label):
             "mmio_final":hex(int.from_bytes(u.mem_read(MMIO_REG,4),"little")),
             "first_instruction_addresses":insns,"mmio_accesses":accesses[:30],
             "unmapped_accesses":unknown[:15],
+            "denied_mmio":denials[:15],
             "error":failed,"returned_to_sentinel":u.reg_read(UC_ARM_REG_PC)==STOP}
     evidence["experiments"].append(result)
     return result
@@ -128,14 +137,24 @@ try:
     r1=simulate(chunks,0x7bf0,0x83,0,0x1b,"read_reg83_initial_1b")
     r2=simulate(chunks,0x7bf0,0x83,0,0x9b,"read_reg83_initial_9b")
     w=simulate(chunks,0x7c14,0x83,0x9b,0x1b,"write_reg83_9b")
+    denied_r=simulate(chunks,0x7bf0,0x82,0,0x1b,"deny_nearby_register_read")
+    denied_w=simulate(chunks,0x7c14,0x82,0x9b,0x1b,"deny_nearby_register_write")
+    unmapped=simulate(chunks,0x7bf0,0x400,0,0x1b,"deny_unmapped_register_read")
     # This acceptance cannot be met by a synthetic semantic model. Actual target
     # instructions must reach the genuine physical-address MMIO window.
     ready=(all(x["returned_to_sentinel"] and x["error"] is None for x in (r1,r2,w))
         and r1["r0_final"]=="0x1b" and r2["r0_final"]=="0x9b"
         and w["mmio_final"]=="0x9b"
         and all(any(m["address"]==hex(MMIO_REG) and m["type"]=="read" for m in x["mmio_accesses"]) for x in (r1,r2))
-        and any(m["address"]==hex(MMIO_REG) and m["type"]=="write" and m["value"]==0x9b for m in w["mmio_accesses"]))
-    evidence["verdict"]="PASS_REAL_W8964_BBP_HELPERS_ONLY" if ready else "FAIL_HELPER_CONTRACT_NEEDS_DIAGNOSIS"
+        and any(m["address"]==hex(MMIO_REG) and m["type"]=="write" and m["value"]==0x9b for m in w["mmio_accesses"])
+        and all(not x["denied_mmio"] and not x["unmapped_accesses"] for x in (r1,r2,w))
+        and all(len(x["denied_mmio"])==1 and not x["returned_to_sentinel"]
+                and x["mmio_final"]=="0x1b" and not x["mmio_accesses"]
+                for x in (denied_r,denied_w))
+        and not unmapped["returned_to_sentinel"] and unmapped["mmio_final"]=="0x1b"
+        and len(unmapped["unmapped_accesses"])>=1 and not unmapped["mmio_accesses"])
+    evidence["claim_ceiling"]="REAL_W8964_HELPER_MMIO_AND_DENIAL_HOOK_ONLY"
+    evidence["verdict"]="PASS_REAL_W8964_BBP_MMIO_ADMISSION_ONLY" if ready else "FAIL_MMIO_ADMISSION_NEEDS_DIAGNOSIS"
 except Exception as exc:
     evidence["verdict"]="BLOCKED"
     evidence["error"]={"type":type(exc).__name__,"detail":str(exc)[:500]}
@@ -143,6 +162,6 @@ finally:
     (OUTPUT/"bbp-instruction-evidence.json").write_text(json.dumps(evidence,indent=2,sort_keys=True)+"\n")
 print(json.dumps({"verdict":evidence["verdict"],"experiments":[{
     "name":x["name"],"pc":x["pc_final"],"r0":x["r0_final"],"mmio":x["mmio_final"],
-    "accesses":x["mmio_accesses"][:4],"error":x["error"]}
+    "accesses":x["mmio_accesses"][:4],"denials":x["denied_mmio"][:3], "unmapped":x["unmapped_accesses"][:3],"error":x["error"]}
     for x in evidence["experiments"]],"error":evidence.get("error")}))
-sys.exit(0 if evidence["verdict"]=="PASS_REAL_W8964_BBP_HELPERS_ONLY" else 1)
+sys.exit(0 if evidence["verdict"]=="PASS_REAL_W8964_BBP_MMIO_ADMISSION_ONLY" else 1)
