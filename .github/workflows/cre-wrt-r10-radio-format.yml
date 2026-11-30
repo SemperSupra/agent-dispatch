@@ -1,0 +1,32 @@
+name: CRE WRT R10 dual-radio firmware container boundary
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r10-radio-format.yml'
+      - 'qualification/cre_wrt_r10/radio-format/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-public-radio-containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare actual pinned radio firmware framing and negative controls
+        env:
+          CRE_RADIO_FORMAT_EVIDENCE: ${{ runner.temp }}/cre-wrt-r10-format
+        run: timeout 170 python3 qualification/cre_wrt_r10/radio-format/compare_format.py
+      - name: Preserve derived format summary only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r10-radio-container
+          path: ${{ runner.temp }}/cre-wrt-r10-format/dual-radio-format.json
+          retention-days: 7
+          if-no-files-found: warn
