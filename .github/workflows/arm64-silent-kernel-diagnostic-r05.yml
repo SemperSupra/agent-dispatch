@@ -79,7 +79,7 @@ jobs:
           export RDTE_EUREKA_AFFINITY=1
           timeout 45s emulator/qemu-system-aarch64 -machine virt,gic-version=3,virtualization=on -accel tcg -cpu cortex-a57 -smp 6 -m 8192 -nographic -nic none -L /usr/share/qemu -no-reboot -kernel ref/kernel -initrd out/symbol-initramfs.cpio.gz -append 'console=ttyAMA0 rdinit=/init panic=1 nokaslr' > out/symbol-reference.serial 2>&1
           grep -F RDTE_SYMBOL_READY out/symbol-reference.serial
-          grep '^SYMBOL ' out/symbol-reference.serial > out/runtime-symbols.txt
+          tr -d '\r' < out/symbol-reference.serial | grep '^SYMBOL ' > out/runtime-symbols.txt
           grep -E '^SYMBOL [1-9a-f][0-9a-f]+ . log_buf$' out/runtime-symbols.txt
           grep -E '^SYMBOL [1-9a-f][0-9a-f]+ . log_buf_len$' out/runtime-symbols.txt
       - name: Observe two silent reset cases and recover bounded guest diagnostic text
