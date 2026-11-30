@@ -337,6 +337,77 @@ CRE runtime consumer admission where required. Public QEMU generic virt
 is a *component* smoke test, not a substitute for NVIDIA T210/QSPI
 boot-chain, carrier, SDMMC or physical HIL.
 
+## R20–R21: protected Nano GPT APP, actual direct disk-root boot, and local UART
+
+The owner-priority outcome is a physically bootable, source-controlled,
+recoverable Nano. **Only source/runtime fixtures are qualified so far, not
+an official NVIDIA Nano SD card or real device.**
+
+**R20 Nano GPT:** [local factory](../cre_jfl_r17/stock_sd_factory.py)
+now admits a deliberate owner-local `--mount-backend kernel-loop-nano-gpt`
+alongside default libguestfs and the older single-MBR test backend. It
+requires a *regular local image file* with source-known first GPT partition
+named APP, actual ext4 magic, and at least two source-known separate Nano
+boot-stage labels. New
+[read-only GPT geometry/bounds source](../cre_jfl_r20/nano_gpt_app.py)
+tracks every byte outside APP, including primary/backup GPT and
+non-APP firmware/boot partitions, and requires their raw SHA256 to remain
+identical before/after provisioning. Native public
+[GHA #46434652999](https://github.com/SemperSupra/agent-dispatch/actions/runs/46434652999)
+PASS on real **original synthetic four-partition GPT/ext4** with actual
+kernel-loop RW+independent RO and 7/7 controls. **No official NVIDIA
+stock GPT image, boot-stage binary, QSPI or real Nano was used.**
+
+**R20 actual direct-disk Linux boot:** original static Go AArch64 PID1
+is stored on a real source-created ext4 root disk (not in an initramfs).
+The previously compiled exact GPL Nano-target ARM64 Linux v6.12 Image
+boots on **generic ARM QEMU virt/virtio-blk** using
+`root=/dev/vda1 rootfstype=ext4 init=/sbin/init`, **without an initrd**.
+Native [GHA #46435702809](https://github.com/SemperSupra/agent-dispatch/actions/runs/46435702809)
+PASS all 8/8 independent host debugfs/guest PID1/UART and absent
+disk/corrupt-marker negative checks. [Source](../cre_jfl_r20/disk_root_qualify.py).
+This is **not** Tegra SDMMC, BootROM, MB1, QSPI, a physical Nano
+or a CRE live VHE importer.
+
+**R20 local UART host sensor:** [source](../cre_jfl_r20/local_uart.py),
+[operator/automation/agent guide](../cre_jfl_r20/README-UART.md).
+Read-only, bounded host UART capture through an explicitly selected
+owner-local `/dev/serial/by-id/` connector; raw+typed evidence stored
+locally mode 0600, byte hash and monotonic host clock, content classified
+**UNTRUSTED**. No UART writes/baud change, flash, boot env or chip
+authenticity claim. Native [GHA #46435535189](https://github.com/SemperSupra/agent-dispatch/actions/runs/46435535189)
+PASS real Linux PTY synthetic boot/spoof/wrong-source/size/overwrite
+negative tests. Real USB-UART hardware HIL still **NOT_CONNECTED**.
+
+**R21 planned integration (pending its own terminal CI):** one QEMU
+generic-ARM disk-root boot from a full original synthetic Nano-shaped
+GPT with APP #1 and TBC/LNX/DTB fake source boot-stage regions. The
+independent host critic will intentionally reject a tampered boot-stage
+even when the **generic QEMU virt** guest still boots, exposing the
+virtual motherboard's limited early-boot fidelity rather than falsely
+certifying NVIDIA hardware. Source:
+[GPT guest/host probe](../cre_jfl_r21/gpt_systemboot.py),
+workflow `.github/workflows/cre-jfl-r21-gpt-boot.yml`.
+
+**R21 refreshed public local HIL bootstrap (pending native CI):**
+[kit build source](../cre_jfl_r21/unified_kit.py),
+workflow `.github/workflows/cre-jfl-r21-kit.yml`. Maintains the
+existing public R15/R16/R17/R18 tools and exact binary roots, now adding
+the required GPT APP source module and read-only physical UART sensor
+to avoid an older unified kit missing its new dependencies. The archive
+will explicitly **exclude NVIDIA stock SD media, per-device HMAC and SSH
+secrets, actual physical UART logs, boot-chain replacements or an
+automatically flashable image**.
+
+**Physical release gates remain OPEN:** exact owner Nano B01/A02
+and stock QSPI/SD version, *owner-acquired official image and license*,
+normal stock OS user, real locally inspected ext4 APP and protected
+boot-stage digests, independently prepared spare card, serial-observed
+physical boot, HMAC-signed presence + host-key-pinned nonroot SSH
+inventory, recovery and reversible modification. A real SD imaging
+tool and owner-accessible local actor are required. No number of
+synthetic QEMU runs can substitute for actual physical boot/recovery.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
