@@ -97,8 +97,10 @@ def main():
   reapply=cmd(values+["--apply","--ack","I_AUTHORIZE_READONLY_HIL_ENROLLMENT"])
   assert reapply.returncode==2
   assert (priv/"enrollment.key").read_bytes()==secret
-  nonexistent=cmd(values[:2]+[str(base/"nonexistent")]+values[3:])
-  assert nonexistent.returncode==2
+  wrong_root=list(values)
+  wrong_root[1]=str(base/"nonexistent")
+  nonexistent=cmd(wrong_root)
+  assert nonexistent.returncode==2 and "not an inspected" in nonexistent.stderr or (nonexistent.returncode==2 and "no host root" in nonexistent.stderr)
   print(json.dumps({
     "pass":True,"test":"synthetic-stock-nano-rootfs-only",
     "private_key_mode":True,"private_receipts":True,
