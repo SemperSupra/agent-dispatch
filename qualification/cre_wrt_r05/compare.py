@@ -41,7 +41,7 @@ try:
     if not target.exists():
         raise RuntimeError("target DTB not built; source intake gate failed")
     q=run(["qemu-system-arm","-M","virt,dumpdtb="+str(qdtb),"-cpu","cortex-a15",
-           "-m","512","-nographic","-monitor","none"])
+           "-m","512","-nodefaults","-display","none","-serial","none","-monitor","none"])
     if not qdtb.exists() or qdtb.stat().st_size<512:
         raise RuntimeError("QEMU failed to emit ARM virt DTB: "+q.stderr[-450:])
     t=scan(target);v=scan(qdtb)
