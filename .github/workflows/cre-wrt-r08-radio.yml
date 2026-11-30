@@ -1,0 +1,34 @@
+name: CRE WRT R08 SD8887 firmware-version static differential
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r08-radio.yml'
+      - 'qualification/cre_wrt_r08/radio/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sd8887-static-differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify source-comparison logic with independent synthetic fixtures
+        run: python3 -m unittest discover -v -s qualification/cre_wrt_r08/radio -p 'test_*.py'
+      - name: Compare three pinned public firmware variants in ephemeral memory
+        env:
+          CRE_RADIO_EVIDENCE: ${{ runner.temp }}/cre-wrt-r08-radio
+        run: timeout 210 python3 qualification/cre_wrt_r08/radio/sd8887_diff.py
+      - name: Retain derived metadata, never firmware payload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r08-sd8887-differential
+          path: ${{ runner.temp }}/cre-wrt-r08-radio/sd8887-diff.json
+          if-no-files-found: warn
+          retention-days: 7
