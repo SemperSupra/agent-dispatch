@@ -1,0 +1,61 @@
+name: CRE JFL R7 source-built Jetson TX1 Nano TX2 bootloader donor
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r7-open-uboot.yml'
+      - 'qualification/cre_jfl_r7/uboot_build_receipt.py'
+permissions:
+  contents: read
+jobs:
+  source-built-uboot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: tx1
+            defconfig: p2371-2180_defconfig
+          - board: nano
+            defconfig: p3450-0000_defconfig
+          - board: tx2
+            defconfig: p2771-0000-500_defconfig
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install AArch64 cross-compiler and U-Boot host tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            build-essential make bc bison flex libssl-dev libgnutls28-dev libelf-dev \
+            device-tree-compiler python3-dev python3-setuptools python3-pyelftools swig
+      - name: Acquire pinned GPL U-Boot v2026.10 source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch v2026.10 https://github.com/u-boot/u-boot.git donor
+          test "$(git -C donor rev-parse HEAD)" = 5508406582f6f7120dce0c4b3059819a41788db2
+          test -s donor/Licenses/README
+      - name: Cross-compile actual board U-Boot firmware
+        env:
+          DEFCONFIG: ${{ matrix.defconfig }}
+        run: |
+          set -euo pipefail
+          make -C donor O=build ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- "$DEFCONFIG"
+          make -C donor O=build -j2 ARCH=arm CROSS_COMPILE=aarch64-linux-gnu-
+          test -s donor/build/u-boot
+          test -s donor/build/u-boot.bin
+      - name: Verify executable architecture, board profile and source provenance
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r7/uboot_build_receipt.py \
+            --board "$BOARD" --repo donor --build donor/build --out "out/$BOARD"
+          test -s "out/$BOARD/verdict.json"
+      - name: Retain independently built open-source ELF and firmware BIN
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-${{ matrix.board }}
+          path: out/
+          retention-days: 7
