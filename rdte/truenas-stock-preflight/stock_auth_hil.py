@@ -357,3 +357,26 @@ def test_stock_host_login(port, pinned_fingerprint):
                        "semantic_auth_policy": "FAIL", "cleanup": "GUEST_DISK_TEARDOWN_REQUIRED"}
         admin_password = user_password = None
     return receipt
+
+def selftest_role_shape():
+    """Pure, fake-data-only contract; no QEMU, API calls or credentials."""
+    cases = (
+        ([], True),
+        ({}, True),
+        (["READONLY_ADMIN"], False),
+        ({"READONLY_ADMIN": True}, False),
+        ({"$set": []}, False),
+        ({"$set": ["READONLY_ADMIN"]}, False),
+        (None, False),
+    )
+    for value, expected in cases:
+        got = observed_role_shape(value)
+        if got["explicitly_empty"] is not expected:
+            raise HILBoundary("role_shape_selftest_fail")
+    return {"schema": "public.truenas-role-shape-selftest/v1",
+            "pure_synthetic_data": True, "case_count": len(cases),
+            "result": "PASS"}
+
+
+if __name__ == "__main__":
+    print(json.dumps(selftest_role_shape(), sort_keys=True))
