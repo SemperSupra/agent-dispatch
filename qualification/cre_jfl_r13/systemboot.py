@@ -80,6 +80,7 @@ def run_arm(qemu,image,initramfs,entry_name,max_seconds,out):
     name="positive" if entry_name=="/init" else "negative-missing-init"
     args=[
         qemu,"-accel","tcg","-machine","virt","-cpu","cortex-a57",
+        "-nodefaults","-nic","none",
         "-smp","1","-m","1024","-display","none","-monitor","none",
         "-serial","stdio","-no-reboot","-kernel",str(image),
         "-initrd",str(initramfs),"-append",
