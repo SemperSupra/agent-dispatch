@@ -249,7 +249,7 @@ def validate_files(files):
     require(json.dumps(unique_json(raw_receipt), sort_keys=True) == json.dumps(receipt, sort_keys=True),
             "stored compute receipt disagrees with reconciled trace observations")
     return {
-        "validation": "pass",
+        "validation": "semantic_checks_only",
         "scope": "retained hosted stopped-machine QTest fixture evidence",
         "build": BUILD,
         "binary_present": False,
@@ -262,6 +262,7 @@ def validate_files(files):
         "earlier_raw_capture_available": False,
         "whole_capture_loss": "unknown",
         "cross_log_time_alignment": "unknown",
+        "execution_incarnation": "unknown",
         "physical_execution": "unverified",
         "live_admission_authority": False,
         "actuation_authority": False,
@@ -272,7 +273,7 @@ def validate_archive(path):
     report = validate_files(read_archive(path))
     return {"artifact": {"id": ARTIFACT_ID, "sha256": ARCHIVE_SHA256, "size_bytes": ARCHIVE_SIZE,
                          "archive_digest_matched": True, "cryptographic_provenance_authenticated": False},
-            **report}
+            **report, "validation": "pass", "observation_attribution": "retained_archive_member"}
 
 
 def main():
@@ -284,7 +285,7 @@ def main():
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         print(f"retained PCAS evidence refused: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2))
+    sys.stdout.buffer.write((json.dumps(result, indent=2) + "\n").encode("utf-8"))
     return 0
 
 

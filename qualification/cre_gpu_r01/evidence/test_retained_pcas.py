@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -53,13 +55,24 @@ class RetainedArchiveTests(unittest.TestCase):
         self.assertFalse(result["artifact"]["cryptographic_provenance_authenticated"])
         self.assertFalse(result["binary_present"])
         self.assertEqual(result["whole_capture_loss"], "unknown")
-        self.assertNotIn("artifact", retained.validate_files(self.files))
+        self.assertEqual(result["execution_incarnation"], "unknown")
+        self.assertEqual(result["observation_attribution"], "retained_archive_member")
+        self.assertEqual(result["validation"], "pass")
+        semantics = retained.validate_files(self.files)
+        self.assertEqual(semantics["validation"], "semantic_checks_only")
+        self.assertNotIn("artifact", semantics)
+        self.assertNotIn("observation_attribution", semantics)
         self.assertIsNone(result["device_reported_stages"]["disabled"])
         self.assertFalse(result["actuation_authority"])
         for name, coverage in result["coverage"].items():
             with self.subTest(arm=name):
                 self.assertEqual(coverage["raw_pairs_reconciled"], 78)
                 self.assertEqual(coverage["raw_prefix_unavailable_pairs"], 147 if name == "disabled" else 151)
+
+    def test_cli_report_uses_stable_utf8_bytes(self):
+        expected = json.dumps(retained.validate_archive(self.path), indent=2) + "\n"
+        actual = subprocess.check_output([sys.executable, "-B", retained.__file__, str(self.path)])
+        self.assertEqual(actual, expected.encode("utf-8"))
 
     def test_refuses_different_archive_bytes(self):
         raw = bytearray(self.path.read_bytes())
