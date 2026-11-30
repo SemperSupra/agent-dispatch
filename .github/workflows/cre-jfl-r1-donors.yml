@@ -1,0 +1,37 @@
+name: CRE JFL donor source inventory
+on:
+  pull_request:
+    paths: ['.github/workflows/cre-jfl-r1-donors.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: https://github.com/CTCaer/hekate.git
+            name: hekate
+          - repo: https://github.com/u-boot/u-boot.git
+            name: uboot
+          - repo: https://github.com/NVIDIA/edk2-nvidia.git
+            name: edk2
+    steps:
+      - env:
+          DONOR: ${{ matrix.repo }}
+        run: |
+          set -eu
+          git clone --depth=1 --filter=blob:none --no-checkout "$DONOR" donor
+          mkdir out
+          git -C donor rev-parse HEAD > out/revision.txt
+          git -C donor ls-tree -r --name-only HEAD > out/paths.txt
+          grep -Ei 'tegra|bpmp|sdram|clock|pinmux|license|copying' out/paths.txt > out/candidates.txt
+          test -s out/candidates.txt
+          wc -l out/candidates.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: donor-${{ matrix.name }}
+          path: out/
+          retention-days: 7
