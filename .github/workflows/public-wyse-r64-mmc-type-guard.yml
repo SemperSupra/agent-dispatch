@@ -1,0 +1,52 @@
+name: Public Wyse G0 MMC media-type classification negatives
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [experiment/public-wyse-r43-census]
+    paths:
+      - 'tools/wyse-hw-census/census.go'
+      - 'tools/wyse-hw-census/census_test.go'
+      - '.github/workflows/public-wyse-r64-mmc-type-guard.yml'
+permissions:
+  contents: read
+concurrency:
+  group: public-wyse-g0-mmc-type-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  synthetic-mmc-classification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/issue-742-wyse-mmc-type-guard'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Execute offline synthetic read-only topology classification tests
+        working-directory: tools/wyse-hw-census
+        shell: bash
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOTOOLCHAIN: 'local'
+          CGO_ENABLED: '0'
+        run: |
+          set -Eeuo pipefail
+          go version
+          go test -count=1 -v ./...
+          go vet ./...
+          go build -trimpath ./cmd/wyse-hw-census
+          echo WYSE_G0_MMC_SD_NOT_EMMC_SYNTHETIC=PASS
+          echo WYSE_G0_REAL_DELL_MMC_DEVICE_ID_AND_RECOVERY=NOT_TESTED
+      - name: Check source scope remains nonmutating and identity-safe
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -En 'net[.]Dial|net[.]Listen|exec[.]Command|os[.]OpenFile|os[.]WriteFile|os[.]Remove|syscall[.]Mount' tools/wyse-hw-census/census.go; then
+            echo WYSE_G0_MMC_SOURCE_MUTATION_PATH=RED
+            exit 42
+          fi
+          if grep -En 'product_serial|product_uuid|/address|device_serial|/dev/disk/by-id' tools/wyse-hw-census/census.go; then
+            echo WYSE_G0_MMC_SOURCE_PRIVATE_IDENTITY_PATH=RED
+            exit 43
+          fi
+          echo WYSE_G0_MMC_CENSUS_NONMUTATING_NO_PRIVATE_ID=PASS
