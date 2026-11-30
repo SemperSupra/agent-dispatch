@@ -423,6 +423,10 @@ def test_stock_host_login(port, pinned_fingerprint):
         receipt["semantic_auth_policy"] = (
             "PENDING_SECURITY_REVIEW" if qualified else "UNSUPPORTED_OR_FAIL"
         )
+        if not qualified:
+            # The enclosing workcell exits nonzero for this state. A generic
+            # observed RPC failure is not a passing negative-control test.
+            receipt["state"] = "INCOMPLETE_OR_NEGATIVE"
         if receipt["expected_no_privilege_denial"] != "PASS":
             receipt["candidate"] = "REJECT_NO_PRIVILEGE_BOUNDARY"
         elif receipt["no_role_login"] != "SUCCESS":
@@ -517,6 +521,41 @@ def selftest_rpc_categories():
             "case_count": len(cases) + 4, "result": "PASS"}
 
 
+def selftest_positive_controls():
+    """Exercise the same helper used by the live guest; no transport."""
+    identity = {"local": True, "pw_uid": 1, "privilege":
+                {"roles": {"$set": []}, "allowlist": [],
+                 "web_shell": False, "webui_access": False}}
+
+    class FakeRPC:
+        def __init__(self, results):
+            self.results = iter(results)
+
+        def call(self, method, *params):
+            result = next(self.results)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+    cases = [
+        ([], identity, APIRefusal("ACCESS_OR_EXPIRY"), identity, "TYPED_ACCESS_REFUSAL"),
+        ({}, identity, APIRefusal("ACCESS_OR_EXPIRY"), identity, "UNPROVEN"),
+        ([], {}, APIRefusal("ACCESS_OR_EXPIRY"), identity, "UNPROVEN"),
+        ([], identity, APIRefusal("ACCESS_OR_EXPIRY"), {}, "UNPROVEN"),
+        ([], identity, APIRefusal("BUSY"), identity, "UNPROVEN"),
+        ([], identity, [], identity, "UNPROVEN"),
+    ]
+    for admin_result, before, middle, after, expected in cases:
+        observed = observe_read_only_method(
+            FakeRPC([admin_result]), FakeRPC([before, middle, after]),
+            1, "synthetic.query", ([],), list)
+        if observed["observation"] != expected:
+            raise HILBoundary("positive_control_selftest_fail")
+    return {"schema": "public.truenas-positive-control-smoke/v1",
+            "case_count": len(cases), "result": "PASS"}
+
+
 if __name__ == "__main__":
     print(json.dumps(selftest_role_shape(), sort_keys=True))
     print(json.dumps(selftest_rpc_categories(), sort_keys=True))
+    print(json.dumps(selftest_positive_controls(), sort_keys=True))
