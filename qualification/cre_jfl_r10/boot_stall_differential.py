@@ -246,7 +246,22 @@ def main():
         report["error"]=str(exc)
     # Never publish boot artifact bytes or a private runtime/host identifier.
     (OUT/"verdict.json").write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
-    print(json.dumps({k:report.get(k) for k in ("pass","verdict","claims","error")},indent=2))
+    console={k:report.get(k) for k in ("pass","verdict","claims","error")}
+    if len(report.get("arms",[]))==4:
+        c0,c1,n0,n1=report["arms"]
+        console["live_diagnostic"]={
+            "control_pc_stopped":c0["qmp_after"]["pc0"],
+            "control_pc_running":c1["qmp_after"]["pc0"],
+            "uboot_pc_stopped":n0["qmp_after"]["pc0"],
+            "uboot_pc_running":n1["qmp_after"]["pc0"],
+            "uboot_elf_entry":hex(LAYOUT["entry"]),
+            "uboot_translated_pc_count_first_16k":n1["unique_pc_count_within_16k"],
+            "uboot_first_24_translated_pcs":n1["first_translated_pcs_within_16k"][:24],
+            "uboot_uart_bytes":n1["uart_bytes"],
+            "uboot_uart_line_status":hex(n1["uart_lsr"]["value"]),
+            "uboot_stderr":n1["stderr_tail"][:700]
+        }
+    print(json.dumps(console,indent=2))
     return 0 if report["pass"] else 1
 
 if __name__=="__main__":
