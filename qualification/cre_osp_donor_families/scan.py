@@ -119,7 +119,7 @@ def receipt(path,source_sha):
          'observedCounts':dict(sorted(counts.items())),
          'sourceNameFamilyCounts':{k:families[k] for k in sorted(FAMILIES)},
          'exactSourcePathCandidates':sorted(details,key=lambda d:(d['archiveLayer'],d['family'],d['path'])),
-         'exactPathCountsArePartial':bool(counts['sourcePathCandidatesNotRetained']),
+         'exactPathCountsArePartial':bool(counts['sourcePathCandidatesNotRetained'] or counts['nested_sourcePathCandidatesNotRetained']),
          'mode':'F0_FILENAME_CENSUS_ONLY','modinfoMatched':False,
          'modelAdmission':False,'runtimeValidated':False,'physicalParity':False,
          'proprietaryBytesPublished':False}
