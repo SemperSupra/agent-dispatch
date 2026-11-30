@@ -23,6 +23,10 @@ For **reasoning agents**: follow the current repository working instructions and
 | Real Tegra X1/ X1+ model build and UART | `qualification/cre_jfl_r3/tegraqemu_probe.py` | `.github/workflows/cre-jfl-r3-tegraqemu.yml` | **F1:** pinned QEMU binary build, native UART QTest, provenance |
 | NVDLA public IP source survey | `qualification/cre_jfl_r3/nvdla_audit.py` | `.github/workflows/cre-jfl-r3-nvdla.yml` | **F0:** source, license and build dependency evidence; no NVDLA/Jetson equivalence |
 | NVIDIA GPU/Tegra hardware topology | `qualification/cre_jfl_r3/accelerator_census.py` | `.github/workflows/cre-jfl-r3-accelerators.yml` | **F0:** compiled Linux device-tree candidate nodes; no peripheral behavior |
+| **TX1/Nano/TX2 real GPL U-Boot source builds** | `qualification/cre_jfl_r7/uboot_build_receipt.py` | `.github/workflows/cre-jfl-r7-open-uboot.yml` | **Source-built firmware:** AArch64 U-Boot ELF and BIN, pinned GPL source, board config, source hashes; **no hardware boot or NVIDIA proprietary reconstruction** |
+| **Real Tegra XUSB/VIC/NVDEC/NVENC/NVJPG object provenance** | `qualification/cre_jfl_r7/restricted_firmware_census.py` | `.github/workflows/cre-jfl-r7-firmware-metadata.yml` | **F0 rights-bound metadata only:** 15 upstream binary Git object IDs and GPL driver-source links; restricted NVIDIA firmware bytes **never fetched** |
+| **Low-level open firmware source donors** | `qualification/cre_jfl_r7/open_donor_census.py` | `.github/workflows/cre-jfl-r7-source-donors.yml` | **F0 source evidence:** exact Hekate, Atmosphère, NVIDIA EDK2 and U-Boot revision/role/license/file hashes, not proven Jetson implementation |
+| **Real GPL U-Boot raw-binary reverse benchmark** | `qualification/cre_jfl_r7/opensource_binary_groundtruth.py` | `.github/workflows/cre-jfl-r7-open-binary-groundtruth.yml` | **F0 open-source firmware analysis:** blind raw AArch64 disassembly and ELF source-labeled function-address ground truth for TX1/Nano/TX2 |
 
 ## Reproduce and operate
 
@@ -31,6 +35,12 @@ Each experiment is invoked by its own GitHub Actions pull-request workflow. Foll
 The Go class catalog can also be reproduced with `go run qualification/cre_jfl_r5/gpu_class_census.go -root <public-open-gpu-doc-classes-3d-directory> -out out`, after checking the pinned NVIDIA source revision described in its workflow. Expected output: `gpu-class-source.json`, `gpu-class-source.md`.
 
 Hardware/software status is not monotonic across domains. **F0/F1/F2/F3 labels in these experiments describe their specific evidence contract only**: an F3 PTX CPU result is not stronger hardware fidelity than an F2 QEMU GPU command result. Exact unsupported commands, missing DMA/IRQ/clock behavior, GPU shader ISA, full rendering and original NVIDIA firmware execution are **not qualified** by these sources.
+
+## Firmware licensing and source reconstruction
+
+**Do not confuse conditional binary redistribution with permission to reverse-engineer.** NVIDIA's current upstream linux-firmware license file is `LICENSES/LICENCE.nvidia` (older revisions put the same-named license at repository root); its stated reverse-engineering and firmware-translation limitations prevent treating those blobs as unrestricted CRE inputs. The metadata workcell downloads only `WHENCE`, license text, public Git tree object IDs and GPL Linux driver source, **not any vendor firmware binary bytes**. Separate legal authorization or applicable exceptions are prerequisites to any restricted-binary acquisition/disassembly route. A Git blob object ID proves upstream file identity but is not a SHA-256 of downloaded bytes.
+
+Open U-Boot firmware binaries are different: we cross-compiled the exact GPL source for TX1/Nano/TX2 and kept the full GPL license, ELF, raw BIN, configs and source revisions together. This gives the reverser a lawful known-source baseline: parse the raw binary blindly, then score against the ELF function ground truth without pretending to have recovered the exact NVIDIA proprietary boot chain. Source-built U-Boot is not known to load on an NVIDIA-authenticated boot stage without subsequent boot-chain qualification.
 
 ## Safety and error boundaries
 
