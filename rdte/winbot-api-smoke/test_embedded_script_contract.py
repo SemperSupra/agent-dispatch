@@ -29,12 +29,37 @@ class WindowsHostScriptContract(unittest.TestCase):
 
     def test_no_promotion_without_actual_receipt(self):
         s = SCRIPT.read_text()
-        self.assertIn('if ($LASTEXITCODE -ne 0)', s)
-        self.assertIn('$receipt.job_drain_pass -ne $true', s)
+        self.assertIn('$childExit = [int]$LASTEXITCODE', s)
         self.assertIn('$receipt.job_drain_pass -isnot [bool]', s)
-        self.assertLess(s.index("if (Test-Path -LiteralPath $scratch)"), s.index("if ($validated) { Write-Output"))
         self.assertIn('$receipt.provider_accepted -ne $false', s)
+        self.assertIn('$receipt.first_failure -cmatch', s)
+        self.assertIn("'HOST_NATIVE_DIAGNOSTICS_ONLY'", s)
+        self.assertIn("'HOST_NATIVE_DENIED'", s)
+        self.assertIn('guest_executed = $false', s)
         self.assertNotIn('CONTROL_PLUS_PROVIDER_ACCEPTED', s)
+        self.assertLess(s.index('$receiptItem = Get-Item'),
+                        s.index('elseif ($childExit -ne 0)'))
+        self.assertLess(s.index('if (-not $cleanupComplete)'),
+                        s.index('Write-Output $summaryJson'))
+        self.assertLess(s.index('Write-Output $summaryJson'),
+                        s.index("throw 'HOST_NATIVE_DIAGNOSTICS_NOT_ACCEPTED'"))
+        self.assertLess(s.index("throw 'HOST_NATIVE_DIAGNOSTICS_NOT_ACCEPTED'"),
+                        s.index("'WINBOT_EMBEDDED_RUNTIME_WINDOWS_HOST_PASS_NOT_GUEST'"))
+
+    def test_failure_receipt_is_sanitized_and_survives_scratch_cleanup(self):
+        s = SCRIPT.read_text()
+        self.assertIn("if ($EvidenceFile)", s)
+        self.assertIn("'EVIDENCE_PATH_NOT_ABSOLUTE'", s)
+        self.assertIn('[IO.FileMode]::CreateNew', s)
+        self.assertIn("'winbot-embedded-host-diagnostics/v1'", s)
+        self.assertIn("first_failure = $firstFailure", s)
+        self.assertIn("cleanup_complete = [bool]$cleanupComplete", s)
+        self.assertIn("'HELPER_RECEIPT_UNTRUSTED'", s)
+        self.assertIn("'HOST_SCRATCH_CLEANUP_UNVERIFIED'", s)
+        self.assertIn("$receipt.first_failure -cmatch '^[A-Z0-9_]{1,96}$'", s)
+        self.assertNotIn('Write-Output $_', s)
+        self.assertNotIn('$_.Exception.Message', s)
+
 
 if __name__ == '__main__':
     unittest.main()
