@@ -1,0 +1,49 @@
+name: CRE public memory and PID hierarchy
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-hierarchy-memory-pid.yml'
+      - 'qualification/cre/oci_resources/static_resources.py'
+      - 'qualification/cre/oci_resources/r6_hierarchy.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-r6-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  hierarchy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [memory, pid]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise bounded nonroot delegated hierarchy
+        env:
+          ARM: ${{ matrix.arm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          git rev-parse HEAD
+          sha256sum qualification/cre/oci_resources/{static_resources,r6_hierarchy}.py
+          test -f /sys/fs/cgroup/cgroup.controllers
+          unit="cre-r6-hierarchy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${ARM}"
+          trap 'sudo -n systemctl stop "$unit.service" >/dev/null 2>&1 || true' EXIT
+          timeout 60 sudo -n systemd-run --wait --pipe --collect --unit="$unit" \
+            --property="User=$(id -un)" --property=Delegate=yes \
+            --property=CPUQuota=25% --property=MemoryMax=64M \
+            --property=MemorySwapMax=0 --property=TasksMax=16 \
+            --property=OOMPolicy=continue --property=RuntimeMaxSec=30s \
+            --property=NoNewPrivileges=yes \
+            /usr/bin/python3 "$GITHUB_WORKSPACE/qualification/cre/oci_resources/r6_hierarchy.py" "$unit.service" "$ARM"
+          test ! -e "/sys/fs/cgroup/system.slice/$unit.service"
+          echo 'transient_unit_cgroup_absent=true'
