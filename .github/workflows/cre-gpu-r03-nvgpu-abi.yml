@@ -1,0 +1,60 @@
+name: CRE GPU R03 actual L4T R32.7.6 nvgpu ioctl family census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r03-nvgpu-abi.yml'
+      - 'qualification/cre_gpu_r03/abi/**'
+permissions:
+  contents: read
+jobs:
+  exact-source-abi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test original Go parser and unknown ioctls
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -race -v -count=1 ./qualification/cre_gpu_r03/abi
+          GO111MODULE=off go vet ./qualification/cre_gpu_r03/abi
+      - name: Reacquire eight exact GPL/MIT mirrored sources through merged source-intake
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r03/nvgpu/source_intake.go -out working
+          test -s working/source-intake.json
+      - name: Discover actual source ioctl declaration families
+        run: |
+          set -euo pipefail
+          go run qualification/cre_gpu_r03/abi/main.go -source working/source-files/include/uapi/linux/nvgpu.h -out out
+          test -s out/nvgpu-uapi-declarations.json
+      - name: Independent source identity and no-runtime-claim critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, re
+          a=json.loads(pathlib.Path("out/nvgpu-uapi-declarations.json").read_text())
+          s=json.loads(pathlib.Path("working/source-intake.json").read_text())
+          h=pathlib.Path("working/source-files/include/uapi/linux/nvgpu.h").read_text()
+          defs=[x["Name"] for x in a["source_declarations"]]
+          assert a["schema"]=="cre.gpu.nvgpu-uapi-declarations/1"
+          assert a["source_revision"]==s["exact_revision"]=="7fbefcbf4b39643ab414454e6e4154865b333757"
+          assert a["source_git_blob_sha1"]=="873e787f17b67e8140fc7fc6d95b055f31de8ae2"
+          assert a["count"]==len(set(defs))==128
+          assert sum(a["family_counts"].values())==128 and len(a["family_counts"])==8
+          assert all(k in defs for k in a["required_anchors"])
+          assert a["wrong_bytes_refused"] and a["missing_anchor_refused"]
+          assert not a["driver_abi_execution_qualified"] and not a["actual_jetson_driver_initialized"]
+          assert not a["ioctl_numeric_encoding_qualified"] and not a["source_mirror_vs_official_archive_verified"]
+          assert "NVGPU_GPU_IOCTL_GET_CHARACTERISTICS" in h and "NVGPU_IOCTL_CHANNEL_SUBMIT_GPFIFO" in h
+          assert not any(x["SourceStatus"]!="DECLARED_NOT_IMPLEMENTED" for x in a["source_declarations"])
+          print("INDEPENDENT_NVPGU_ABI_CENSUS_PASS 128 declarations / 8 families / zero executable claims")
+          PY
+      - name: Retain metadata and source-only ABI contract, no payloads
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r03-source-nvgpu-ioctl-contract
+          path: |
+            out/nvgpu-uapi-declarations.json
+            working/source-intake.json
+          retention-days: 7
