@@ -1,0 +1,9 @@
+diff --git a/util/log.c b/util/log.c
+--- a/util/log.c
++++ b/util/log.c
+@@ -186,4 +186,4 @@
+     if (filename) {
+-        char *pidstr = strstr(filename, "%");
++        const char *pidstr = strstr(filename, "%");
+ 
+         if (pidstr) {
