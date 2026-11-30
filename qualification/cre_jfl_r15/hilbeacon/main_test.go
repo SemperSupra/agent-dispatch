@@ -37,7 +37,7 @@ func TestStrictIdentityAndNegativeAdmission(t *testing.T) {
  tampered=b;tampered.Timestamp++
  evil,_=json.Marshal(tampered)
  if _,err:=verify(evil,id,key,now,map[string]bool{});err==nil {t.Fatal("unsigned mutation admitted")}
- altered:=append([]byte(nil...),key...);altered[0]^=0x01
+ altered:=append([]byte(nil),key...);altered[0]^=0x01
  if _,err:=verify(raw,id,altered,now,map[string]bool{});err==nil {t.Fatal("unknown secret admitted")}
  if _,err:=verify([]byte(strings.Repeat("a",1200)),id,key,now,map[string]bool{});err==nil {t.Fatal("oversized packet admitted")}
  if !allowedLocal(net.ParseIP("127.0.0.1"))||!allowedLocal(net.ParseIP("192.168.1.12"))||
