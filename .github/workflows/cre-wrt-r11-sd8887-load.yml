@@ -1,0 +1,32 @@
+name: CRE WRT R11 SD8887 dual-image load address recovery
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r11-sd8887-load.yml'
+      - 'qualification/cre_wrt_r11/sd8887/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sd8887-load-groups:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Reconstruct group and load-address regions from three pinned public SD8887 images
+        env:
+          CRE_8887_SEGMENTS: ${{ runner.temp }}/cre-wrt-r11-8887
+        run: timeout 190 python3 qualification/cre_wrt_r11/sd8887/segments.py
+      - name: Publish bounded structural metadata only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r11-sd8887-load-regions
+          path: ${{ runner.temp }}/cre-wrt-r11-8887/8887-load-regions.json
+          if-no-files-found: warn
+          retention-days: 7
