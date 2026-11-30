@@ -36,7 +36,8 @@ def admit(path,expected,size=None):
 
 def run_qemu(binary,kernel,initramfs,timeout,logpath):
     argv=[binary,"-machine","virt,gic-version=2","-cpu","cortex-a57",
-        "-m","1024","-smp","1","-nographic","-monitor","none",
+        "-m","1024","-smp","1","-nodefaults","-nic","none",
+        "-nographic","-monitor","none",
         "-serial","stdio","-no-reboot","-kernel",str(kernel),
         "-append","console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init loglevel=5 panic=1"]
     if initramfs is not None:
@@ -73,6 +74,7 @@ def run_qemu(binary,kernel,initramfs,timeout,logpath):
             "process_exit_after_cleanup":proc.returncode,
             "source_log_sha256":sha(logpath),
             "bytes":len(stream),
+            "bounded_console_excerpt":text[:1200],
             "linux_version_observed":bool(re.search(r"Linux version\s+6\.12",text)),
             "pid1_marker_observed":"JFL source-controlled PID1 jfl-mvp-r12 (arm64) online" in text,
             "pid1_machine_record":observed,
