@@ -1,0 +1,45 @@
+name: CRE JFL R7 open Jetson firmware binary/source reverse engineering baseline
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r7-open-binary-groundtruth.yml'
+      - 'qualification/cre_jfl_r7/opensource_binary_groundtruth.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-binary-correlation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [tx1, nano, tx2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch only previously qualified GPL U-Boot ELF/BIN artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-${{ matrix.board }}
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: source-built
+      - name: Install AArch64 binary analysis utilities
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y binutils-aarch64-linux-gnu
+      - name: Compare real source-built firmware raw BIN and symbolized ELF
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_jfl_r7/opensource_binary_groundtruth.py \
+             --board "$BOARD" --input source-built --output "out/$BOARD"
+          test -s "out/$BOARD/verdict.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r7-open-firmware-groundtruth-${{ matrix.board }}
+          path: out/
+          retention-days: 7
