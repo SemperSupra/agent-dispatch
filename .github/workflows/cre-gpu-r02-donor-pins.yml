@@ -1,0 +1,43 @@
+name: CRE GPU R02 pinned Maxwell donor source and licensing audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r02-donor-pins.yml'
+      - 'qualification/cre_gpu_r02/donors/**'
+permissions:
+  contents: read
+jobs:
+  public-source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Go syntax, offline pin and adversarial unit controls
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go test -count=1 -v ./qualification/cre_gpu_r02/donors/
+          GO111MODULE=off go vet ./qualification/cre_gpu_r02/donors/
+      - name: Fetch and verify exact pinned public source files (no vendor binary payloads)
+        run: |
+          set -euo pipefail
+          GO111MODULE=off go run ./qualification/cre_gpu_r02/donors/main.go -out out
+          test -s out/donor-pins.json
+      - name: Independent scope/negative/identity admission check
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          j=json.loads(pathlib.Path('out/donor-pins.json').read_text())
+          assert j['schema']=='cre.gpu.donor-pins/1' and j['status']=='PASS'
+          assert j['fidelity']=='PUBLIC_SOURCE_IDENTITY_AND_ANCHOR_ONLY'
+          assert len(j['sources'])==9
+          assert all(d['source_identity_verified'] and not d['functional_emulation_proven'] and d['observed_sha256'] for d in j['sources'])
+          assert j['rejected_bad_blob']==1 and j['rejected_missing_anchor']==1
+          print('INDEPENDENT_DONOR_PIN_CRITIC_PASS 9 public source anchors; 2 adversarial controls')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r02-public-donor-source-pins
+          path: out/
+          retention-days: 7
