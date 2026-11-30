@@ -1,0 +1,44 @@
+name: CRE sealed artifact recovery
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-sealed-artifact.yml'
+      - 'qualification/cre/sealed_artifact/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [custody, runtime]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch fixed public producer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          url=https://api.github.com/repos/SemperSupra/agent-dispatch/actions/artifacts/15365399429
+          curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$url" -o "$RUNNER_TEMP/r7-metadata.json"
+          curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$url/zip" -o "$RUNNER_TEMP/r7.zip"
+      - name: Native descriptor protection and independent recovery
+        env:
+          MODE: ${{ matrix.mode }}
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          sha256sum qualification/cre/sealed_artifact/{main.go,witness.py,go.mod} qualification/cre/primitive_smoke/sealed/{sealed.go,sealed_linux_amd64.go} qualification/cre/r7_consumer/replay.py
+          test -z "$(gofmt -l qualification/cre/sealed_artifact/main.go)"
+          go -C qualification/cre/sealed_artifact vet ./...
+          timeout 540 go -C qualification/cre/sealed_artifact run -race . "$MODE" "$RUNNER_TEMP/r7.zip" "$RUNNER_TEMP/r7-metadata.json"
