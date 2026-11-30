@@ -60,11 +60,17 @@ def mount_owner_image(image,where,backend,app_partition):
         subprocess.run(["guestmount","-a",str(image),"-m",app_partition,"--rw",str(where)],
                        capture_output=True,check=True,timeout=90)
         return
-    if backend!="kernel-loop":
+    if backend not in ("kernel-loop","kernel-loop-nano-gpt"):
         raise ValueError("unknown explicit local disk mounting backend")
     if os.geteuid()!=0 or app_partition!="/dev/sda1":
-        raise ValueError("kernel-loop backend requires local root and inspected first APP")
-    offset,length=loopback_partition_bounds(image)
+        raise ValueError("kernel loopback backend requires local root and inspected first APP")
+    if backend=="kernel-loop-nano-gpt":
+        sys.path.insert(0,str(ROOT/"cre_jfl_r20"))
+        from nano_gpt_app import app_geometry
+        geo=app_geometry(image)
+        offset,length=geo["start_bytes"],geo["length_bytes"]
+    else:
+        offset,length=loopback_partition_bounds(image)
     # Only an original local raw image regular FILE; the approved MBR
     # partition table controls bounds. Never accept /dev/sdX.
     options="loop,offset="+str(offset)+",sizelimit="+str(length)+",rw,nosuid,nodev,noexec"
@@ -77,7 +83,7 @@ def unmount_owner_image(where,backend):
     if backend=="guestmount":
         subprocess.run(["guestunmount",str(where)],
                        capture_output=True,check=True,timeout=90)
-    elif backend=="kernel-loop":
+    elif backend in ("kernel-loop","kernel-loop-nano-gpt"):
         subprocess.run(["umount",str(where)],
                        capture_output=True,check=True,timeout=90)
     else:
@@ -139,14 +145,21 @@ def factory(a):
  if a.ack!=ACK:
   raise ValueError("apply requires explicit local stock SD copy/overlay acknowledgement")
  backend=getattr(a,"mount_backend","guestmount")
- if backend not in ("guestmount","kernel-loop"):
+ if backend not in ("guestmount","kernel-loop","kernel-loop-nano-gpt"):
   raise ValueError("unknown explicit local disk mounting backend")
  utilities=("guestmount","guestunmount") if backend=="guestmount" else ("mount","umount","sfdisk")
  for util in utilities:
   if shutil.which(util) is None:
    raise ValueError("explicit local disk backend missing tool "+util)
- if backend=="kernel-loop" and os.geteuid()!=0:
+ if backend in ("kernel-loop","kernel-loop-nano-gpt") and os.geteuid()!=0:
   raise ValueError("kernel-loop native ext4 mount requires local root; no image copied")
+ gpt_geom=None
+ original_protected=None
+ if backend=="kernel-loop-nano-gpt":
+  sys.path.insert(0,str(ROOT/"cre_jfl_r20"))
+  from nano_gpt_app import app_geometry,protected_regions_hash
+  gpt_geom=app_geometry(original)
+  original_protected=protected_regions_hash(original,gpt_geom)
  # Keep result filename absent until every overlay/key and unmount has succeeded.
  # This intentionally operates on a NEW copy, never on /dev/sdX or the original.
  fd,tmp=tempfile.mkstemp(prefix=".jfl-stock-sd-INCOMPLETE-",suffix=".img",dir=target.parent)
@@ -179,6 +192,13 @@ def factory(a):
   mounted=False
   if tmp.stat().st_size!=original.stat().st_size:
    raise ValueError("derived stock image changed block size")
+  if gpt_geom is not None:
+   from nano_gpt_app import app_geometry,protected_regions_hash
+   new_geom=app_geometry(tmp)
+   if (new_geom["start_bytes"]!=gpt_geom["start_bytes"] or
+       new_geom["length_bytes"]!=gpt_geom["length_bytes"] or
+       protected_regions_hash(tmp,gpt_geom)!=original_protected):
+    raise ValueError("FAIL CLOSED: GPT, boot stages, or non-APP bytes changed")
   before=sha(original)
   after=sha(tmp)
   if before==after:
@@ -187,6 +207,9 @@ def factory(a):
   os.chmod(target,0o600)
   result.update({"pass":True,
     "status":"LOCAL_NEW_STOCK_IMAGE_WITH_UNQUALIFIED_HIL_OVERLAY",
+    "gpt_boot_and_nonapp_preserved":gpt_geom is not None,
+    "gpt_app_source_geometry":gpt_geom,
+    "nonapp_protected_sha256":original_protected,
     "source_image_sha256":before,
     "derived_image_sha256":after,
     "derived_image_bytes":target.stat().st_size,
@@ -226,8 +249,8 @@ def main():
  p.add_argument("--controller-port",type=int,default=45881)
  p.add_argument("--private-host-dir",type=Path,required=True)
  p.add_argument("--app-partition",default="/dev/sda1")
- p.add_argument("--mount-backend",choices=("guestmount","kernel-loop"),default="guestmount",
-                help="Default libguestfs; kernel-loop only permits local root and one MBR APP fixture")
+ p.add_argument("--mount-backend",choices=("guestmount","kernel-loop","kernel-loop-nano-gpt"),default="guestmount",
+                help="Default libguestfs; explicit kernel-loop-nano-gpt requires local root, validated APP #1 and immutable non-APP bytes")
  p.add_argument("--apply",action="store_true")
  p.add_argument("--ack",default="")
  # no actual caller-provided mountpoint accepted
