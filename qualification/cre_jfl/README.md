@@ -237,6 +237,106 @@ The existing CRE/VHE/Agent Dispatch authority owns any later local
 automation runtime; this directory is one discoverable index, not a
 parallel command plane.
 
+## R19: real SD filesystem provisioning + independent model boot sensors
+
+**Status:** Actual public-safe original source experiments complete; **real
+Jetson Nano SD image and Nano physical boot remain UNQUALIFIED**. Do not
+confuse a synthetic stock-shaped ext4 fixture, QEMU generic ARM `virt`
+machine, and an official NVIDIA stock Jetson Nano SD image.
+
+### Actual original 256MiB MBR/ext4 image — native host R15/R16/R17
+
+Existing source `qualification/cre_jfl_r17/stock_sd_factory.py` now
+supports **explicit `--mount-backend kernel-loop`**, strictly limited to
+a **single 512B-sector DOS/MBR Linux ext4 APP test partition** and
+local root permission. It uses the Linux kernel loopback backend,
+**not** libguestfs or a raw `/dev/sdX` physical target.
+The default `guestmount` libguestfs factory path remains unchanged.
+This backend does **not** silently claim to support NVIDIA's full
+multi-partition stock SD image layout.
+
+The actual native R19 public qualification in
+`qualification/cre_jfl_r19/test_real_image_factory.py`,
+workflow `.github/workflows/cre-jfl-r19-real-sd.yml` and
+[runner #46368045275](https://github.com/SemperSupra/agent-dispatch/actions/runs/46368045275)
+passed. A real original synthetic MBR table and ext4 filesystem were
+created in a raw image, the real R17 copying/factory path called R15
+stock-rootfs read-only HIL installation and R16 unique ED25519 host-key
+pinning, then the resulting raw image was **independently remounted
+read-only through actual Linux kernel loopback**. Original extlinux,
+kernel and input disk digest remained unchanged. Actual mounted ext4
+contained the compiled ARM64 beacon, read-only collector, service
+units/timer, public SSH authorization, private HMAC enrollment and
+unique local SSH host key. New private output image differed from stock;
+missing owner acknowledgment and reapply were refused. This is **actual
+kernel/filesystem mutation on SYNTHETIC vendor-free media**, NOT
+NVIDIA QSPI/secure boot/first-boot or real-device qualification.
+
+**Failed first approach preserved:** public runner
+[#46367486142](https://github.com/SemperSupra/agent-dispatch/actions/runs/46367486142)
+could not launch libguestfs `supermin` under Ubuntu 26.04; earlier
+R17 only had a mocked guestmount. R19 introduced the explicit
+single-partition native kernel-loopback alternative, used real
+file-backed ext4 mount and independently verified effects. The first
+kernel-loop trial rejected a missing source partition-bound constant;
+the corrected exact native run passed. Neither failure is called a
+successful libguestfs test.
+
+### Actual source-built GPL Linux guest reading an attached synthetic SD
+
+`qualification/cre_jfl_r19/sd_witness.go` is an original static ARM64
+guest PID 1 (no network or flash); `sd_cre_witness.py` creates an
+actual original synthetic MBR/ext4 SD disk, independently verifies
+host ext4 marker via `debugfs`, and boots the **previously qualified
+real GNU GPL Linux v6.12 Nano-target compiled `Image`** on
+QEMU generic ARM `virt`, with the synthetic disk presented read-only
+as a virtio block device, NOT Tegra SDMMC.
+
+[Public native #46367730482](https://github.com/SemperSupra/agent-dispatch/actions/runs/46367730482)
+PASS **7/7 acceptance checks**: real Linux kernel starts in three
+independent QEMU arms, guest mounts `/dev/vda1` as ext4 read-only and
+reports the source marker, independent host debugfs agrees, absent
+virtual block-device fault causes missing-device guest observation,
+changed marker causes mismatch, no real-device/firmware claim.
+Evidence includes three bounded native UART logs and typed JSON. This
+is a **source-specific CRE-style independent sensor/virtual actuator
+experiment**, **not** an attached generic CRE VHE importer, Observatory
+runtime, Jetson motherboard, GPU or physical SD boot. Internal virtual
+block-device fault/positive and host/guest file witnesses are not
+independent silicon instruments; clock/loss semantics remain UNKNOWN.
+
+### First-time OEM user setup remains a separate official-image gate
+
+NVIDIA documents `l4t_create_default_user.sh` as a *vendor tool*
+for creating a stock default user before a supported flash, potentially
+avoiding interactive first-boot `oem-config`. The owner must acquire
+the exact matching NVIDIA L4T package and official Nano image **locally**,
+review/accept the NVIDIA software EULA personally, and verify the
+script's actual compatibility with this board's stock rootfs/image.
+See [NVIDIA's archived R32 flashing guide](https://docs.nvidia.com/jetson/archives/l4t-archived/l4t-3275/Tegra%20Linux%20Driver%20Package%20Development%20Guide/flashing.html).
+No such script was executed on official vendor bytes in public CI;
+R17's current verified local factory still requires an **existing
+stock user**. Do NOT bypass that guard by inventing a username/password
+or silently accepting an EULA. The owner may run the official supported
+vendor preconfiguration path *locally* as a separate explicit step when
+verified.
+
+### Ready-to-flash versus source-ready: strict decision
+
+The current source-controlled unified local-HIL kit is **READY FOR
+OWNER-LOCAL EVALUATION**, not **READY AS A QUALIFIED PHYSICAL NANO
+SD IMAGE**. Reaching the latter requires (1) the actual owner-obtained
+NVIDIA Nano SD image/release and boot partition table verified, (2)
+preconfigured normal stock user and SSH service, (3) real owner-local
+image filesystem modification and independent readback, (4) per-card
+HMAC/private SSH pairing, (5) **physically booting one specific
+A02/B01 Nano using a spare card**, serial output and hardware identity,
+(6) owner-local signed presence + pinned nonroot SSH inventory,
+(7) stock backup/recovery and rollback demonstration, and (8) actual
+CRE runtime consumer admission where required. Public QEMU generic virt
+is a *component* smoke test, not a substitute for NVIDIA T210/QSPI
+boot-chain, carrier, SDMMC or physical HIL.
+
 ## Reproduce and operate
 
 Each experiment is invoked by its own GitHub Actions pull-request workflow. Follow the checked-in workflow's exact tools, pinned donor revision and artifacts. Some runs download an **already public and hash-verified, compiled QEMU binary** from a fixed public workflow run: do not silently substitute a local or different binary. Native binaries and their dependency versions matter; generic `qemu-system-aarch64 -M virt` is not a Tegra motherboard.
