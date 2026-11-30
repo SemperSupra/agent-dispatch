@@ -1,0 +1,44 @@
+name: CRE WRT networked QEMU observatory
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r03-qemu-net.yml'
+      - 'qualification/cre_wrt_r03/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cre-wrt-r03-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  generic-qemu-network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision QEMU and serial harness
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect
+      - name: Exercise actual guest TCP over restricted virtual Ethernet
+        env:
+          CRE_QEMU_OUTPUT: ${{ runner.temp }}/cre-wrt-r03
+        run: |
+          timeout 450 python3 qualification/cre_wrt_r03/qemu_tcp.py
+      - name: Preserve only bounded observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cre-wrt-r03-qemu-network-evidence
+          path: |
+            ${{ runner.temp }}/cre-wrt-r03/verdict.json
+            ${{ runner.temp }}/cre-wrt-r03/serial.log
+            ${{ runner.temp }}/cre-wrt-r03/ethernet.pcap
+          if-no-files-found: warn
+          retention-days: 7
