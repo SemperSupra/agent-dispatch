@@ -66,6 +66,7 @@ def handoff_arm(qemu,fw,sh,stopped):
         except subprocess.TimeoutExpired:
             proc.kill()
             _,stderr=proc.communicate(timeout=5)
+        (OUT/(label+"-qemu-stderr.txt")).write_text(stderr[-6000:])
     if not tcg.exists() or tcg.stat().st_size>2000000:
         raise RuntimeError("Missing or unbounded shim TCG trace")
     raw=tcg.read_text(errors="replace")
