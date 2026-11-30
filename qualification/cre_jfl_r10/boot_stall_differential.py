@@ -259,7 +259,10 @@ def main():
             "uboot_first_24_translated_pcs":n1["first_translated_pcs_within_16k"][:24],
             "uboot_uart_bytes":n1["uart_bytes"],
             "uboot_uart_line_status":hex(n1["uart_lsr"]["value"]),
-            "uboot_stderr":n1["stderr_tail"][:700]
+            "uboot_stderr":n1["stderr_tail"][:700],
+            "uboot_qmp_register_lines":[line.strip() for line in n1["qmp_after"]["raw_first_4000"].splitlines()
+                if re.search(r"(?i)\b(?:PSTATE|SPSR|ESR|ELR|FAR|VBAR|SCTLR|PC=|CurrentEL)\b",line)][:32],
+            "uboot_tcg_first_60_lines":(OUT/"nano-running-tcg-excerpt.txt").read_text(errors="replace").splitlines()[:60]
         }
     print(json.dumps(console,indent=2))
     return 0 if report["pass"] else 1
