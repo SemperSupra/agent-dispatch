@@ -1,0 +1,54 @@
+name: CRE JFL R18 bounded owner-local HIL presence to read-only SSH handoff
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r18-watch-once.yml'
+      - 'qualification/cre_jfl_r18/**'
+      - 'qualification/cre_jfl_r15/hilbeacon/**'
+      - 'qualification/cre_jfl_r16/pinned_ssh.py'
+permissions:
+  contents: read
+jobs:
+  signed-presence-and-strict-readonly-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin public standard-library Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - name: Compile real original bounded R15 HMAC LAN sender/listener
+        env:
+          GO111MODULE: 'off'
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          set -euo pipefail
+          mkdir -p stage out
+          test "$(go env GOVERSION)" = 'go1.24.4'
+          go build -trimpath -ldflags='-s -w -buildid=' \
+            -o stage/jfl-hil-beacon-amd64 ./qualification/cre_jfl_r15/hilbeacon
+          test -x stage/jfl-hil-beacon-amd64
+      - name: Actual HMAC loopback discovery then mocked strict read-only SSH
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            qualification/cre_jfl_r16/pinned_ssh.py \
+            qualification/cre_jfl_r18/watch_once.py \
+            qualification/cre_jfl_r18/test_watch_once.py
+          python3 qualification/cre_jfl_r18/test_watch_once.py \
+            --beacon stage/jfl-hil-beacon-amd64 > out/one-shot-local-hil-verdict.json
+          cat out/one-shot-local-hil-verdict.json
+          test -s out/one-shot-local-hil-verdict.json
+      - name: Retain only synthetic acceptance receipt, not local device identities
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r18-local-hil-one-shot-watch-contract
+          path: out/
+          retention-days: 7
