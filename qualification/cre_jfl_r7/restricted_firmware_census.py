@@ -49,7 +49,7 @@ def download(url):
     raise RuntimeError("Published metadata acquisition failed "+url+": "+str(err))
 def text(name):
     body=download(ROOT+urllib.parse.quote(name)+"?format=TEXT")
-    try:return base64.b64decode(body,validate=True).decode("utf-8")
+    try:return base64.b64decode(b''.join(body.split()),validate=True).decode("utf-8")
     except Exception as e:raise RuntimeError("Unexpected Gitiles text response for "+name+": "+str(e))
 def tree(name):
     body=download(ROOT+urllib.parse.quote(name,safe="/")+"/?format=JSON").decode("utf-8")
@@ -95,7 +95,7 @@ def main():
                 "license_status":"RESTRICTED_REVERSE_ENGINEERING",
                 "downloaded_binary":False,
                 "sha256_of_binary":"NOT_COMPUTED_LICENSE_GATE",
-                "intel_disassembly_executed":False,
+                "binary_disassembly_executed":False,
                 "physical_target_execution":False
             })
     for engine,path in DRIVERS.items():
