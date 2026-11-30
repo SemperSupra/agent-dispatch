@@ -1,0 +1,64 @@
+name: CRE JFL R12 board liberation source/rights readiness
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r12-readiness.yml'
+      - 'qualification/cre_jfl_r12/readiness.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pinned-liberation-readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire verified GPL TX1 U-Boot source-built artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-tx1
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: input/tx1
+      - name: Acquire verified GPL Nano U-Boot source-built artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-nano
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: input/nano
+      - name: Acquire verified GPL TX2 U-Boot source-built artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-sourcebuilt-uboot-tx2
+          run-id: 46336724282
+          github-token: ${{ github.token }}
+          path: input/tx2
+      - name: Acquire actual rights-restricted firmware object metadata only
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-tegra-firmware-provenance
+          run-id: 46337030060
+          github-token: ${{ github.token }}
+          path: input/firmware
+      - name: Acquire actual licensed NVIDIA EDK2 source donor evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r7-donor-edk2
+          run-id: 46336928589
+          github-token: ${{ github.token }}
+          path: input/edk2
+      - name: Generate machine and human liberation gap using ACTUAL admitted source artifacts
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_jfl_r12/readiness.py
+          python3 qualification/cre_jfl_r12/readiness.py --input input --output out
+          test -s out/readiness.json
+          test -s out/readiness.md
+      - name: Retain source-only gap/recovery and negative controls
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-jfl-r12-liberation-readiness
+          path: out/
+          retention-days: 7
