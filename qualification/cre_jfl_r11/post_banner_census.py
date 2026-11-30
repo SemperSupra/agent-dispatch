@@ -43,7 +43,7 @@ def sample_serial(path, target, qmp, start):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--memory-mib",type=int,choices=(1024,2048),required=True)
+    parser.add_argument("--memory-mib",type=int,choices=(512,1024),required=True)
     parser.add_argument("--out",type=Path,required=True)
     a=parser.parse_args()
     out=a.out
@@ -153,7 +153,7 @@ def main():
         (out/"verdict.json").write_text(json.dumps(verdict,sort_keys=True,indent=2)+"\n")
         print(json.dumps({k:verdict.get(k) for k in
           ("pass","verdict","configured_memory_mib","qmp_memory_size_summary","host_qmp_configured_memory_equal",
-           "uboot_reported_dram","uart_console_bytes","observed_interactive_prompt","host_time_samples","error")},indent=2))
+           "uboot_reported_dram","uart_console_bytes","observed_interactive_prompt","host_time_samples","qemu_exit_before_cleanup","qemu_exit_after_cleanup","qemu_stderr_tail","error")},indent=2))
     return 0 if verdict["pass"] else 1
 
 if __name__=="__main__":
