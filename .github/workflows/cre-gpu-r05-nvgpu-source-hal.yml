@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential make pkg-config libglib2.0-dev
+          sudo apt-get install -y --no-install-recommends build-essential make pkg-config libglib2.0-dev gdb
           cc --version > "$RUNNER_TEMP/r05-nvgpu/evidence/compiler-version.txt"
           cat /etc/os-release > "$RUNNER_TEMP/r05-nvgpu/evidence/os-release.txt"
       - name: Actually build original NVIDIA GPL nvgpu userspace driver and POSIX test harness
@@ -59,9 +59,23 @@ jobs:
           donor="$RUNNER_TEMP/r05-nvgpu/donor"
           evidence="$RUNNER_TEMP/r05-nvgpu/evidence"
           export LD_LIBRARY_PATH="$donor/userspace/build"
+          set +e
           "$donor/userspace/build/nvgpu_unit" -C \
             -L "$donor/userspace/build/units" posix-mockio 2>&1 |
             tee "$evidence/posix-mockio-runtime.log"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "NVGPU_ORIGINAL_HAL_RUNTIME_FAIL exit=$status" | tee "$evidence/terminal-verdict.txt"
+            gdb --batch --quiet \
+              -ex "set pagination off" \
+              -ex "run" -ex "bt 24" \
+              --args "$donor/userspace/build/nvgpu_unit" -C \
+                -L "$donor/userspace/build/units" posix-mockio \
+              > "$evidence/crash-gdb-backtrace.txt" 2>&1 || true
+            tail -80 "$evidence/crash-gdb-backtrace.txt"
+            exit "$status"
+          fi
           echo "NVGPU_ORIGINAL_HAL_MOCKIO_TEST_PASS" | tee "$evidence/terminal-verdict.txt"
       - name: Retain original source runtime receipts only (no source/binary or restricted firmware)
         if: always()
