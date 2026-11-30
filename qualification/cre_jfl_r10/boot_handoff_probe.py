@@ -54,7 +54,7 @@ def handoff_arm(qemu,fw,sh,stopped):
         qmp=d.Qmp(monitor)
         before=qmp.registers()
         initial=d.qtest_read(proc,UBOOT)
-        if not stopped: time.sleep(1)
+        if not stopped: time.sleep(0.3)
         after=qmp.registers()
         end=d.qtest_read(proc,UBOOT)
         lsr=d.qtest_read(proc,0x70006014)
@@ -68,9 +68,12 @@ def handoff_arm(qemu,fw,sh,stopped):
             _,stderr=proc.communicate(timeout=5)
         (OUT/(label+"-qemu-stderr.txt")).write_text(stderr[-6000:])
         if monitor.exists(): monitor.unlink()
-    if not tcg.exists() or tcg.stat().st_size>2000000:
-        raise RuntimeError("Missing or unbounded shim TCG trace")
-    raw=tcg.read_text(errors="replace")
+    if not tcg.exists():
+        raise RuntimeError("Missing shim TCG trace")
+    original_trace_size=tcg.stat().st_size
+    with tcg.open("rb") as fd:
+        raw=fd.read(2000000).decode(errors="replace")
+    trace_bounded_excerpt=original_trace_size>2000000
     pcs=list(dict.fromkeys(int(m.group(1),16) for m in
           re.finditer(r"(?m)^\s*0x([0-9a-fA-F]+):",raw)))
     excerpt=OUT/(label+"-tcg-excerpt.txt")
@@ -91,7 +94,8 @@ def handoff_arm(qemu,fw,sh,stopped):
       "cpu_status_lines":[ln.strip() for ln in after["raw_first_4000"].splitlines()
                          if "PC=" in ln or "PSTATE=" in ln][:5],
       "uart_bytes":len(uartb),"uart_has_uboot_banner":b"U-Boot" in uartb,
-      "uart_lsr":hex(lsr["value"]),"trace_sha256":trace_sha,
+      "uart_lsr":hex(lsr["value"]),"trace_sha256":trace_sha,"trace_source_bytes":original_trace_size,
+      "trace_excerpt_truncated":trace_bounded_excerpt,
       "uart_sha256":base.digest(uart) if uart.exists() else None,
       "stderr_tail":stderr[-650:],"prior_exit":prior,"cleanup_exit":proc.returncode
     }
