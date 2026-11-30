@@ -55,9 +55,18 @@ jobs:
           cp upstream/arch/arm64/configs/vendor/oculus_eureka_defconfig out/
           test "$(grep -c 'array_index_nospec' upstream/kernel/sched/autogroup.c)" -gt 0
           sed -i '2i #include <linux/nospec.h>' upstream/kernel/sched/autogroup.c
-          git -C upstream diff -- kernel/sched/autogroup.c > out/compat.patch
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('upstream/kernel/sched/core.c')
+          s=p.read_text()
+          old='EXPORT_SYMBOL_GPL(cpu_cgrp_subsys);\n#endif\t/* CONFIG_CGROUP_SCHED */'
+          new='EXPORT_SYMBOL_GPL(cpu_cgrp_subsys);\n#else\n#pragma clang attribute pop\n#endif\t/* CONFIG_CGROUP_SCHED */'
+          assert s.count(old)==1 and s.count('#pragma clang attribute push')==1
+          p.write_text(s.replace(old,new))
+          PY
+          git -C upstream diff -- kernel/sched/autogroup.c kernel/sched/core.c > out/compat.patch
           test -s out/compat.patch
-          printf '%s\n' 'Source-built kernel with generic ARM64 defconfig, explicit virtual-platform options, disabled cgroups for the minimal Linux boot only, and recorded minimal scheduler include compatibility patch. This cannot qualify Android or vendor cgroup behavior. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
+          printf '%s\n' 'Source-built kernel with generic ARM64 defconfig, explicit virtual-platform options, disabled cgroups for the minimal Linux boot only, and recorded minimal scheduler include and disabled-cgroup pragma-balancing compatibility patches. This cannot qualify Android or vendor cgroup behavior. Not stock vendor config, signed boot image or Eureka machine.' > out/source-scope.txt
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
           upstream/scripts/config --file upstream/.config -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE -e PROC_FS -e SYSFS -e BINFMT_ELF -e ARM_PSCI_FW -e POWER_RESET -e POWER_RESET_SYSCON -d MODULE_SIG -d WERROR -d SCHED_AUTOGROUP -d CGROUPS --set-str SYSTEM_TRUSTED_KEYS ""
           make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang olddefconfig >> out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
