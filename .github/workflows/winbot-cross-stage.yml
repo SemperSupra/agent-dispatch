@@ -10,6 +10,7 @@ on:
         options:
           - stable
           - strict-custody
+          - embedded-cleanup
 
 permissions:
   contents: read
@@ -124,7 +125,7 @@ jobs:
           path: ${{ runner.temp }}/winbot-cross-staged
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ inputs.verifier == 'strict-custody' && '3e6d47ce12d4731b85e5f37c6de8c8f59a886ce5' || '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81' }}
+          ref: ${{ inputs.verifier == 'embedded-cleanup' && '12b951f6bdadd3c92fa2738ae56d9df89c8194d7' || inputs.verifier == 'strict-custody' && '3e6d47ce12d4731b85e5f37c6de8c8f59a886ce5' || '5cd6b2dc06e8ecf266fdfb3cc272aae78c6c6a81' }}
           persist-credentials: false
           sparse-checkout: rdte/winbot-api-smoke
       - name: Verify and execute the Linux-built WinBot payload on Windows
@@ -155,10 +156,37 @@ jobs:
               $expected = '3e6d47ce12d4731b85e5f37c6de8c8f59a886ce5'
               $verifierArgs = @('--trusted-windows-host-receipt')
             }
+            if ($env:WINBOT_RECEIPT_VERIFIER -eq 'embedded-cleanup') {
+              $expected = '12b951f6bdadd3c92fa2738ae56d9df89c8194d7'
+            }
             if ($actual -ne $expected) {
               throw 'PORTABLE_HELPER_SOURCE_MISMATCH'
             }
             $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+            if ($env:WINBOT_RECEIPT_VERIFIER -eq 'embedded-cleanup') {
+              $seed = Join-Path $parent 'owned-seed'
+              $evidence = Join-Path $parent 'embedded-receipt.json'
+              $builder = 'rdte/winbot-api-smoke/prepare_portable_guest_seed.py'
+              & py -3.12 $builder $archive $receipt.bundle_sha256 $drain $receipt.drain_sha256 $nonce $seed
+              if ($LASTEXITCODE -ne 0) { throw 'PUBLIC_SEED_PREPARATION_FAILED' }
+              $manifestHash = (Get-FileHash -LiteralPath (Join-Path $seed 'manifest.json')).Hash.ToLowerInvariant()
+              $hostScript = './rdte/winbot-api-smoke/Test-EmbeddedWinBotSeed.ps1'
+              $run = @(& $hostScript -SeedDirectory $seed -Nonce $nonce -ManifestSha256 $manifestHash -PayloadSha256 $receipt.bundle_sha256 -DrainSha256 $receipt.drain_sha256 -EvidenceFile $evidence)
+              $hostReceipt = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+              if ($run -cnotcontains 'WINBOT_EMBEDDED_RUNTIME_WINDOWS_HOST_PASS_NOT_GUEST' -or
+                  $hostReceipt.classification -cne 'HOST_NATIVE_DIAGNOSTICS_ONLY' -or
+                  $hostReceipt.nonce -cne $nonce -or $hostReceipt.manifest_sha256 -cne $manifestHash -or
+                  $hostReceipt.payload_sha256 -cne $receipt.bundle_sha256 -or $hostReceipt.drain_sha256 -cne $receipt.drain_sha256 -or
+                  $hostReceipt.guest_executed -ne $false -or $hostReceipt.desktop_control_accepted -ne $false -or
+                  $hostReceipt.provider_accepted -ne $false -or $hostReceipt.api_pass -ne $true -or
+                  $hostReceipt.api_stopped -ne $true -or $hostReceipt.job_drain_pass -ne $true -or
+                  $hostReceipt.cleanup_complete -ne $true -or $null -ne $hostReceipt.first_failure -or
+                  'cleanup_failure' -cnotin $hostReceipt.PSObject.Properties.Name -or $null -ne $hostReceipt.cleanup_failure) {
+                throw 'EMBEDDED_RECEIPT_REJECTED'
+              }
+              Write-Output 'WINBOT_EMBEDDED_CLEANUP_RECEIPT_PASS'
+              exit 0
+            }
             $guestReceipt = Join-Path $parent 'portable-receipt.json'
             $helper = 'rdte/winbot-api-smoke/portable_guest_receipt.py'
             $verifier = 'rdte/winbot-api-smoke/verify_portable_guest_receipt.py'
