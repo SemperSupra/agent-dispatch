@@ -165,8 +165,12 @@ def main():
                    wrong["guest"].get("reason")=="SD_SOURCE_MARKER_CORRUPTED",
                "no_vetted_jetson_or_cre_runtime_claim":
                    all(x["guest"] is None or (
-                       x["guest"].get("physical_jetson_seen") is False and
-                       x["guest"].get("host_cre_vhe_runtime_attached") is False)
+                       x["guest"].get("schema")=="cre.jfl.r20-disk-root-pid1/1" and
+                       x["guest"].get("physical_jetson_booted") is False and
+                       x["guest"].get("actual_tegra_sdmmc") is False and
+                       x["guest"].get("nvidia_vendor_firmware") is False and
+                       x["guest"].get("cre_vhe_runtime_connected") is False and
+                       x["guest"].get("firmware_flash_fuse_or_network") is False)
                        for x in arms),
                "original_source_subject_and_effect_disjoint":
                    good["raw_sd_sha256"]!=bad["raw_sd_sha256"] and
