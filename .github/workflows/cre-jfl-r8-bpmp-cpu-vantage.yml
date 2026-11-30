@@ -1,0 +1,51 @@
+name: CRE JFL R8 BPMP CPU instruction-block and memory observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-jfl-r8-bpmp-cpu-vantage.yml'
+      - 'qualification/cre_jfl_r8/bpmp_instruction_vantage.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-bpmp-cpu-vantage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire pinned original open-source Tegra X1 emulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Acquire original synthetic ARM7 BPMP firmware source-built binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-synthetic-bpmp
+          run-id: 46332352359
+          github-token: ${{ github.token }}
+          path: firmware
+      - name: Acquire exact pinned public Model Artifact Foundry adopter
+        run: |
+          set -euo pipefail
+          git init -q foundry
+          git -C foundry remote add origin https://github.com/SemperSupra/model-artifact-foundry.git
+          git -C foundry fetch -q --depth=1 --filter=blob:none origin 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          git -C foundry checkout -q --detach FETCH_HEAD
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+      - name: Execute source-known BPMP TCG translation vs QTest readback
+        run: |
+          set -euo pipefail
+          chmod +x replay/tegra-qemu-system-aarch64
+          mkdir -p out
+          python3 qualification/cre_jfl_r8/bpmp_instruction_vantage.py
+          test -s out/bpmp-vantage.json
+          test -s out/maf-firmware-manifest.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-jfl-r8-bpmp-cpu-vantage
+          path: out/
+          retention-days: 7
