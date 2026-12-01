@@ -1,0 +1,94 @@
+name: CRE GPU R32 actual historical T210 PMC handler isolated ABI qualification
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r32-tfa-pmc-fixture.yml"
+      - "qualification/cre_gpu_r32/**"
+permissions:
+  contents: read
+jobs:
+  source-handler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Acquire exact public historical TF-A source
+        uses: actions/checkout@v4
+        with:
+          repository: ARM-software/arm-trusted-firmware
+          ref: 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          path: tfa
+          persist-credentials: false
+      - name: Pin actual driver ABI, TF-A handler and hardware constants
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r32"
+          mkdir -p "$t/evidence" "$t/stub/common" "$t/stub/lib"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(git -C tfa rev-parse HEAD)" = 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          for pair in             "e3484bea98504393dda78b5ca495b0760a4c8a9a:plat/nvidia/tegra/soc/t210/plat_sip_calls.c"             "8752b84c6317d076f928e31ee0444bcd34391912:plat/nvidia/tegra/include/drivers/pmc.h"             "81b25e036c6f789e93603e1677052cc9f1aaa425:plat/nvidia/tegra/include/t210/tegra_def.h"             "80a2c4d0cc9b35bcbcd821cdcf9bb293a0000fc7:plat/nvidia/tegra/common/tegra_sip_calls.c"; do
+            test "$(git -C tfa hash-object "${pair#*:}")" = "${pair%%:*}"
+            printf '%s\n' "$pair"
+          done > "$t/evidence/source-pins.txt"
+          curl --retry 2 -fsSLo "$t/linux-pmc.c" https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/drivers/soc/tegra/pmc.c
+          test "$(git hash-object "$t/linux-pmc.c")" = 0c29d9e3e1571e2460c78f32751a04dbd3f55d29
+          grep -F '(*regs).args[0] = _r1;' "$t/linux-pmc.c"
+          grep -F 'write_ctx_reg(get_gpregs_ctx(handle), CTX_GPREG_X1, val);' tfa/plat/nvidia/tegra/soc/t210/plat_sip_calls.c
+          cp tfa/docs/license.rst "$t/evidence/upstream-license.rst"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Compile and execute unchanged donor C in explicit isolated AArch64 context adapter
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r32"
+          base=qualification/cre_gpu_r32
+          # Original handler and actual PMC/SoC header bytes remain untouched.
+          # Only privileged runtime context/MMIO dependencies are replaced.
+          for f in arch.h arch_helpers.h common/bl_common.h common/debug.h common/runtime_svc.h lib/mmio.h lib/utils_def.h memctrl.h tegra_private.h tegra_platform.h; do
+            printf '%s\n' '#include "fixture_adapter.h"' > "$t/stub/$f"
+          done
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Wno-unused-parameter             -I "$t/stub" -I "$base" -I tfa/plat/nvidia/tegra/include/t210 -I tfa/plat/nvidia/tegra/include/drivers             tfa/plat/nvidia/tegra/soc/t210/plat_sip_calls.c "$base/pmc_fixture.c" -o "$t/pmc-fixture"
+          aarch64-linux-gnu-readelf -h "$t/pmc-fixture" > "$t/evidence/elf.txt"
+          grep -F AArch64 "$t/evidence/elf.txt"
+          qemu-aarch64 "$t/pmc-fixture" | tee "$t/evidence/fixture.jsonl"
+          test -z "$(git -C tfa status --porcelain --untracked-files=no)"
+          sha256sum "$t/pmc-fixture" > "$t/evidence/executable.sha256"
+      - name: Independent receipt critic: data returns, side effects and refusal arms
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r32/evidence"
+          records=[json.loads(l) for l in (e/"fixture.jsonl").read_text().splitlines()]
+          expected={
+            "read_clock":(0,0x12345678,1,0),
+            "read_blink":(0,0xa5a5a5a5,1,0),
+            "write_blink":(0,0x55,0,1),
+            "read_after_write":(0,0x10203040,1,0),
+            "misaligned":(-22,0x55,0,0),
+            "out_of_range":(-22,0x55,0,0),
+            "invalid_op":(-22,0x55,0,0),
+            "other_fid":(-95,0x55,0,0),
+            "newer_fid":(-95,0x55,0,0),
+            "secure_only":(-14,0x55,0,0),
+            "secure_caller":(-1,0x55,0,0),
+          }
+          assert len(records)==len(expected)
+          assert {x["case"] for x in records}==set(expected)
+          for x in records:
+              assert (x["status"],x["x1"],x["reads"],x["writes"])==expected[x["case"]],x
+              assert x["pass"] and x["mmio_outside_fixture"] is False
+          receipt={"schema":"cre.gpu.r32.historical-t210-pmc-fixture/1","source_revision":"9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48","handler_blob":"e3484bea98504393dda78b5ca495b0760a4c8a9a","cases":records,"actual_donor_c_executed":True,"execution":"AArch64 user mode QEMU; synthetic MMIO and context adapter","full_bl31_executed":False,"physical_mmio":False,"linux_boot_qualified":False}
+          (e/"receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          print("ORIGINAL_T210_PMC_FIXTURE_PASS",len(records),"cases; no real MMIO")
+          PY
+      - name: Retain bounded original source identity and synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r32-historical-pmc-abi-evidence
+          path: ${{ runner.temp }}/r32/evidence/
+          retention-days: 7
+          if-no-files-found: warn
