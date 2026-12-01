@@ -80,6 +80,7 @@ jobs:
               "qualification/cre/renewable_recovery/fixture.py",
               "qualification/cre/renewable_recovery/main.go",
               "qualification/cre/renewable_recovery/go.mod",
+              "qualification/cre/renewable_recovery/verify_evidence.py",
               "qualification/cre/protected_recovery/produce.py",
               "qualification/cre/protected_recovery/recover.S",
               "qualification/cre/protected_recovery/LICENSE",
@@ -96,6 +97,11 @@ jobs:
           (out/"audit.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
           print("INDEPENDENT_RENEWABLE_RECOVERY_AUDIT_PASS",digest)
           PY
+      - name: Qualify portable offline evidence consumer
+        run: |
+          set -euo pipefail
+          python3 qualification/cre/renewable_recovery/verify_evidence.py describe
+          python3 qualification/cre/renewable_recovery/verify_evidence.py self-test --directory "$RUNNER_TEMP" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --checkout "$GITHUB_SHA"
       - name: Retain bounded evidence only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
