@@ -18,10 +18,10 @@ jobs:
       - name: Validate original diagnostics and source identity boundaries
         run: |
           set -euo pipefail
-          python3 -m py_compile qualification/cre_gpu_r11/a57_release/probe.py
-          grep -q '0x60006454' qualification/cre_gpu_r11/a57_release/bpmp_handoff.S
-          grep -q '0x7000e430' qualification/cre_gpu_r11/a57_release/bpmp_handoff.S
-          grep -q '0x6000c230' qualification/cre_gpu_r11/a57_release/bpmp_handoff.S
+          python3 -m py_compile qualification/cre_gpu_r11/eret/probe.py
+          grep -q '0x60006454' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
+          grep -q '0x7000e430' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
+          grep -q '0x6000c230' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
           mkdir -p "$RUNNER_TEMP/r11/evidence"
           git rev-parse HEAD > "$RUNNER_TEMP/r11/evidence/source-head.txt"
       - name: Assemble source-owned BPMP and A57 ERET instructions with three independent negative variants
@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
-          base=qualification/cre_gpu_r11/a57_release
+          base=qualification/cre_gpu_r10/a57_release
           for variant in complete omit_pmc omit_car; do
             case "$variant" in
               complete) mode="" ;;
