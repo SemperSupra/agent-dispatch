@@ -81,7 +81,7 @@ def run_case(args,mode,evidence):
     if sock.exists():sock.unlink()
     uart=evidence/f"{mode}-uart.txt"
     stderr=evidence/f"{mode}-stderr.txt"
-    argv=[str(args.binary),"-M","tegrax1","-m","1024","-audio","driver=none",
+    argv=[str(args.binary),"-M","tegrax1","-m",str(args.ram_mib),"-audio","driver=none",
           "-nodefaults","-display","none","-monitor","none",
           "-serial",f"file:{uart}",
           "-device",f"loader,file={args.kernel},addr=0x{LINUX_PA:x},force-raw=on",
@@ -158,6 +158,7 @@ def main():
     parser.add_argument("--trampoline",required=True,type=Path)
     parser.add_argument("--trampoline-no-branch",required=True,type=Path)
     parser.add_argument("--out",required=True,type=Path)
+    parser.add_argument("--ram-mib",required=False,type=int,choices=(1024,2048),default=1024,help="bounded QEMU RAM profile; original B01 DTB reports 2 GiB")
     a=parser.parse_args()
     admitted=validate_inputs(a)
     a.out.mkdir(parents=True,exist_ok=False)
@@ -182,7 +183,10 @@ def main():
       "original_kernel_sha256":LINUX_SHA,"original_board_dtb_sha256":B01_DTB_SHA,
       "qemu_binary_sha256":QEMU_SHA,"linux_load_physical":f"0x{LINUX_PA:x}",
       "dtb_load_physical":f"0x{DTB_PA:x}",
+      "qemu_ram_mib":a.ram_mib,
+      "original_b01_dtb_guest_ram_reported_mib":2048,
       "arm64_boot_protocol":admitted,
+      "memory_size_matches_guest_dtb":a.ram_mib==2048,
       "source_built_kernel_staged_and_entry_handoff_qualified":classified,
       "actual_linux_4_9_uart_observed":r["full"]["actual_linux_version_4_9_uart_observed"],
       "real_nvgpu_driver_initialized":False,"firmware_chain_qualified":False,
