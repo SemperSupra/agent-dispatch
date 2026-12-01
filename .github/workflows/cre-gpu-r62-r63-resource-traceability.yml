@@ -1,0 +1,194 @@
+name: CRE GPU R62 R63 compiled resource and traceability census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r62-r63-resource-traceability.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [compiled-dtb, module-symbols]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact public source-built R16 artifact
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/executing-source.txt
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15454779364/zip" -o prior.zip
+          echo '00465f3ad8a50980c035d9fffb21d298c9905eeca1956a3bcd0d3dac68d2d9b5  prior.zip' | sha256sum -c
+          python3 - <<'PY'
+          import hashlib,zipfile,pathlib,os
+          z=zipfile.ZipFile("prior.zip")
+          assert len(z.namelist())==len(set(z.namelist()))
+          assert z.testzip() is None
+          wanted={"compiled-dtb":("payload/board.dtb","15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd"),"module-symbols":("payload/nvgpu.ko","2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18")}
+          path,expected=wanted[os.environ["PROFILE"]]
+          data=z.read(path)
+          def verify(b):
+              if hashlib.sha256(b).hexdigest()!=expected: raise ValueError("identity mismatch")
+          verify(data)
+          try: verify(data+b"\x00")
+          except ValueError: pass
+          else: raise AssertionError("altered input accepted")
+          pathlib.Path("input.bin").write_bytes(data)
+          pathlib.Path("evidence/input-sha256.txt").write_text(expected+"  "+path+"\n")
+          PY
+      - name: Independently decode compiled board GPU topology
+        if: matrix.profile == 'compiled-dtb'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,struct,pathlib
+          data=pathlib.Path("input.bin").read_bytes()
+          def require(x,msg):
+              if not x: raise ValueError(msg)
+          def parse(b):
+              require(len(b)>=40,"header truncated")
+              magic,total,so,st,ro,ver,last,boot,ss,sz=struct.unpack_from(">10I",b)
+              require(magic==0xd00dfeed and total==len(b) and ver>=17,"header identity")
+              require(40<=so<=total and 40<=st<=total and so+sz<=total and st+ss<=total,"block bounds")
+              require(so+sz<=st or st+ss<=so,"overlap")
+              p=so;end=so+sz;stack=[];nodes={};finished=False
+              def cstr(start,limit):
+                  q=b.find(b"\0",start,limit)
+                  require(q>=start,"unterminated string")
+                  return b[start:q].decode("ascii"),q+1
+              while p+4<=end:
+                  t=struct.unpack_from(">I",b,p)[0];p+=4
+                  if t==1:
+                      name,p=cstr(p,end);p=(p+3)&~3
+                      require(bool(stack) or not name,"root name")
+                      path=(stack[-1].rstrip("/")+"/"+name) if stack else "/"
+                      require(path not in nodes,"duplicate node")
+                      nodes[path]={};stack.append(path)
+                  elif t==2:
+                      require(bool(stack),"unbalanced node");stack.pop()
+                  elif t==3:
+                      require(bool(stack) and p+8<=end,"property header")
+                      n,o=struct.unpack_from(">II",b,p);p+=8
+                      require(o<ss and p+n<=end,"property bounds")
+                      name,_=cstr(st+o,st+ss)
+                      require(name not in nodes[stack[-1]],"duplicate property")
+                      nodes[stack[-1]][name]=b[p:p+n];p=(p+n+3)&~3
+                  elif t==4: continue
+                  elif t==9:
+                      require(not stack,"unclosed node");finished=True;break
+                  else: raise ValueError("unknown token")
+              require(finished and "/" in nodes,"missing tree terminator")
+              return nodes
+          nodes=parse(data)
+          controls={}
+          for label,bad in [("truncated",data[:-1]),("wrong_magic",b"\x00"*4+data[4:])]:
+              try: parse(bad)
+              except ValueError: controls[label]=True
+              else: raise AssertionError(label+" accepted")
+          def strings(b): return b.rstrip(b"\0").decode("ascii",errors="replace").split("\0") if b else []
+          def cells(b):
+              require(len(b)%4==0,"unaligned cells")
+              return list(struct.unpack(">"+str(len(b)//4)+"I",b))
+          def parent(p): return p.rsplit("/",1)[0] or "/"
+          def inherit(p,k):
+              while True:
+                  if k in nodes[p]: return nodes[p][k]
+                  if p=="/": return None
+                  p=parent(p)
+          handles={}
+          for p,n in nodes.items():
+              h=n.get("phandle",n.get("linux,phandle"))
+              if h:
+                  v=cells(h)
+                  require(len(v)==1 and v[0] not in handles,"duplicate phandle")
+                  handles[v[0]]=p
+          def resolve(raw,provider_cells):
+              a=cells(raw);out=[];i=0
+              while i<len(a):
+                  h=a[i];i+=1
+                  if h==0: out.append({"phandle":0,"provider":None,"args":[]});continue
+                  provider=handles.get(h)
+                  if not provider or provider_cells not in nodes[provider]:
+                      return {"decoded_prefix":out,"unresolved_remainder":a[i-1:]}
+                  n=cells(nodes[provider][provider_cells])
+                  if len(n)!=1 or i+n[0]>len(a): return {"decoded_prefix":out,"unresolved_remainder":a[i-1:]}
+                  out.append({"phandle":h,"provider":provider,"args":a[i:i+n[0]]});i+=n[0]
+              return {"decoded":out}
+          result=[]
+          for p,n in nodes.items():
+              comp=strings(n.get("compatible",b""))
+              if not (p.rsplit("/",1)[-1].startswith(("gpu@","gk20a@","gm20b@")) or any("gk20a" in c or "gm20b" in c for c in comp)): continue
+              row={"path":p,"compatible":comp,"status":strings(n.get("status",b"okay\0")),"ancestor_status":[],"properties":{},"phandle_resources":{}}
+              a=p
+              while True:
+                  row["ancestor_status"].append({"path":a,"status":strings(nodes[a].get("status",b"okay\0"))})
+                  if a=="/":break
+                  a=parent(a)
+              for k in ("reg","interrupts","interrupt-parent","interrupts-extended","clocks","resets","power-domains","iommus"):
+                  if k in n: row["properties"][k]=cells(n[k])
+              for k in ("reg-names","interrupt-names","clock-names","reset-names"):
+                  if k in n: row["properties"][k]=strings(n[k])
+              for k,pc in [("clocks","#clock-cells"),("resets","#reset-cells"),("power-domains","#power-domain-cells"),("iommus","#iommu-cells"),("interrupts-extended","#interrupt-cells")]:
+                  if k in n:row["phandle_resources"][k]=resolve(n[k],pc)
+              ip=inherit(p,"interrupt-parent")
+              if ip:
+                  v=cells(ip);row["inherited_interrupt_parent"]=handles.get(v[0]) if len(v)==1 else None
+                  provider=row["inherited_interrupt_parent"]
+                  if provider and "interrupts" in n:
+                      ns=cells(nodes[provider].get("#interrupt-cells",b""))
+                      a=cells(n["interrupts"])
+                      if len(ns)==1 and ns[0]>0 and len(a)%ns[0]==0:
+                          row["interrupt_specifiers"]=[a[i:i+ns[0]] for i in range(0,len(a),ns[0])]
+                          row["interrupt_provider_compatible"]=strings(nodes[provider].get("compatible",b""))
+              result.append(row)
+          require(bool(result),"no GPU candidate found")
+          receipt={"schema":"cre.gpu.r62.compiled-dtb-resource-census/1","scope":"exact compiled R16 board DTB; raw cells and resolvable phandles, not translated physical addresses or runtime resource availability","source_run":46579696444,"gpu_candidates":result,"tree_nodes":len(nodes),"negative_controls":controls,"driver_initialized":False,"physical_equivalence":False}
+          pathlib.Path("evidence/receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(receipt,sort_keys=True))
+          PY
+      - name: Census actual compiled module traceability
+        if: matrix.profile == 'module-symbols'
+        run: |
+          set -euo pipefail
+          readelf -W -h input.bin > evidence/elf-header.txt
+          readelf -W -S input.bin > evidence/sections.txt
+          readelf -W -s input.bin > symbols.txt
+          python3 - <<'PY'
+          import json,pathlib,re
+          header=pathlib.Path("evidence/elf-header.txt").read_text()
+          assert "AArch64" in header and "REL (Relocatable file)" in header
+          functions={}
+          for l in pathlib.Path("symbols.txt").read_text().splitlines():
+              f=l.split(maxsplit=7)
+              if len(f)==8 and f[0].endswith(":") and f[3]=="FUNC" and f[6]!="UND":
+                  functions.setdefault(f[7],[]).append({"value":f[1],"size":int(f[2]),"binding":f[4],"section_index":f[6]})
+          assert len(functions)>0
+          candidates=["gk20a_probe","gk20a_init_support","gk20a_pm_init","gk20a_pm_finalize_poweron","nvgpu_probe","vgpu_probe","gk20a_gpu_is_virtual","gk20a_intr_isr_stall","gk20a_intr_isr_nonstall"]
+          exact={n:{"defined":n in functions,"entries":functions.get(n,[])} for n in candidates}
+          related={n:v for n,v in functions.items() if re.search(r"(gk20a|nvgpu|gm20b|vgpu).*(probe|poweron|irq|isr|intr|init_support)",n)}
+          sections=pathlib.Path("evidence/sections.txt").read_text()
+          names=[m.group(1) for m in re.finditer(r"^\s*\[\s*\d+\]\s+(\S+)\s+\S+",sections,re.M)]
+          trace_sections=[n for n in names if any(s in n for s in ("mcount","ftrace","tracepoint","trace_printk","patchable_function"))]
+          missing="cre_gpu_impossible_symbol_negative_control"
+          assert missing not in functions
+          assert "gk20a_probe" in functions or any(n.startswith("gk20a_probe.") for n in functions)
+          receipt={"schema":"cre.gpu.r63.module-traceability-census/1","source_run":46579696444,"scope":"static ELF defined-function and trace-related section census; not runtime ftrace admission or trace coverage","defined_function_names":len(functions),"exact_candidates":exact,"related_functions":related,"trace_related_sections":trace_sections,"negative_controls":{"absent_symbol_not_resolved":True,"altered_input_rejected":True},"module_loaded":False,"driver_initialized":False,"runtime_traceable":None}
+          pathlib.Path("evidence/receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
+          print(json.dumps({"defined_function_names":len(functions),"exact_candidates":exact,"trace_related_sections":trace_sections,"related_function_count":len(related)},sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r62-r63-${{ matrix.profile }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
