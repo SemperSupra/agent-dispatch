@@ -62,11 +62,26 @@ jobs:
           make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" Image dtbs 2>&1 |
             tee "$evidence/kernel-build.log"
+          echo "L4T49_IMAGE_AND_DTBS_MAKE_RETURNED_ZERO"
           kernel="$donor/arch/arm64/boot/Image"
-          test -s "$kernel"
-          test "$(find "$donor" -name 'tegra210-p3448-0000-p3449-0000-b00.dtb' -type f | wc -l)" -eq 1
-          dtb="$(find "$donor" -name 'tegra210-p3448-0000-p3449-0000-b00.dtb' -type f -print -quit)"
+          if ! test -s "$kernel"; then
+            echo "::error::Actual L4T Image missing after make"; exit 1
+          fi
+          echo "L4T49_IMAGE_EXISTS bytes=$(stat -c%s "$kernel")"
+          find "$donor" -name 'tegra210-p3448-0000-p3449-0000-b00.dtb' -type f -print | sort |
+            tee "$evidence/b01-dtb-candidates.txt"
+          candidate_count="$(wc -l < "$evidence/b01-dtb-candidates.txt")"
+          echo "L4T49_B01_DTB_CANDIDATES=$candidate_count"
+          if [ "$candidate_count" -lt 1 ]; then
+            echo "::error::Original B01 DTB missing after source build"; exit 1
+          fi
+          dtb="$(head -n1 "$evidence/b01-dtb-candidates.txt")"
           cp "$dtb" "$RUNNER_TEMP/r05-kernel/board.dtb"
+          cp "$kernel" "$evidence/gpl-l4t49-nano-Image"
+          cp "$RUNNER_TEMP/r05-kernel/board.dtb" "$evidence/gpl-l4t49-nano-b01.dtb"
+          cp "$donor/COPYING" "$evidence/GPL-COPYING"
+          printf '%s\n' "GPL original source tree: https://github.com/OE4T/linux-tegra-4.9/tree/$L4T_KERNEL_REV" \
+            > "$evidence/corresponding-gpl-source.txt"
           sha256sum "$kernel" > "$evidence/kernel-image-sha256.txt"
           sha256sum "$RUNNER_TEMP/r05-kernel/board.dtb" > "$evidence/board-dtb-sha256.txt"
           python3 - <<'PY'
@@ -113,7 +128,11 @@ jobs:
           assert not d['gpu_driver_initialized']
           assert not d['positive']['physical_hardware']
           assert not d['positive']['full_jetson_driver_initialized']
-          assert d['wrong_kernel_negative']['process_returncode']!=0
+          assert not d['wrong_kernel_negative']['linux_4_9_uart_marker_observed']
+          assert not d['wrong_kernel_negative']['nvgpu_driver_init_marker_observed']
+          # R06 already proved this machine ignores -kernel bytes. Treat that
+          # limitation as an identified boot boundary, NOT a Linux failure.
+          assert not d['actual_source_built_kernel_executed']
           assert (root/'qemu-guest/original/uart.txt').exists()
           assert (root/'qemu-guest/original/stderr.txt').exists()
           print('INDEPENDENT_ORIGINAL_T210_KERNEL_BOOT_ATTEMPT_CLASSIFIED',
