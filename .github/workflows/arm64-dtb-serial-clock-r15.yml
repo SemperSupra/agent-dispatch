@@ -7,85 +7,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  serial-census:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - name: Verify exact original compiled DTB and diagnostic kernel configuration
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
-          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15489812123/zip" -o config.zip
-          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
-          echo '1c0f8e5b32aaaa15360e6a5dd4716cd41099331430325628dafa69e7f508ce9a  config.zip' | sha256sum -c
-          unzip -q board.zip eureka.dtb -d out
-          unzip -q config.zip kernel.config -d out
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends device-tree-compiler
-          dtc -I dtb -O dts out/eureka.dtb > out/eureka.dts 2> out/dtc.log
-          sha256sum out/eureka.dtb out/kernel.config > out/input.sha256
-      - name: Resolve aliases and dependencies from actual flattened tree
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, pathlib, subprocess, re
-          o=pathlib.Path('out'); dtb=str(o/'eureka.dtb')
-          def get(node, prop, kind='s'):
-              p=subprocess.run(['fdtget','-t',kind,dtb,node,prop],capture_output=True,text=True)
-              return p.stdout.strip() if p.returncode==0 else None
-          def walk(node='/'):
-              yield node
-              for child in subprocess.check_output(['fdtget','-l',dtb,node],text=True).splitlines():
-                  yield from walk(node.rstrip('/')+'/'+child)
-          nodes=list(walk()); node_set=set(nodes)
-          aliases={}
-          for key in subprocess.check_output(['fdtget','-p',dtb,'/aliases'],text=True).splitlines():
-              if key.startswith(('serial','hsuart')):
-                  aliases[key]=get('/aliases',key)
-          assert aliases, 'no serial aliases'
-          assert all(v in node_set for v in aliases.values()), aliases
-          stdout=get('/chosen','stdout-path')
-          stdout_node=None
-          if stdout:
-              target=stdout.split(':',1)[0]
-              stdout_node=aliases.get(target,target)
-              assert stdout_node in node_set, stdout
-          configs={}
-          for line in (o/'kernel.config').read_text().splitlines():
-              if re.match(r'^(CONFIG_|# CONFIG_).*(GENI|QCOM_ICC|INTERCONNECT|SERIAL_CORE|SERIAL_EARLYCON)',line):
-                  key=line.split('=',1)[0].removeprefix('# ').removesuffix(' is not set')
-                  configs[key]=line.split('=',1)[1] if '=' in line else 'n'
-          drivers={'qcom,msm-geni-console':'CONFIG_SERIAL_MSM_GENI','qcom,msm-geni-serial-hs':'CONFIG_SERIAL_MSM_GENI','qcom,geni-debug-uart':'CONFIG_SERIAL_QCOM_GENI','qcom,geni-uart':'CONFIG_SERIAL_QCOM_GENI'}
-          serial=[]
-          for node in nodes:
-              compat=get(node,'compatible')
-              if node not in aliases.values() and node!=stdout_node and not (compat and any(c in compat.split() for c in drivers)):
-                  continue
-              parent=node.rsplit('/',1)[0] or '/'
-              selected=[drivers[c] for c in (compat or '').split() if c in drivers]
-              serial.append({'node':node,'aliases':[k for k,v in aliases.items() if v==node],
-                'compatible':compat,'status':get(node,'status') or 'okay (implicit)',
-                'reg':get(node,'reg','x'),'interrupts':get(node,'interrupts','x'),
-                'clock_names':get(node,'clock-names'),'clocks':get(node,'clocks','x'),
-                'interconnect_names':get(node,'interconnect-names'),'interconnects':get(node,'interconnects','x'),
-                'wrapper_core':get(node,'qcom,wrapper-core','x'),'parent':parent,'parent_compatible':get(parent,'compatible'),
-                'driver_configs':{c:configs.get(c,'unknown') for c in selected}})
-          assert serial and any(r['driver_configs'] for r in serial), 'no matching serial drivers'
-          result={'nodes':len(nodes),'aliases':aliases,'stdout_path':stdout,'stdout_node':stdout_node,'kernel_config':configs,'serial':serial,
-                  'scope':'Exact source-derived original DTB and diagnostic config, not physical board selection or driver binding.'}
-          (o/'serial-census.json').write_text(json.dumps(result,indent=2)+'\n')
-          print(json.dumps(result,indent=2))
-          PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: arm64-serial-census-r15
-          path: out/
-          retention-days: 7
-          if-no-files-found: error
   clock-rate:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -140,7 +61,7 @@ jobs:
           EOF
           for n in 1000000 2000000; do
             aarch64-linux-gnu-as --defsym ITERATIONS=$n out/clock.S -o out/clock-$n.o
-            aarch64-linux-gnu-ld -Ttext=0x40080000 -e _start out/clock-$n.o -o out/clock-$n.elf
+            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/clock-$n.o -o out/clock-$n.elf
             aarch64-linux-gnu-objdump -d out/clock-$n.elf > out/clock-$n.disasm
           done
           sha256sum out/*.elf > out/elf.sha256
@@ -195,6 +116,7 @@ jobs:
                           cmd('quit')
                       r['exit']=p.wait(timeout=5);r['pass']=r['pass'] and r['exit']==0
                   except Exception as e:r.update(error=repr(e),**{'pass':False})
+              r['stderr']=(o/(name+'.stderr')).read_text(errors='replace')[-4000:]
                   finally:
                       if p.poll() is None:p.terminate()
                       try:p.wait(timeout=4)
@@ -208,7 +130,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: arm64-clock-rate-r15
+          name: arm64-clock-rate-replay-r15
           path: out/
           retention-days: 7
           if-no-files-found: error
