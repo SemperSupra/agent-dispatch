@@ -1,0 +1,11 @@
+# R11 — Native Cortex-A57 EL3 → nonsecure EL2h diagnostic exception return
+
+This is a source-specific, bounded original ARM64 execution qualification under GPU #27. R09 proved the BPMP can program the Security Boot AA64 reset vector, and R10 proved that the source-defined BPMP PMC power-gate + CAR reset controls wake Cortex-A57 CPU0, allowing original A64 instructions to write guest RAM. This workcell retains that exact BPMP sequence and qualifies the privilege/context step **before** original Linux 4.9 boot.
+
+An original ARM64 stub starts at the source-defined A57 rvbar 0x80010000 in QEMU's initial EL3 context. It writes SCR_EL3=0x501 (AArch64 lower EL, nonsecure, hypervisor permitted) and SPSR_EL3=0x3c9 (DAIF masked, target EL2h), sets ELR_EL3 to a local source-owned target, issues ERET, then records actual CurrentEL via MRS to guest physical RAM 0x8000a208 and a distinct ARM64 execution marker 0xc0fe0123 to RAM 0x8000a204. Host QMP independently reads back both values and the BPMP wake markers. Original source code is compiled by GNU AArch64 binutils on a standard public GHA runner; no NVIDIA firmware or OS image.
+
+Negative controls separately omit BPMP PMC, omit CAR, omit ERET, or omit BPMP; none may produce a marker or EL2 state. The original source/QEMU binary identities, boot vector, effect/negative/terminal/CPU state are preserved; source in R10 is reused unchanged, no shared file editing or new generic emulator infrastructure.
+
+PASS qualifies only a **diagnostic** EL3-to-EL2 exception return within GPL Tegra QEMU on a fully source-controlled ARM64 snippet. It is not a full ARM Trusted Firmware implementation, secure boot, original unmodified Linux 4.9 startup, original Nano BSP image, `nvgpu` kernel driver or CUDA; all those remain separate sequential gates. The actual ARM64 Linux boot entry additionally requires the original B01 DTB in x0, valid kernel Image address, MMU/cache/interrupt handling, native UART and hardware controller support. No physical Jetson, confidential data, proprietary binary, host GPU passthrough, live CRE admission or firmware flashing.
+
+MAF #40 owns source and binary custody, JFL #26 board/firmware, GPU #27 ISA and guest emulation, CRE #4/VHE #12 trusted sensors/actuators/protection. Keep draft until actual public free-tier GHA terminal and independent CurrentEL/negative checks pass.
