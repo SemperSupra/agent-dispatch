@@ -1,0 +1,144 @@
+name: CRE GPU R26 compose exact matched driver and existing JFL initramfs
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r26-matched-initramfs.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched-initramfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact matched original GPL build
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: matched
+      - name: Hydrate existing original JFL ARM64 PID1 rootfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: rootfs
+      - name: Reuse existing JFL archive primitive at exact source identity
+        uses: actions/checkout@v4
+        with:
+          ref: 8a45cf509adef8f10e675113fa04f6e69cd5a995
+          path: jfl-source
+          persist-credentials: false
+      - name: Build deterministic source-derived diagnostic rootfs with exact module bytes
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r26"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(git -C jfl-source rev-parse HEAD)" = 8a45cf509adef8f10e675113fa04f6e69cd5a995
+          test "$(git hash-object jfl-source/qualification/cre_jfl_r12/minirootfs/package.py)" = 30609fa04a0b02a25616ff558df56111889d5f97
+          test "$(sha256sum matched/payload/Image | cut -d' ' -f1)" = f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5
+          test "$(sha256sum matched/payload/board.dtb | cut -d' ' -f1)" = 15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd
+          test "$(sha256sum matched/payload/nvgpu.ko | cut -d' ' -f1)" = 2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18
+          test "$(sha256sum rootfs/initramfs.cpio.gz | cut -d' ' -f1)" = 1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6
+          python3 - <<'PY'
+          import gzip,hashlib,importlib.util,json,os,pathlib,struct
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r26"
+          e=t/"evidence"
+          spec=importlib.util.spec_from_file_location("jfl_packager","jfl-source/qualification/cre_jfl_r12/minirootfs/package.py")
+          p=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(p)
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          init=pathlib.Path("rootfs/init").read_bytes()
+          original=gzip.decompress(pathlib.Path("rootfs/initramfs.cpio.gz").read_bytes())
+          assert p.valid_arm64_elf(init)
+          assert original==p.archive(init)
+          module=pathlib.Path("matched/payload/nvgpu.ko").read_bytes()
+          matched=json.loads(pathlib.Path("matched/receipt.json").read_text())
+          assert matched["matching_build"] and matched["kernel_release"]=="4.9.337+"
+          expected="2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18"
+          def admit(blob):
+              if digest(blob)!=expected or blob[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<HH",blob,16)!=(1,183):
+                  raise ValueError("unapproved ARM64 module")
+          admit(module)
+          try: admit(module+b"\x00")
+          except ValueError: pass
+          else: raise AssertionError("altered module accepted")
+          # Independent readback of newc, including original archive and exact
+          # member boundaries. No archive is extracted to a host filesystem.
+          def parse(raw):
+              pos=0
+              records={}
+              while pos<len(raw):
+                  start=pos
+                  if raw[pos:pos+6]!=b"070701": raise ValueError("bad newc magic")
+                  fields=[int(raw[pos+6+8*i:pos+14+8*i],16) for i in range(13)]
+                  pos+=110
+                  length=fields[11]
+                  assert 1<length<=512 and raw[pos+length-1]==0
+                  name=raw[pos:pos+length-1].decode()
+                  assert not name.startswith("/") and ".." not in name.split("/")
+                  pos=(pos+length+3)&~3
+                  size=fields[6]
+                  assert pos+size<=len(raw)
+                  data=raw[pos:pos+size]
+                  pos=(pos+size+3)&~3
+                  if name=="TRAILER!!!":
+                      assert not data and not any(raw[pos:])
+                      return records,start
+                  assert name not in records
+                  records[name]={"mode":fields[1],"sha256":digest(data),"size":size}
+              raise ValueError("missing trailer")
+          original_members,trailer=parse(original)
+          assert original_members["init"]["sha256"]==digest(init)
+          assert len(original_members)==7
+          path="lib/modules/4.9.337+/kernel/drivers/gpu/nvgpu/nvgpu.ko"
+          dirs=["lib","lib/modules","lib/modules/4.9.337+","lib/modules/4.9.337+/kernel","lib/modules/4.9.337+/kernel/drivers","lib/modules/4.9.337+/kernel/drivers/gpu","lib/modules/4.9.337+/kernel/drivers/gpu/nvgpu"]
+          plan={"schema":"cre.gpu.r26.staged-module/1","module_path":"/"+path,"kernel_release":"4.9.337+","kernel_sha256":matched["files"]["Image"]["sha256"],"module_sha256":expected,"rootfs_sha256":"1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6","automatic_load":False,"module_load_authorized_here":False,"physical_jetson_qualified":False}
+          manifest=(json.dumps(plan,sort_keys=True,indent=2)+"\n").encode()
+          def compose():
+              extra=[(n,0o040755,b"") for n in dirs]+[(path,0o100644,module),("etc/cre-gpu-module-plan.json",0o100644,manifest),("TRAILER!!!",0,b"")]
+              return original[:trailer]+b"".join(p.entry(n,m,b,i+100) for i,(n,m,b) in enumerate(extra))
+          raw=compose()
+          compressed=gzip.compress(raw,compresslevel=9,mtime=0)
+          assert compressed==gzip.compress(compose(),compresslevel=9,mtime=0)
+          members,_=parse(gzip.decompress(compressed))
+          assert all(members[k]==v for k,v in original_members.items())
+          assert members[path]=={"mode":0o100644,"sha256":expected,"size":len(module)}
+          assert members["etc/cre-gpu-module-plan.json"]["sha256"]==digest(manifest)
+          assert set(members)==set(original_members)|set(dirs)|{path,"etc/cre-gpu-module-plan.json"}
+          assert not any(n.endswith(".ko") for n in original_members)
+          # Retain exact derived artifact for later disposable guest integration.
+          # Original public source-built bytes only; no firmware or auto-load.
+          (e/"gpu-stage-initramfs.cpio.gz").write_bytes(compressed)
+          (e/"module-plan.json").write_bytes(manifest)
+          (e/"GPL-COPYING").write_bytes(pathlib.Path("matched/GPL-COPYING").read_bytes())
+          (e/"corresponding-source.txt").write_text("Kernel/driver: https://github.com/OE4T/linux-tegra-4.9/tree/6944a5ce1dae5947ff24ada6b6592d9e3062d38c\nJFL PID1: https://github.com/SemperSupra/agent-dispatch/tree/8a45cf509adef8f10e675113fa04f6e69cd5a995/qualification/cre_jfl_r12/minirootfs\n")
+          result={"schema":"cre.gpu.r26.staged-initramfs/1","original_members_preserved":True,"member_count":len(members),"members":members,"archive_bytes":len(compressed),"archive_sha256":digest(compressed),"uncompressed_bytes":len(raw),"deterministic_double_build":True,"tampered_module_refused":True,"original_pid1_unchanged":True,"module_load_attempted":False,"driver_initialized":False,"full_boot_qualified":False,"physical_jetson_hil":False,"production_selection":False}
+          (e/"receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("MATCHED_GPU_INITRAMFS_STAGE",json.dumps({k:v for k,v in result.items() if k!="members"},sort_keys=True))
+          PY
+      - name: Independently list the actual derived archive without loading code
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r26/evidence"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cpio
+          gzip -t "$e/gpu-stage-initramfs.cpio.gz"
+          gzip -dc "$e/gpu-stage-initramfs.cpio.gz" | cpio -it --quiet > "$e/cpio-entries.txt"
+          grep -Fx init "$e/cpio-entries.txt"
+          grep -Fx lib/modules/4.9.337+/kernel/drivers/gpu/nvgpu/nvgpu.ko "$e/cpio-entries.txt"
+          test "$(wc -l < "$e/cpio-entries.txt")" -eq 16
+      - name: Retain verified source-derived diagnostic archive and receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r26-matched-stage-initramfs
+          path: ${{ runner.temp }}/r26/evidence/
+          retention-days: 7
+          if-no-files-found: warn
