@@ -1,0 +1,418 @@
+name: CRE GPU R66 R67 CPU interrupt delivery and original driver contract
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r66-r67-cpu-irq-contract.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-cpu-and-driver-registers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, corrected]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact native QEMU and pin source contracts
+        run: |
+          set -euo pipefail
+          mkdir -p evidence refs
+          git rev-parse HEAD > evidence/executing-source.txt
+          case "$PROFILE" in
+            baseline) id=15339185789; zipsha=45eb136495d9da97f07964763bf60bb26b966ec25ed3978509147466cfaa89e4; binsha=41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e;;
+            corrected) id=15507776698; zipsha=7faee4273161b99887647fe418c69db6fbc339e0d1128e2ada0994b029798a0a; binsha=bccaf9ab2b817e27d103b10a1321929b9d1d7416db1b0a2982d98113eef1d9a9;;
+          esac
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o prior.zip
+          echo "$zipsha  prior.zip" | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,pathlib
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          m=[n for n in z.namelist() if pathlib.PurePosixPath(n).name=="tegra-qemu-system-aarch64"]
+          assert len(m)==1,m
+          pathlib.Path("qemu").write_bytes(z.read(m[0]))
+          PY
+          echo "$binsha  qemu" | sha256sum -c
+          chmod 700 qemu
+          echo "$binsha" > evidence/binary-sha256.txt
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          l=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu
+          pin() {
+            local url="$1" path="$2" hash="$3"
+            curl --retry 2 -fsSL "$url/$path" -o "refs/$(basename "$path")"
+            test "$(git hash-object "refs/$(basename "$path")")" = "$hash"
+            printf '%s %s/%s\n' "$hash" "$url" "$path"
+          }
+          {
+            pin "$q" hw/intc/arm_gic.c b1a7c58326253defde71e44585720313409478c2
+            pin "$q" hw/arm/tegra2/include/irqs-t21x.h 2b9a2189a5714b93f0707e5f1b1052ccf1dd7c36
+            pin "$q" hw/arm/tegra2/include/iomap.h 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+            pin "$q" hw/arm/tegra2/ahb/gpu/gpu.c 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+            pin "$l" common/mc/mc_gm20b.c c33b46973c77a0ab51ebe3115c90b19e6234c63a
+            pin "$l" gk20a/fifo_gk20a.c a5402e0f52f5b9f688e328d1d1e61dfb9b9094c5
+            pin "$l" include/nvgpu/hw/gm20b/hw_fifo_gm20b.h d32506dd43360d9a1735ca1e392e65fc33f74e74
+            pin "$l" include/nvgpu/hw/gm20b/hw_mc_gm20b.h 0264803f82f471be5532e9d24db33948576de4fc
+            pin "$l" include/nvgpu/mc.h 3c012f99be471ccf2cf281b976a686925b3f9fe1
+            pin "$l" gm20b/hal_gm20b.c ffbe35e308e750281528c37fa8e6fbbd2ba9dd02
+          } > evidence/source-pins.txt
+          grep -F 'irq += GIC_INTERNAL;' refs/arm_gic.c
+          grep -E 'INT_GPU_NONSTALL[[:space:]]+\(INT_QUINT_BASE \+ 30\)' refs/irqs-t21x.h
+          grep -E 'TEGRA_ARM_PERIF_BASE[[:space:]]+0x50040000' refs/iomap.h
+          grep -F 'TRACE_IRQ_RAISE(s->iomem.addr, s->irq_nonstall)' refs/gpu.c
+      - name: Build original freestanding EL1 IRQ diagnostic from qualified R27 handoff
+        run: |
+          set -euo pipefail
+          missing=0
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump; do command -v "$tool" >/dev/null || missing=1; done
+          if test "$missing" -eq 1; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          fi
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          test "$(git hash-object qualification/cre_gpu_r27/irq_wfi.S)" = 73a88e7112e24a89c827135d7e48b863e80e5cb0
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o bpmp.o
+          arm-none-eabi-objcopy -O binary --only-section=.text bpmp.o bpmp.bin
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o no-car.o
+          arm-none-eabi-objcopy -O binary --only-section=.text no-car.o no-car.bin
+          cat > irq.S <<'ASM'
+          /* SPDX-License-Identifier: MIT */
+          /* R27-derived test-only secure setup, not historical TF-A or Linux.
+             GPU external input 158 maps to GIC INTID190, bank5 bit30. */
+          .arch armv8-a
+          .section .text
+          .balign 4
+          .global _start
+          _start:
+              ldr x20,=0x8000a300
+              ldr w0,=0x47505549
+              str w0,[x20]
+              mrs x0,CurrentEL
+              str w0,[x20,#4]
+              ldr x21,=0x50041000
+              ldr x22,=0x50042000
+              ldr x23,=0x57000000
+              mov w0,#0x40000000
+              str w0,[x21,#0x194]
+              str w0,[x21,#0x294]
+              ldr w1,[x21,#0x94]
+              orr w1,w1,w0
+              str w1,[x21,#0x94]
+              mov w1,#0xa0
+              strb w1,[x21,#0x4be]
+              mov w1,#1
+              strb w1,[x21,#0x8be]
+              ldr w1,[x21,#0xc2c]
+              bic w1,w1,#0x30000000
+              str w1,[x21,#0xc2c]
+          .ifndef OMIT_GIC
+              str w0,[x21,#0x114]
+          .endif
+              ldr w1,[x21,#0x114]
+              str w1,[x20,#48]
+              ldr w1,[x21,#0x94]
+              str w1,[x20,#52]
+              mov w1,#2
+              str w1,[x21]
+              str w1,[x22]
+              mov w1,#0xff
+              str w1,[x22,#4]
+              dsb sy
+              mov x0,#0x501
+              msr scr_el3,x0
+              mov x0,#0x3c9
+              msr spsr_el3,x0
+              adr x0,el2
+              msr elr_el3,x0
+              isb
+              eret
+          el2:
+              mov x0,#3
+              msr cnthctl_el2,x0
+              msr cntvoff_el2,xzr
+              mov x0,#0x80000000
+              msr hcr_el2,x0
+              mov x0,#0x3c5
+              msr spsr_el2,x0
+              adr x0,el1
+              msr elr_el2,x0
+              isb
+              eret
+          el1:
+              adr x0,vectors
+              msr vbar_el1,x0
+              isb
+              mrs x0,CurrentEL
+              str w0,[x20,#8]
+              mov w0,#1
+              str w0,[x22]
+              mov w0,#0xff
+              str w0,[x22,#4]
+              mov w0,#1
+              str w0,[x21]
+              dsb sy
+              ldr w0,[x23]
+              str w0,[x20,#12]
+              ldr w0,[x23,#0x2a00]
+              str w0,[x20,#16]
+          .ifndef OMIT_TRIGGER
+              mov w0,#3
+              str w0,[x23,#0x2638]
+          .endif
+              dsb sy
+              ldr w0,[x23,#0x2a00]
+              str w0,[x20,#20]
+              ldr w0,[x21,#0x214]
+              str w0,[x20,#24]
+              ldr w0,=0x41524d44
+              str w0,[x20,#28]
+              dsb sy
+          .ifndef OMIT_UNMASK
+              msr daifclr,#2
+              isb
+          .endif
+          wait_irq:
+              ldr w0,[x20,#32]
+              cbz w0,wait_irq
+              ldr w0,[x23,#0x2a00]
+              str w0,[x20,#56]
+              ldr w0,[x21,#0x214]
+              str w0,[x20,#60]
+              ldr w0,[x21,#0x314]
+              str w0,[x20,#64]
+              ldr w0,=0x444f4e45
+              str w0,[x20,#68]
+              dsb sy
+              msr daifset,#2
+          1:  b 1b
+          irq_handler:
+              mov x10,x0
+              mov x11,x1
+              mov x12,x2
+              mrs x0,elr_el1
+              str x0,[x20,#72]
+              mrs x0,spsr_el1
+              str x0,[x20,#80]
+              ldr w0,[x22,#0xc]
+              and w1,w0,#0x3ff
+              str w1,[x20,#36]
+              cmp w1,#190
+              b.ne unexpected
+              mov w1,#1
+              str w1,[x23,#0x2a00]
+              dsb sy
+              ldr w1,[x23,#0x2a00]
+              str w1,[x20,#40]
+              mov w1,#2
+              str w1,[x23,#0x2a00]
+              dsb sy
+              ldr w1,[x23,#0x2a00]
+              str w1,[x20,#44]
+              str w0,[x22,#0x10]
+              dsb sy
+              ldr w1,[x20,#32]
+              add w1,w1,#1
+              str w1,[x20,#32]
+              dsb sy
+              mov x0,x10
+              mov x1,x11
+              mov x2,x12
+              eret
+          unexpected:
+              mrs x0,esr_el1
+              str x0,[x20,#88]
+              mrs x0,elr_el1
+              str x0,[x20,#96]
+              ldr w0,=0x45525221
+              str w0,[x20,#104]
+              dsb sy
+          2:  b 2b
+          .ltorg
+          .balign 2048
+          vectors:
+          .rept 5
+              b unexpected
+              .space 124
+          .endr
+              b irq_handler
+              .space 124
+          .rept 10
+              b unexpected
+              .space 124
+          .endr
+          ASM
+          cp irq.S evidence/
+          for variant in full no_trigger no_gic masked; do
+            flags=()
+            case "$variant" in
+              no_trigger) flags=(--defsym OMIT_TRIGGER=1);;
+              no_gic) flags=(--defsym OMIT_GIC=1);;
+              masked) flags=(--defsym OMIT_UNMASK=1);;
+            esac
+            aarch64-linux-gnu-as -mcpu=cortex-a57 "${flags[@]}" irq.S -o "$variant.o"
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$variant.o" "$variant.bin"
+            aarch64-linux-gnu-objdump -d "$variant.o" > "evidence/$variant-disassembly.txt"
+            test "$(stat -c%s "$variant.bin")" -le 4096
+          done
+          sha256sum *.bin > evidence/input-sha256.txt
+      - name: R66 execute native GPU-generated interrupt at actual guest CPU vector
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          e=pathlib.Path("evidence");rows={}
+          for variant in ("full","no_trigger","no_gic","masked","no_car"):
+              sock=pathlib.Path("qmp.sock").resolve();sock.unlink(missing_ok=True)
+              a="full.bin" if variant=="no_car" else variant+".bin"
+              b="no-car.bin" if variant=="no_car" else "bpmp.bin"
+              argv=["./qemu","-M","tegrax1","-m","1024","-audio","driver=none","-nodefaults","-display","none","-serial","none","-monitor","none","-device","loader,file="+a+",addr=0x80010000,force-raw=on","-bootloader",b,"-qmp","unix:"+str(sock)+",server=on,wait=off"]
+              r={"argv":argv,"samples":[],"qmp":[],"pass":False}
+              with (e/(variant+"-stderr.txt")).open("wb") as err:
+                  p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err,start_new_session=True)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError("startup exit "+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile("rwb")
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError("QMP closed")
+                              z=json.loads(raw);r["qmp"].append({"recv":z});return z
+                          def cmd(op,args=None):
+                              ident="q"+str(len(r["qmp"]));v={"execute":op,"id":ident}
+                              if args is not None:v["arguments"]=args
+                              r["qmp"].append({"send":v});f.write((json.dumps(v)+"\n").encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get("id")==ident:
+                                      assert "return" in z,z
+                                      return z["return"]
+                                  assert "event" in z,z
+                          assert "QMP" in recv()
+                          cmd("qmp_capabilities")
+                          for delay in (.15,.2,.3,.7,1.0,1.0):
+                              time.sleep(delay)
+                              raw=cmd("human-monitor-command",{"command-line":"xp /27wx 0x8000a300"})
+                              w=[]
+                              for line in raw.splitlines():
+                                  if ":" in line:w.extend(int(v,16) for v in re.findall(r"0x([0-9a-fA-F]{1,8})\b",line.split(":",1)[1]))
+                              assert len(w)==27,raw
+                              r["samples"].append({"raw":raw,"words":w})
+                          cmd("stop")
+                          assert cmd("query-status")["running"] is False
+                          cmd("quit")
+                      r["exit"]=p.wait(timeout=5)
+                      w=r["samples"][-1]["words"]
+                      r.update(entered=w[0]==0x47505549,el3=w[1],el1=w[2],boot0=w[3],status_before=w[4],status_triggered=w[5],pending_before=w[6],armed=w[7]==0x41524d44,irq_count=w[8],iar=w[9],partial_clear=w[10],final_clear=w[11],enabled_bank=w[12],group_bank=w[13],status_after=w[14],pending_after=w[15],active_after=w[16],completed=w[17]==0x444f4e45,elr=w[18]|(w[19]<<32),spsr=w[20]|(w[21]<<32),exception=w[26])
+                      if variant=="no_car":ok=not r["entered"] and not r["completed"]
+                      else:
+                          ok=r["entered"] and r["el3"]==12 and r["el1"]==4 and r["boot0"]==0x12b000a1 and r["armed"] and not r["exception"] and r["status_before"]==0
+                          ok=ok and r["status_triggered"]==(0 if variant=="no_trigger" else 3)
+                          ok=ok and bool(r["group_bank"]&0x40000000)
+                          ok=ok and bool(r["enabled_bank"]&0x40000000)==(variant!="no_gic")
+                          if variant=="full":
+                              ok=ok and r["completed"] and r["irq_count"]==1 and r["iar"]==190 and r["partial_clear"]==2 and r["final_clear"]==0 and r["status_after"]==0 and not (r["pending_after"]&0x40000000) and not (r["active_after"]&0x40000000) and 0x80010000<=r["elr"]<0x80011000 and not (r["spsr"]&0x80)
+                          else:ok=ok and not r["completed"] and r["irq_count"]==0
+                      r["pass"]=bool(ok and r["exit"]==0)
+                  except Exception as x:r["error"]=repr(x)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              rows[variant]=r
+              print("R66",variant,json.dumps({k:v for k,v in r.items() if k not in ("argv","samples","qmp")},sort_keys=True),flush=True)
+          receipt={"schema":"cre.gpu.r66.native-el1-gpu-irq/1","profile":os.environ["PROFILE"],"profiles":rows,"actual_cpu_irq":rows["full"]["pass"],"stock_firmware":False,"linux_driver":False,"physical_equivalence":False}
+          (e/"r66-receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          raise SystemExit(0 if all(r["pass"] for r in rows.values()) else 1)
+          PY
+      - name: R67 compare original driver IRQ contract against bounded native register behavior
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,pathlib,re,os,subprocess,selectors
+          e=pathlib.Path("evidence");refs=pathlib.Path("refs")
+          def read(n):return (refs/n).read_text()
+          def body(s,n):
+              m=re.search(r"\b"+n+r"\([^)]*\)\s*\{",s)
+              assert m,n
+              start=m.end();depth=1
+              for i in range(start,len(s)):
+                  if s[i]=="{":depth+=1
+                  if s[i]=="}":
+                      depth-=1
+                      if depth==0:return s[start:i]
+              raise AssertionError(n+" unterminated")
+          def value(s,n):
+              m=re.search(r"\breturn\s+(0x[0-9a-fA-F]+|\d+)U?\s*;",body(s,n))
+              assert m,n
+              return int(m[1],0)
+          fifo=read("hw_fifo_gm20b.h");mc=read("hw_mc_gm20b.h")
+          assert "gk20a_fifo_isr(g);" in body(read("mc_gm20b.c"),"gm20b_mc_isr_stall")
+          assert "gk20a_fifo_nonstall_isr(g);" in body(read("mc_gm20b.c"),"gm20b_mc_isr_nonstall")
+          stall=body(read("fifo_gk20a.c"),"gk20a_fifo_isr");non=body(read("fifo_gk20a.c"),"gk20a_fifo_nonstall_isr")
+          assert "fifo_intr_0_runlist_event_pending_f()" in stall and "gk20a_fifo_handle_runlist_event(g)" in stall
+          assert "fifo_intr_0_channel_intr_pending_f()" in non and "fifo_intr_0_runlist_event_pending_f()" not in non
+          assert re.search(r"#define\s+NVGPU_MC_INTR_STALLING\s+0U",read("mc.h"))
+          assert re.search(r"#define\s+NVGPU_MC_INTR_NONSTALLING\s+1U",read("mc.h"))
+          assert re.search(r"return 0x00000100U \+ i\*4U;",body(mc,"mc_intr_r"))
+          offsets={"mc_stall":0x100,"mc_nonstall":0x104,"fifo_intr":value(fifo,"fifo_intr_0_r"),"runlist_status":value(fifo,"fifo_intr_runlist_r"),"driver_runlist_submit":value(fifo,"fifo_runlist_r"),"mc_en_stall":value(mc,"mc_intr_en_0_r"),"mc_en_nonstall":value(mc,"mc_intr_en_1_r"),"fifo_en":value(fifo,"fifo_intr_en_0_r"),"model_trigger":0x2638}
+          bits={"mc_pfifo":value(mc,"mc_intr_pfifo_pending_f"),"fifo_runlist":value(fifo,"fifo_intr_0_runlist_event_pending_f"),"fifo_channel":value(fifo,"fifo_intr_0_channel_intr_pending_f")}
+          assert offsets["driver_runlist_submit"]!=offsets["model_trigger"]
+          rows={}
+          for kind in ("model_trigger","driver_runlist_submit"):
+              argv=["./qemu","-M","tegrax1","-m","1024","-audio","driver=none","-nodefaults","-display","none","-serial","none","-monitor","none","-S","-qtest","stdio"]
+              events=[];r={"argv":argv,"events":events,"pass":False}
+              with (e/("r67-"+kind+"-stderr.txt")).open("wb") as err:
+                  p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,text=True,bufsize=1)
+                  try:
+                      def send(c):
+                          p.stdin.write(c+"\n");p.stdin.flush()
+                          with selectors.DefaultSelector() as sel:
+                              sel.register(p.stdout,selectors.EVENT_READ)
+                              if not sel.select(timeout=8):raise TimeoutError(c)
+                          v=p.stdout.readline().strip()
+                          events.append({"command":c,"response":v})
+                          assert v.startswith("OK"),v
+                          return v
+                      def rd(a):return int(send("readl %#x"%(0x57000000+a)).split()[1],16)
+                      def wr(a,v):assert send("writel %#x %#x"%(0x57000000+a,v))=="OK"
+                      def snapshot():return {n:rd(a) for n,a in offsets.items()}
+                      assert rd(0)==0x12b000a1
+                      r["before"]=snapshot()
+                      wr(offsets[kind],1)
+                      r["after"]=snapshot()
+                      wr(offsets["runlist_status"],1)
+                      r["after_clear"]=snapshot()
+                      r["pass"]=True
+                  except Exception as x:r["error"]=repr(x)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+              rows[kind]=r
+              print("R67",kind,json.dumps({k:v for k,v in r.items() if k not in ("argv","events")},sort_keys=True))
+          assert all(r["pass"] for r in rows.values())
+          assert rows["model_trigger"]["before"]["runlist_status"]==0 and rows["model_trigger"]["after"]["runlist_status"]==1 and rows["model_trigger"]["after_clear"]["runlist_status"]==0
+          actual=rows["model_trigger"]["after"]
+          result={"schema":"cre.gpu.r67.original-driver-irq-contract/1","profile":os.environ["PROFILE"],"offsets":offsets,"bits":bits,"driver_runlist_handler":"stall","driver_channel_handler":"nonstall","model_trigger_offset_differs":True,"model_trigger_driver_visible_runlist_bit":bool(actual["fifo_intr"]&bits["fifo_runlist"]),"model_trigger_driver_visible_mc_stall":bool(actual["mc_stall"]&bits["mc_pfifo"]),"rows":rows,"scope":"bounded synthetic register stimulus at two distinct offsets, no valid memory-backed runlist, no complete hardware semantics, no driver execution"}
+          (e/"r67-receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("DRIVER_CONTRACT",json.dumps({k:v for k,v in result.items() if k!="rows"},sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r66-r67-${{ matrix.profile }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
