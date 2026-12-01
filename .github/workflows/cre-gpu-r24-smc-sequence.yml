@@ -1,0 +1,229 @@
+name: CRE GPU R24 bounded native firmware-call sequence
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r24-smc-sequence.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate immutable remote memory-probe source without changing its branch
+        uses: actions/checkout@v4
+        with:
+          ref: 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          path: r13-source
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          test "$(git -C r13-source rev-parse HEAD)" = 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          test "$(git hash-object r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py)" = e5717b495c37ace4fe85bdc8162cba325548f538
+          test "$(git hash-object r13-source/qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(git hash-object qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S)" = 539ab224b49382639958db1bebdede98a8526a5c
+          test "$(git hash-object qualification/cre_gpu_r18/psci/diagnostic_monitor.S)" = 7657671bbcb1b6d4dddbe89b1973046079623d37
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r24/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r24/evidence/executing-source.txt"
+          git -C r13-source rev-parse HEAD > "$RUNNER_TEMP/r24/evidence/probe-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r24/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r24/bpmp.o" "$RUNNER_TEMP/r24/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r24/bpmp.o" > "$RUNNER_TEMP/r24/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r24/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r24/bpmp-no-car.o" "$RUNNER_TEMP/r24/bpmp-no-car.bin"
+          python3 - <<'PY'
+          import os,pathlib
+          src=pathlib.Path("qualification/cre_gpu_r18/psci/diagnostic_monitor.S").read_text()
+          init="    adr x9,vectors"
+          handler="smc_handler:\n    ldr x1,=0x8400a220"
+          assert src.count(init)==1 and src.count(handler)==1
+          src=src.replace(init,"    ldr x9,=0x8400a240\n    str wzr,[x9]\n"+init)
+          instrumentation="""smc_handler:
+              /* Test-only bounded trace. Preserve x4..x30 and original x0..x3.
+               * No new SMC effects or return behavior. EL3 IRQs masked.
+               * Trace data are fixture-only, not trusted firmware claims. */
+              msr tpidr_el3,x4
+              ldr x4,=0x8400a240
+              stp x5,x6,[x4,#16]
+              ldr w5,[x4]
+              cmp w5,#16
+              b.hs 91f
+              add x6,x4,#64
+              add x6,x6,x5,lsl #6
+              stp x0,x1,[x6]
+              stp x2,x3,[x6,#16]
+              mrs x5,elr_el3
+              str x5,[x6,#32]
+              ldr w5,[x4]
+              add w5,w5,#1
+              str w5,[x4]
+          91: ldp x5,x6,[x4,#16]
+              mrs x4,tpidr_el3
+              ldr x1,=0x8400a220"""
+          src=src.replace(handler,instrumentation)
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"r24"
+          (root/"evidence/trace-monitor.S").write_text(src)
+          PY
+          aarch64-linux-gnu-as -mcpu=cortex-a57 "$RUNNER_TEMP/r24/evidence/trace-monitor.S" \
+            -o "$RUNNER_TEMP/r24/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r24/entry.o" "$RUNNER_TEMP/r24/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 "$RUNNER_TEMP/r24/evidence/trace-monitor.S" \
+            -o "$RUNNER_TEMP/r24/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r24/entry-no-branch.o" "$RUNNER_TEMP/r24/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r24/entry.o" > "$RUNNER_TEMP/r24/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r24/entry-no-branch.o" > "$RUNNER_TEMP/r24/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r24/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r24/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/payload/Image | cut -d' ' -f1)" = f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5
+          test "$(sha256sum original/payload/board.dtb | cut -d' ' -f1)" = 15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/kernel.config
+          grep -q '^CONFIG_GK20A=m' original/kernel.config
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/payload/Image original/payload/board.dtb \
+            > "$RUNNER_TEMP/r24/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r24/evidence/original-driver-selection.txt"
+      - name: Derive diagnostic bootargs and verify matched source build
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r24/evidence"
+          test "$(sha256sum original/payload/nvgpu.ko | cut -d' ' -f1)" = 2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18
+          test -s original/System.map
+          test -s original/receipt.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open("original/receipt.json"))
+          assert r["matching_build"] and not r["module_loaded"]
+          assert r["files"]["Image"]["sha256"]=="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"
+          PY
+          cp original/payload/board.dtb "$e/diagnostic.dtb"
+          old="$(fdtget -t s original/payload/board.dtb /chosen bootargs 2>/dev/null || true)"
+          printf '%s\n' "$old" > "$e/original-bootargs.txt"
+          fdtput -t s "$e/diagnostic.dtb" /chosen bootargs "$old keep_bootcon nokaslr initcall_debug ignore_loglevel"
+          fdtget -t s "$e/diagnostic.dtb" /chosen bootargs > "$e/diagnostic-bootargs.txt"
+          dtc -q -I dtb -O dts -s original/payload/board.dtb | grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' > "$e/original-other.dts"
+          dtc -q -I dtb -O dts -s "$e/diagnostic.dtb" | grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' > "$e/derived-other.dts"
+          cmp "$e/original-other.dts" "$e/derived-other.dts"
+          sha256sum original/payload/board.dtb "$e/diagnostic.dtb" original/System.map > "$e/input-identities.txt"
+      - name: Execute exact matched kernel with unchanged query-only return policy and bounded trace
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r24/evidence"
+          probe=r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          python3 - "$probe" "$e/diagnostic.dtb" <<'PY'
+          import hashlib,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          d=pathlib.Path(sys.argv[2])
+          s=p.read_text()
+          replacements=[
+            ('LINUX_SHA="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4"','LINUX_SHA="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"'),
+            ('B01_DTB_SHA="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"','B01_DTB_SHA="'+hashlib.sha256(d.read_bytes()).hexdigest()+'"'),
+            ('for seconds in (.2,.6,1.4,3.0):','for seconds in ((.2,.6,1.4,3.0,5.0,8.0) if mode=="full" else (.2,.6,1.4,3.0)):'),
+            ('"at_seconds":seconds,"physical_memory":observed,','"at_seconds":seconds,"physical_memory":observed,"smc_count":read_pa(stream,0x8400a220),"trace_count":read_pa(stream,0x8400a240),"last_result":read_pa(stream,0x8400a238),"trace_raw":qmp_command(stream,{"execute":"human-monitor-command","arguments":{"command-line":"xp /256wx 0x8400a280"}}),')
+          ]
+          for a,b in replacements:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
+          cp "$probe" "$e/derived-probe.py"
+          python3 "$probe" \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --kernel "$GITHUB_WORKSPACE/original/payload/Image" \
+            --dtb "$e/diagnostic.dtb" \
+            --bpmp "$RUNNER_TEMP/r24/bpmp.bin" \
+            --bpmp-no-car "$RUNNER_TEMP/r24/bpmp-no-car.bin" \
+            --trampoline "$RUNNER_TEMP/r24/entry.bin" \
+            --trampoline-no-branch "$RUNNER_TEMP/r24/entry-no-branch.bin" \
+            --ram-mib 2048 --out "$e/guest"
+      - name: Independently decode source-bound raw SMC sequence and refusal controls
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import bisect,hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r24/evidence"
+          p=e/"guest"
+          d=json.loads((p/"original-l4t49-handoff.json").read_text())
+          assert d["original_kernel_sha256"]=="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"
+          assert d["source_built_kernel_staged_and_entry_handoff_qualified"] and d["qemu_ram_mib"]==2048
+          assert d["original_board_dtb_sha256"]==hashlib.sha256((e/"diagnostic.dtb").read_bytes()).hexdigest()
+          cases={v["mode"]:v for v in d["results"]}
+          assert all(not (p/f"{v}-uart.txt").read_bytes() for v in ("no_car","no_branch"))
+          for k in ("no_car","no_branch"):
+              assert all(x["trace_count"]["word"]==0 and x["smc_count"]["word"]==0 for x in cases[k]["observations"])
+          samples=cases["full"]["observations"]
+          final=samples[-1]
+          count=final["trace_count"]["word"]
+          assert isinstance(count,int) and 1<=count<=16
+          assert count==final["smc_count"]["word"]
+          words=[]
+          for line in final["trace_raw"].splitlines():
+              if ":" in line:
+                  words.extend(int(v,16) for v in re.findall(r"0x([0-9a-fA-F]{1,8})\b",line.split(":",1)[1]))
+          assert len(words)==256,len(words)
+          symbols=sorted((int(f[0],16),f[2]) for line in pathlib.Path("original/System.map").read_text().splitlines() if len(f:=line.split())==3 and f[1] in ("t","T","w","W"))
+          addresses=[v[0] for v in symbols]
+          rows=[]
+          for i in range(count):
+              x=words[i*16:(i+1)*16]
+              reg=[x[j]|(x[j+1]<<32) for j in (0,2,4,6,8)]
+              pc=reg[4]
+              candidate=None
+              if addresses[0]<=pc<=addresses[-1]:
+                  k=bisect.bisect_right(addresses,pc)-1
+                  candidate={"symbol":symbols[k][1],"offset":pc-addresses[k]}
+              rows.append({"sequence":i,"function":hex(reg[0]),"args":[hex(v) for v in reg[1:4]],"return_pc":hex(pc),"nearest_text_symbol_unconfirmed":candidate})
+          assert rows[0]["function"]=="0x84000000"
+          assert final["last_result"]["word"]==0xffffffff
+          raw=(p/"full-uart.txt").read_bytes()
+          assert b"Linux version 4.9." in raw
+          result={"schema":"cre.gpu.r24.bounded-smc-trace/1","calls":rows,"trace_count":count,"last_result_raw":final["last_result"]["word"],"uart_bytes":len(raw),"last_uart_lines":raw.decode(errors="replace").splitlines()[-12:],"new_firmware_operations":False,"root_cause_confirmed":False,"full_boot_qualified":False,"driver_initialized":False}
+          (e/"smc-sequence.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_SMC_SEQUENCE",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain original raw bounded trace and derived monitor source
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r24-native-smc-sequence
+          path: ${{ runner.temp }}/r24/evidence/
+          retention-days: 7
+          if-no-files-found: warn
