@@ -10,7 +10,7 @@
 .global _start
 .type _start, %function
 _start:
-    ldr x8, =0x8000a210
+    ldr x8, =0x8400a210
     ldr w9, =0xe3a0b001
     str w9, [x8]
 
