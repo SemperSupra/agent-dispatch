@@ -1,0 +1,54 @@
+name: Native descriptor admission experiment
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-descriptor-admission.yml'
+      - 'qualification/cre/descriptor_admission/**'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run fixed synthetic native fixture
+        run: |
+          set -euo pipefail
+          python3 qualification/cre/descriptor_admission/exercise.py --output "$RUNNER_TEMP/descriptor-admission.json"
+      - name: Audit receipt and independent byte outcomes
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          p = Path(os.environ['RUNNER_TEMP']) / 'descriptor-admission.json'
+          r = json.loads(p.read_bytes())
+          assert r['status'] == 'PASS_FIXED_EXPERIMENT'
+          assert r['checkout'] == subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          assert r['run'] == os.environ['GITHUB_RUN_ID'] and r['attempt'] == os.environ['GITHUB_RUN_ATTEMPT']
+          assert r['source_sha256'] == hashlib.sha256(Path('qualification/cre/descriptor_admission/exercise.py').read_bytes()).hexdigest()
+          arms = {'closed', 'readonly', 'writable_counterexample'}
+          rows = r['rows']
+          assert len(rows) == 9 and {(v['block'],v['arm']) for v in rows} == {(i,a) for i in range(3) for a in arms}
+          for v in rows:
+              negative = v['arm'] == 'writable_counterexample'
+              assert v['status'] == ('EXPECTED_COUNTEREXAMPLE' if negative else 'PASS')
+              assert v['exit'] == 0 and v['child']['abi'] >= 3 and v['child']['open_errno'] == 13
+              assert v['child']['descriptor_access'] == {'closed':-1,'readonly':0,'writable_counterexample':1}[v['arm']]
+              assert (v['child']['write_n'],v['child']['write_errno']) == ((1,0) if negative else (-1,9))
+              assert bytes.fromhex(v['protected_bytes']) == (b'Xrotected' if negative else b'protected')
+              assert bytes.fromhex(v['allowed_bytes']) == b'Yllowed' and bytes.fromhex(v['sentinel_bytes']) == b'sentinel'
+              assert len(v['checks']) == 6 and all(x is True for x in v['checks'].values())
+          print('54 expected native checks; 6 safe arms, 3 intentional counterexamples; receipt consistency PASS')
+          PY
+      - name: Retain receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: descriptor-admission
+          path: ${{ runner.temp }}/descriptor-admission.json
+          if-no-files-found: warn
+          retention-days: 7
