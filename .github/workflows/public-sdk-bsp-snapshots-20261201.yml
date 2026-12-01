@@ -1,4 +1,4 @@
-name: Public SDK and BSP source snapshots
+name: Public SDK exact raw Git blob correction
 on:
   pull_request:
     paths:
@@ -13,21 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: meta-vr-os-sdk-samples
-            repository: meta-quest/Meta-VR-OS-SDK-Samples
-            pin: 7ba43951b5dbcb91b91f38e282100ac219a10e88
-            license_file: LICENSE
-            license_blob: b93be90515ccd0b9daedaa589e42bf5929693f1f
-          - id: qualcomm-meta-qcom
-            repository: qualcomm-linux/meta-qcom
-            pin: 42caf3e91f9d815c759d6501fe110eae910431dd
-            license_file: COPYING.MIT
-            license_blob: fb950dc69feb8afa93493747f33d6e1c02659b55
-          - id: qualcomm-meta-qcom-distro
-            repository: qualcomm-linux/meta-qcom-distro
-            pin: d3e7c43d5c30732d7c5baf7187233caa4f7b87bd
-            license_file: COPYING.MIT
-            license_blob: fb950dc69feb8afa93493747f33d6e1c02659b55
           - id: khronos-openxr-sdk-source
             repository: KhronosGroup/OpenXR-SDK-Source
             pin: 040046ba7934bf01265b6e95b8a2bd674a2f20f9
@@ -54,7 +39,37 @@ jobs:
           git -C upstream ls-tree -r --full-tree HEAD > out/source-tree.txt
           git -C upstream ls-tree -rz --full-tree HEAD > out/source-tree.bin
           cp "upstream/$LICENSE_FILE" out/upstream-license.txt
-          git -C upstream archive --format=tar --prefix=source/ HEAD | gzip -n > out/source.tar.gz
+          # git archive can apply attributes and line-ending transformations.
+          # Reconstruct the source snapshot from canonical blob bytes, never worktree bytes.
+          python3 - <<'PY'
+          import gzip,hashlib,io,pathlib,subprocess,tarfile
+          o=pathlib.Path('out')
+          rows=[]
+          for entry in (o/'source-tree.bin').read_bytes().split(b'\0'):
+              if not entry:continue
+              meta,raw=entry.split(b'\t',1)
+              mode,kind,oid=meta.decode().split()
+              if kind=='commit':continue
+              assert kind=='blob'
+              p=raw.decode('utf-8','surrogateescape')
+              assert not p.startswith('/') and '..' not in pathlib.PurePosixPath(p).parts
+              rows.append((p,mode,oid))
+          with (o/'source.tar.gz').open('wb') as target,gzip.GzipFile(fileobj=target,filename='',mtime=0) as gz,tarfile.open(fileobj=gz,mode='w|',format=tarfile.PAX_FORMAT) as t:
+              for p,mode,oid in rows:
+                  data=subprocess.check_output(['git','-C','upstream','cat-file','blob',oid])
+                  assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==oid
+                  info=tarfile.TarInfo('source/'+p)
+                  info.mtime=0;info.uid=0;info.gid=0
+                  if mode=='120000':
+                      info.type=tarfile.SYMTYPE
+                      info.linkname=data.decode('utf-8','surrogateescape')
+                      info.mode=0o777
+                      t.addfile(info)
+                  else:
+                      assert mode in ('100644','100755'),mode
+                      info.mode=int(mode[-3:],8);info.size=len(data)
+                      t.addfile(info,io.BytesIO(data))
+          PY
           sha256sum out/source.tar.gz > out/source-archive.sha256
           python3 - <<'PY'
           import hashlib,json,os,pathlib,tarfile
