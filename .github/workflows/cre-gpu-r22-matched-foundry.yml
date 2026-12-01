@@ -1,0 +1,88 @@
+name: CRE GPU R22 existing Foundry adoption of matched original kernel DTB module
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r22-matched-foundry.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-content-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact previously qualified GPL matched-build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: matched
+      - name: Reuse immutable existing source-adoption adapter
+        uses: actions/checkout@v4
+        with:
+          ref: b898d61af35c840c8ce5959e915422f14f029413
+          path: adapter-source
+          persist-credentials: false
+      - name: Acquire exact existing public Foundry CLI
+        uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/model-artifact-foundry
+          ref: 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          path: foundry
+          persist-credentials: false
+      - name: Independently pin adapter and adopt three actual already-authorized source-built binaries
+        run: |
+          set -euo pipefail
+          test "$(git -C adapter-source rev-parse HEAD)" = b898d61af35c840c8ce5959e915422f14f029413
+          test "$(git hash-object adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py)" = a5d8ebdaa2d4bd2cd87572f39440121ff60eb98f
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test "$(git hash-object foundry/tools/adopt_local_artifact.py)" = edcf527f567759f03725af2db86a0b8d00702418
+          mkdir -p "$RUNNER_TEMP/r22/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r22/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,importlib.util,json,os,pathlib,sys
+          spec=importlib.util.spec_from_file_location("existing_adapter","adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py")
+          a=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(a)
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r22/evidence"
+          rev="6944a5ce1dae5947ff24ada6b6592d9e3062d38c"
+          r=json.loads(pathlib.Path("matched/receipt.json").read_text())
+          assert r["matching_build"] and r["source_revision"]==rev
+          rows={
+              "kernel":("kernel/linux/jetson-nano/l4t49-r16-matched","Image",37967880,"f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5","COPYING"),
+              "dtb":("dtb/linux/jetson-nano-b01/l4t49-r16-matched","board.dtb",237180,"15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd","nvidia/platform/t210/porg/kernel-dts/tegra210-p3448-0000-p3449-0000-b00.dts"),
+              "module":("driver/nvgpu/jetson-nano/l4t49-r16-matched","nvgpu.ko",80053264,"2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18","nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c"),
+          }
+          records={}
+          for kind,(logical,name,size,digest,license_path) in rows.items():
+              assert r["files"][name]=={"bytes":size,"sha256":digest}
+              a.INPUTS[kind]={"logical_id":logical,"source_repository":"OE4T/linux-tegra-4.9","source_revision":rev,"filename":name,"sha256":digest,"size":size,"source_run_id":46579696444,"license":"Source-built Linux GPL; source-specific rights evidence, no automatic redistribution approval","license_ref":"https://github.com/OE4T/linux-tegra-4.9/blob/"+rev+"/"+license_path}
+              sys.argv=["existing-adapter","--kind",kind,"--input","matched/payload","--foundry","foundry","--out",str(e/kind)]
+              a.main()
+              rec=json.loads((e/kind/"maf-identity.json").read_text())
+              identity=json.loads((e/kind/"foundry-adoption.json").read_text())
+              assert rec["pass"] and rec["repeat_adoption_byte_identical"]
+              assert not rec["artifact_promoted_or_approved"] and not rec["selected_for_production"]
+              assert identity["files"]==[{"path":name,"size_bytes":size,"sha256":digest}]
+              assert identity["redistribution"]["public_publish_allowed"] is False
+              material={"schema_version":1,"logical_id":identity["logical_id"],"upstream":identity["upstream"],"files":identity["files"]}
+              expected="sha256:"+hashlib.sha256(json.dumps(material,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+              assert identity["artifact_identity"]["digest"]==rec["foundry_digest"]==expected
+              records[kind]={"logical_id":logical,"manifest_digest":expected,"raw_sha256":digest,"size":size}
+          assert len({x["manifest_digest"] for x in records.values()})==3
+          result={"schema":"cre.gpu.r22.matched-build-foundry/1","source_run":46579696444,"source_artifact":15454779364,"source_revision":rev,"records":records,"state":"VERIFIED_LOCAL_CANDIDATE_NOT_APPROVED","durable_payload_custody":False,"production_selection":False,"module_loaded":False}
+          (e/"matched-foundry-receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("MATCHED_FOUNDry_CONTENT_MANIFESTS",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain only identity records and evidence, no binary payload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r22-matched-unapproved-foundry-identities
+          path: ${{ runner.temp }}/r22/evidence/
+          retention-days: 7
+          if-no-files-found: warn
