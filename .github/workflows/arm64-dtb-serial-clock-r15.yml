@@ -11,64 +11,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Materialize exact previously built emulator
+      - name: Verify and reuse exact relocated ELF and emulator bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p out
-          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15499557210/zip" -o prior.zip
-          echo '7fef13e4f6f848aa9d9ca701cb47dc6c713e38fc36b748895c22e77d2c4fa4f4  prior.zip' | sha256sum -c
-          unzip -q prior.zip qemu-system-aarch64 -d out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15518970405/zip" -o prior.zip
+          echo '170ac65d5ef038dfafdc9fd46d0b5f845213de433709f5335bd79e5a572ac14e  prior.zip' | sha256sum -c
+          unzip -q prior.zip qemu-system-aarch64 clock-1000000.elf clock-2000000.elf clock.S clock-1000000.disasm clock-2000000.disasm -d out
           echo 'c2d7a74251ece8f34d825ccf120118032872305689dcfee467c8ac9682ea93e3  out/qemu-system-aarch64' | sha256sum -c
+          echo '0e307bb55c4a4b0f1724a0ddeb1e9d16a986e69bcf820ebb55737c7af52cb336  out/clock-1000000.elf' | sha256sum -c
+          echo '3eecb1929c7ac79ce83cb5447a3bfb1e1b14ae1815e512f6e76105ea6d441cae  out/clock-2000000.elf' | sha256sum -c
           chmod 755 out/qemu-system-aarch64
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
-      - name: Assemble original instruction-count timing probe
-        run: |
-          set -euo pipefail
-          cat > out/clock.S <<'EOF'
-          // SPDX-License-Identifier: MIT
-          .text
-          .global _start
-          _start:
-            ldr x19,=0x40400000
-            ldr x20,=0x17420000
-            ldr x21,=0x17421000
-            mov w0,#0x25
-            str w0,[x20,#0x40]
-            mrs x0,cntfrq_el0
-            str x0,[x19,#8]
-            ldr w0,[x21,#0x10]
-            str x0,[x19,#16]
-            ldr x22,=ITERATIONS
-            str x22,[x19,#24]
-            mrs x0,cntpct_el0
-            str x0,[x19,#32]
-            ldr w0,[x21,#0]
-            str x0,[x19,#40]
-          loop:
-            subs x22,x22,#1
-            b.ne loop
-            ldr w0,[x21,#0]
-            str x0,[x19,#48]
-            mrs x0,cntpct_el0
-            str x0,[x19,#56]
-            ldr x0,=0x52445445434c4b31
-            str x0,[x19]
-          done:
-            b done
-          EOF
-          for n in 1000000 2000000; do
-            aarch64-linux-gnu-as --defsym ITERATIONS=$n out/clock.S -o out/clock-$n.o
-            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/clock-$n.o -o out/clock-$n.elf
-            aarch64-linux-gnu-objdump -d out/clock-$n.elf > out/clock-$n.disasm
-          done
-          sha256sum out/*.elf > out/elf.sha256
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
       - name: Measure counter against fixed TCG instruction-count interval
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          cat > out/probe.py <<'PY'
           import os,json,pathlib,socket,struct,subprocess,time
           o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve());rows=[]
           for name,n in [('short',1000000),('long',2000000),('repeat',2000000)]:
@@ -115,22 +76,25 @@ jobs:
                           r['pass']=magic==0x52445445434c4b31 and cpu_freq==mmio_freq==19200000 and it==n and (r['observed_approximation'] or r['observed_nominal'])
                           cmd('quit')
                       r['exit']=p.wait(timeout=5);r['pass']=r['pass'] and r['exit']==0
-                  except Exception as e:r.update(error=repr(e),**{'pass':False})
-              r['stderr']=(o/(name+'.stderr')).read_text(errors='replace')[-4000:]
+                  except Exception as e:
+                      r.update(error=repr(e),**{'pass':False})
                   finally:
                       if p.poll() is None:p.terminate()
                       try:p.wait(timeout=4)
                       except subprocess.TimeoutExpired:p.kill();p.wait()
                       sock.unlink(missing_ok=True)
+              r['stderr']=(o/(name+'.stderr')).read_text(errors='replace')[-4000:]
               (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
               rows.append(r);print(r,flush=True)
           (o/'clock-results.json').write_text(json.dumps({'scope':'TCG icount shift=0 guest loop comparison, not calibrated physical or wall-clock timing. Eight-tick allowance for surrounding instructions and observation granularity. PASS means classifiable observation, not exact-rate qualification.','cases':rows},indent=2)+'\n')
           raise SystemExit(0 if all(r.get('pass') for r in rows) else 1)
           PY
+          python3 -m py_compile out/probe.py
+          python3 out/probe.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: arm64-clock-rate-replay-r15
+          name: arm64-clock-rate-exact-replay-r15
           path: out/
           retention-days: 7
           if-no-files-found: error
