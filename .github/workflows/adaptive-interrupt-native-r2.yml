@@ -1,0 +1,387 @@
+name: Native adaptive interrupt witness measurement R2
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/adaptive-interrupt-native-r2.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [0, 1, 2]
+    env:
+      REPEAT: ${{ matrix.repeat }}
+    steps:
+      - name: Materialize exact native-GIC emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out emulator
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15447727247/zip" -o emulator.zip
+          echo '368071bc825611dab77321d68764880c24cbd1a59b09219a00d65f8c8165601a  emulator.zip' | sha256sum -c
+          unzip -q emulator.zip qemu-system-aarch64 -d emulator
+          echo '107398700c3a2429c378d7b4398c206e2f73c4c80eb42e034e0ada965773669b  emulator/qemu-system-aarch64' | sha256sum -c
+          chmod 755 emulator/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
+          emulator/qemu-system-aarch64 --version > out/qemu-version.txt
+      - name: Assemble bounded bare-metal timer and IRQ vector fixture
+        run: |
+          set -euo pipefail
+          cat > out/irq-timer.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          // Original synthetic fixture. No vendor firmware or identity override.
+          .section .text
+          .global _start
+          _start:
+            ldr x19,=0x40400000
+            mrs x0, CurrentEL
+            str x0,[x19,#8]
+            cmp x0,#8
+            b.ne unexpected
+            msr daifset,#0xf
+            msr SPSel,#1
+            ldr x0,=0x40300000
+            mov sp,x0
+            adr x0,vectors
+            msr VBAR_EL2,x0
+            ldr x0,=0x80000010
+            msr HCR_EL2,x0
+            isb
+            mov x0,#0xf
+            msr ICC_SRE_EL2,x0
+            isb
+            mov x0,#7
+            msr ICC_SRE_EL1,x0
+            isb
+            mov x0,#0xff
+            msr ICC_PMR_EL1,x0
+            msr ICC_CTLR_EL1,xzr
+            mov x0,#1
+            msr ICC_IGRPEN1_EL1,x0
+            isb
+            ldr x20,=GIC_BASE
+            ldr x21,=REDIST_BASE
+            ldr w0,[x21,#0x14]
+            bic w0,w0,#2
+            str w0,[x21,#0x14]
+          1:
+            ldr w0,[x21,#0x14]
+            tbnz w0,#2,1b
+            ldr w0,[x20,#4]
+            str x0,[x19,#16]
+            ldr x0,=IRQ_ID
+            str x0,[x19,#24]
+            ldr x0,=GIC_BASE+0x80+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x400+IRQ_ID
+            mov w1,#0x80
+            strb w1,[x0]
+            ldr x0,=GIC_BASE+0x6000+8*IRQ_ID
+            str xzr,[x0]
+            ldr x0,=GIC_BASE+0x180+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x280+4*(IRQ_ID/32)
+            str w1,[x0]
+          .if ENABLE_IRQ
+            ldr x0,=GIC_BASE+0x100+4*(IRQ_ID/32)
+            str w1,[x0]
+          .endif
+            mov w0,#2
+            str w0,[x20]
+            dsb sy
+            isb
+            msr daifclr,#2
+            // Level-high SPMI latch -> PDC -> GIC. Guest programs all gates.
+            ldr x0,=GIC_BASE+0xc00+4*(IRQ_ID/16)
+            ldr w1,[x0]
+            bic w1,w1,#(3<<(2*(IRQ_ID%16)))
+            str w1,[x0]
+            ldr x0,=0x0b220110+4*PDC_PIN
+            mov w1,#4
+            str w1,[x0]
+            ldr x0,=0x0b220010+4*(PDC_PIN/32)
+            ldr w1,=PDC_ENABLE*(1<<(PDC_PIN%32))
+            str w1,[x0]
+            ldr x0,=0x0c500100+0x1000*APID
+            mov w1,#ARB_ENABLE
+            str w1,[x0]
+            dsb sy
+            ldr x0,=0x5244544557444341
+            str x0,[x19,#104]
+            dsb sy
+            // Wait for external GPIO injection and independent host observation.
+          5:
+            ldr x0,[x19,#112]
+            cbz x0,5b
+            // Bounded timer wait, IRQ masked at the timer itself.
+            mrs x0,CNTFRQ_EL0
+            str x0,[x19,#32]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#40]
+            mov x0,#10000
+            msr CNTHP_TVAL_EL2,x0
+            mov x0,#3
+            msr CNTHP_CTL_EL2,x0
+            isb
+          2:
+            mrs x0,CNTHP_CTL_EL2
+            tbz x0,#2,2b
+            str x0,[x19,#48]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#56]
+            msr CNTHP_CTL_EL2,xzr
+            msr daifset,#2
+            ldr x0,=GIC_BASE+0x200+4*(IRQ_ID/32)
+            ldr w1,[x0]
+            str x1,[x19,#80]
+            ldr x0,=0x5244544549525131
+            str x0,[x19]
+            dsb sy
+          3:
+            wfe
+            b 3b
+          irq:
+            stp x0,x1,[sp,#-32]!
+            str x2,[sp,#16]
+            mrs x0,ICC_IAR1_EL1
+            str x0,[x19,#64]
+            ldr x1,[x19,#72]
+            add x1,x1,#1
+            str x1,[x19,#72]
+            // Clear actual arbiter latch before EOI. Verify readback after.
+            ldr x1,=0x0c500108+0x1000*APID
+            mov w2,#1
+            str w2,[x1]
+            dsb sy
+            msr ICC_EOIR1_EL1,x0
+            isb
+            ldr x2,[sp,#16]
+            ldp x0,x1,[sp],#32
+            eret
+          unexpected:
+            mrs x0,ESR_EL2
+            str x0,[x19,#88]
+            mrs x0,ELR_EL2
+            str x0,[x19,#96]
+            ldr x0,=0x4241444558434550
+            str x0,[x19]
+            dsb sy
+          4:
+            wfe
+            b 4b
+          .balign 2048
+          vectors:
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            .rept 8
+            b unexpected
+            .balign 128
+            .endr
+            .ltorg
+          EOF
+          for variant in bus0 bus1 arb-off pdc-off gic-off arb-pdc-off arb-gic-off pdc-gic-off all-off; do
+            enable=1; pdc=1; arb=1; apid=0; pin=1; id=513
+            if [ "$variant" = bus1 ]; then apid=32; pin=3; id=515; fi
+            if [ "$variant" = arb-off ]; then arb=0; fi
+            if [ "$variant" = pdc-off ]; then pdc=0; fi
+            if [ "$variant" = gic-off ]; then enable=0; fi
+            case "$variant" in
+              arb-pdc-off) arb=0; pdc=0 ;;
+              arb-gic-off) arb=0; enable=0 ;;
+              pdc-gic-off) pdc=0; enable=0 ;;
+              all-off) arb=0; pdc=0; enable=0 ;;
+            esac
+            aarch64-linux-gnu-as -march=armv8-a --defsym GIC_BASE=0x17200000 --defsym REDIST_BASE=0x17260000 --defsym IRQ_ID="$id" --defsym ENABLE_IRQ="$enable" --defsym PDC_ENABLE="$pdc" --defsym ARB_ENABLE="$arb" --defsym APID="$apid" --defsym PDC_PIN="$pin" out/irq-timer.S -o out/"$variant".o
+            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/"$variant".o -o out/"$variant".elf
+            aarch64-linux-gnu-objdump -d out/"$variant".elf > out/"$variant".disassembly
+          done
+      - name: Measure actual paused native witness acquisition
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,resource,socket,statistics,struct,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('emulator/qemu-system-aarch64').resolve())
+          keys=['magic','CurrentEL','gic_typer','requested_intid','cntfrq','before','timer_ctl','after','observed_intid','irq_count','pending','esr','elr','armed','release','reserved']
+          rows=[]
+          repeat=int(os.environ['REPEAT'])
+          fixtures=[('bus0','bus0',0,1,513,True,True,True),('bus1','bus1',32,3,515,True,True,True),('bus1-repeat','bus1',32,3,515,True,True,True),('arb-off','arb-off',0,1,513,False,True,True),('pdc-off','pdc-off',0,1,513,True,False,True),('gic-off','gic-off',0,1,513,True,True,False),
+                    ('arb-pdc-off','arb-pdc-off',0,1,513,False,False,True),('arb-gic-off','arb-gic-off',0,1,513,False,True,False),('pdc-gic-off','pdc-gic-off',0,1,513,True,False,False),('all-off','all-off',0,1,513,False,False,False)]
+          # Interleave paired cases and alternate the first strategy within each runner.
+          order=[(mode,*case) for i,case in enumerate(fixtures) for mode in (('full','adaptive') if (repeat+i)%2==0 else ('adaptive','full'))]
+          def cpu_children():
+              r=resource.getrusage(resource.RUSAGE_CHILDREN)
+              return int((r.ru_utime+r.ru_stime)*1e9)
+          def rss_sample(pid):
+              d={}
+              for line in pathlib.Path('/proc/'+str(pid)+'/status').read_text().splitlines():
+                  if line.startswith(('VmRSS:','VmHWM:')):d[line.split(':')[0]]=int(line.split()[1])
+              assert set(d)=={'VmRSS','VmHWM'},d
+              return d
+          for mode,fixture,variant,apid,pin,irq,arb_en,pdc_en,gic_en in order:
+              name=mode+'-'+fixture
+              started=time.monotonic_ns();cpu_start=cpu_children()
+              env=os.environ.copy()
+              env.pop('RDTE_EUREKA_AFFINITY',None)
+              env.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1')
+              sock=pathlib.Path('irq-'+name+'.sock');qt=pathlib.Path('qt-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a76,cntfrq=19200000','-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-qtest','unix:'+str(qt)+',server=on,wait=off','-device','loader,file=out/'+variant+'.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'fixture':fixture,'mode':mode,'repeat':repeat,'argv':args,'apid':apid,'pdc_pin':pin,'intid':irq,'arb_enabled':arb_en,'pdc_enabled':pdc_en,'gic_enabled':gic_en}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists() and qt.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as t:
+                          s.settimeout(6);t.settimeout(6);s.connect(str(sock));t.connect(str(qt));f=s.makefile('rwb');g=t.makefile('rwb')
+                          def log(channel,d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'channel':channel,'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('qmp','recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('qmp','send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          def test(req):
+                              log('qtest','send',req);g.write((req+'\n').encode());g.flush()
+                              while True:
+                                  raw=g.readline()
+                                  if not raw:raise EOFError('QTest disconnected')
+                                  msg=raw.decode().strip();log('qtest','recv',msg)
+                                  if msg.startswith('IRQ '):continue
+                                  assert msg.startswith('OK'),msg
+                                  return msg.split()
+                          def read(addr):return int(test('readl '+hex(addr))[1],16)
+                          def save(label):
+                              dest=(o/(name+'.'+label+'.bin')).resolve()
+                              cmd('pmemsave',{'val':0x40400000,'size':128,'filename':str(dest)})
+                              return dict(zip(keys,struct.unpack('<16Q',dest.read_bytes())))
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          for _ in range(8):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              pre=save('before')
+                              if pre['armed']==0x5244544557444341 or pre['magic']==0x4241444558434550:break
+                          r['before']=pre
+                          assert pre['armed']==0x5244544557444341 and pre['irq_count']==0 and pre['magic']==0,pre
+                          assert read(0x0c400000)==0x70000000
+                          assert read(0x0b220110+4*pin)==4
+                          mask=1<<(irq%32);pend=0x17200200+4*(irq//32)
+                          base=0x0c500000+0x1000*apid
+                          assert read(base+0x104)==0
+                          assert read(pend)&mask==0
+                          for level in (0,1,0):test('set_irq_in /machine/rdte-spmi unnamed-gpio-in '+str(apid)+' '+str(level))
+                          r['pending_after_external_pulse']=bool(read(pend)&mask)
+                          assert read(base+0x104)==1
+                          assert r['pending_after_external_pulse']==(arb_en and pdc_en)
+                          test('writeq 0x40400070 0x1')
+                          for _ in range(8):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              vals=save('after')
+                              if vals['magic'] in (0x5244544549525131,0x4241444558434550):break
+                          r['after']=vals
+                          delivered=arb_en and pdc_en and gic_en
+                          r['done']=vals['magic']==0x5244544549525131 and vals['CurrentEL']==8
+                          r['latch_after']=read(base+0x104)
+                          r['irq_pass']=vals['requested_intid']==irq and (vals['irq_count']==1 and vals['observed_intid']==irq and not vals['pending']&mask and r['latch_after']==0 if delivered else vals['irq_count']==0 and bool(vals['pending']&mask)==(arb_en and pdc_en) and r['latch_after']==1)
+                          # Same paused guest phase, identical common witnesses above.
+                          # Gate reads below are the only strategy-dependent native requests.
+                          r['rss_before_kib']=rss_sample(p.pid)
+                          selected=[]
+                          def gate(key):
+                              addr,bit={'arb':(base+0x100,1),'pdc':(0x0b220010+4*(pin//32),1<<(pin%32)),'gic':(0x17200100+4*(irq//32),mask)}[key]
+                              start=time.monotonic_ns();value=read(addr);elapsed=time.monotonic_ns()-start
+                              selected.append({'gate':key,'address':addr,'value':value,'enabled':bool(value&bit),'latency_ns':elapsed})
+                              return bool(value&bit)
+                          t0=time.monotonic_ns();ct0=time.thread_time_ns()
+                          pending=r['pending_after_external_pulse'];count=vals['irq_count']
+                          verdict='UNKNOWN'
+                          if mode=='full':
+                              a,b,c=gate('arb'),gate('pdc'),gate('gic')
+                              if pending==(a and b) and bool(count)==(a and b and c):
+                                  verdict='DELIVERED' if count else 'ARBITER_BLOCK' if not a else 'PDC_BLOCK' if not b else 'GIC_BLOCK'
+                          elif count==1 and pending:
+                              verdict='DELIVERED'
+                          elif count==0:
+                              if pending:
+                                  if gate('gic') is False:verdict='GIC_BLOCK'
+                              else:
+                                  if gate('arb') is False:verdict='ARBITER_BLOCK'
+                                  elif gate('pdc') is False:verdict='PDC_BLOCK'
+                          r['selection_wall_ns']=time.monotonic_ns()-t0
+                          r['selection_thread_cpu_ns']=time.thread_time_ns()-ct0
+                          r['gate_reads']=selected
+                          r['rss_after_kib']=rss_sample(p.pid)
+                          expected='DELIVERED' if delivered else 'ARBITER_BLOCK' if not arb_en else 'PDC_BLOCK' if not pdc_en else 'GIC_BLOCK'
+                          r['verdict']=verdict;r['expected']=expected
+                          truth={'arb':arb_en,'pdc':pdc_en,'gic':gic_en}
+                          r['selection_pass']=verdict==expected and all(x['enabled']==truth[x['gate']] for x in selected)
+                          # Diagnostic verdict does not authorize any additional actuation.
+                          (o/(name+'.registers.txt')).write_text(cmd('human-monitor-command',{'command-line':'info registers'}))
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for path in (sock,qt):path.unlink(missing_ok=True)
+              r['child_cpu_ns']=cpu_children()-cpu_start;r['case_wall_ns']=time.monotonic_ns()-started
+              r['pass']=r.get('exit')==0 and r.get('done') is True and bool(r.get('irq_pass')) and r.get('selection_pass') is True
+              (o/(name+'.qmp-qtest.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          summary={}
+          for mode in ('full','adaptive'):
+              cohort=[r for r in rows if r['mode']==mode]
+              good=[r for r in cohort if r['pass']]
+              summary[mode]={'passed':len(good),'cases':len(cohort),'upstream_reads':sum(len(r.get('gate_reads',[])) for r in good),
+                             'selection_wall_median_ns':statistics.median([r['selection_wall_ns'] for r in good]) if good else None,
+                             'selection_thread_cpu_median_ns':statistics.median([r['selection_thread_cpu_ns'] for r in good]) if good else None,
+                             'case_wall_median_ns':statistics.median([r['case_wall_ns'] for r in good]) if good else None,
+                             'child_cpu_median_ns':statistics.median([r['child_cpu_ns'] for r in good]) if good else None,
+                             'rss_hwm_median_kib':statistics.median([r['rss_after_kib']['VmHWM'] for r in good]) if good else None}
+          receipt={'schema':'synthetic.interrupt.native.selection/2','repeat':repeat,'cases':rows,'summary':summary,
+                   'scope':'Actual native emulator QTest acquisitions during a paused synthetic fixture after guest delivery. Gate bits stable by fixture design, not general hardware. Common setup/pulse/effect validation not included in selection timing. CPU/RSS/wall observations are noisy runner samples; not full-system or physical claims. First blocking gate only, adaptive is diagnostic not authorization. No production control.'}
+          (o/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print('NATIVE_SELECTION_SUMMARY '+json.dumps(summary,sort_keys=True))
+          assert len(rows)==20 and all(r['pass'] for r in rows)
+          assert summary['full']['upstream_reads']==30 and summary['adaptive']['upstream_reads']==9,summary
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: adaptive-interrupt-native-r2-${{ matrix.repeat }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
