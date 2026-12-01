@@ -1,0 +1,118 @@
+name: CRE GPU R35 native cold entry of actual historical source-built Tegra BL31
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r35-native-tfa-handoff.yml"
+      - "qualification/cre_gpu_r35/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-bl31-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate actual previously source-built TF-A T210 monitor
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r31-source-built-t210-bl31
+          run-id: 46646007978
+          github-token: ${{ github.token }}
+          path: monitor
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Acquire exact public TF-A parameter source
+        uses: actions/checkout@v4
+        with:
+          repository: ARM-software/arm-trusted-firmware
+          ref: 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          path: tfa
+          persist-credentials: false
+      - name: Verify original source and actual build identities
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r35"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(git -C tfa rev-parse HEAD)" = 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          test "$(sha256sum monitor/payload/bl31.bin | cut -d' ' -f1)" = 8f1feefefddb8e1f88de83543141e2c5bba836d84a545afbf1046ed56bd262e3
+          test "$(sha256sum monitor/payload/bl31.elf | cut -d' ' -f1)" = 14a6c80469175f76c4ed4ec4bd01cedde316014cbabfab2d5c78b5d4bceac624
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          for pair in             "cc2ad869c7f3c4b3472ce698b5b18e7c2a2eff93:plat/nvidia/tegra/include/tegra_private.h"             "a5bd10ac8ad30a0daa330afc85bbed5571a56bc4:include/export/common/ep_info_exp.h"             "15bb6f2a7e02373f3a805a34fed2e58e999292b1:include/export/common/param_header_exp.h"             "2cc7c54b2fc59bc0f3b37229201b0a94fbaadd95:include/export/common/bl_common_exp.h"             "84b3297e058e69f5ffb0a26864fbdf2a8b054ff9:plat/nvidia/tegra/include/platform_def.h"             "6a3eae0ddf05b341a76c8b1d8b10b420d1467e3f:plat/nvidia/tegra/common/tegra_bl31_setup.c"; do
+            test "$(git -C tfa hash-object "${pair#*:}")" = "${pair%%:*}"
+            printf '%s\n' "$pair"
+          done > "$t/evidence/source-pins.txt"
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Compile source-defined BL2 parameter fixture and independently verify placement
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r35"
+          python3 - <<'PY'
+          import os,pathlib,re
+          s=pathlib.Path("tfa/plat/nvidia/tegra/include/tegra_private.h").read_text()
+          a=re.findall(r"typedef struct plat_params_from_bl2\s*\{.*?\}\s*plat_params_from_bl2_t;",s,re.S)
+          b=re.findall(r"struct tegra_bl31_params\s*\{.*?\};",s,re.S)
+          assert len(a)==len(b)==1
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"r35/pinned_platform_structs.h"
+          p.write_text("/* SPDX-License-Identifier: BSD-3-Clause; exact source-pinned struct declarations */\n"+a[0]+"\n"+b[0]+"\n")
+          PY
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -I tfa/include -I "$t" qualification/cre_gpu_r35/params.c -o "$t/params"
+          (cd "$t"; qemu-aarch64 ./params | tee evidence/params-layout.json)
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,struct
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r35"
+          b=(t/"params.bin").read_bytes()
+          assert len(b)==4096 and struct.unpack_from("<Q",b,32)[0]==0xff880200
+          assert struct.unpack_from("<QQiiQ",b,0x100)==(0x400000,0xff800000,1,0,0x80030000)
+          assert struct.unpack_from("<Q",b,0x208)[0]==0x80020000
+          assert struct.unpack_from("<I",b,0x210)[0]==0x3c9
+          assert struct.unpack_from("<Q",b,0x218)[0]==0x524335
+          assert struct.unpack_from("<I",b,0x204)[0]&1
+          ranges=[(0x80010000,0x80011000,"trampoline"),(0x80020000,0x80021000,"bl33"),(0x80030000,0x80031000,"profiler"),(0xff800000,0xff840000,"BL31 entire reserved region"),(0xff880000,0xff881000,"BL2 params")]
+          assert all(0x80000000<=x<y<=0x100000000 for x,y,_ in ranges)
+          assert all(ranges[i][1]<=ranges[i+1][0] for i in range(len(ranges)-1))
+          assert 0xff800000<=0xff880000<0xffc00000
+          (t/"evidence/placement.json").write_text(json.dumps({"ranges":ranges,"param_blob_sha256":hashlib.sha256(b).hexdigest(),"source_defined_layout":True,"no_overlap":True},indent=2)+"\n")
+          PY
+      - name: Assemble source-owned diagnostic handoff and omission variants
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r35"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp.o" "$t/bpmp.bin"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp-no-car.o" "$t/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r35/trampoline.S -o "$t/trampoline.o"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_BL31=1 qualification/cre_gpu_r35/trampoline.S -o "$t/no-bl31.o"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r35/bl33.S -o "$t/bl33.o"
+          for name in trampoline no-bl31 bl33; do
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$t/$name.o" "$t/$name.bin"
+            aarch64-linux-gnu-objdump -d "$t/$name.o" > "$t/evidence/$name-disassembly.txt"
+            test "$(stat -c%s "$t/$name.bin")" -le 4096
+          done
+          sha256sum "$t/"*.bin > "$t/evidence/input-sha256.txt"
+      - name: Execute actual unmodified BL31 in native Tegra with source-defined handoff
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r35"
+          python3 qualification/cre_gpu_r35/probe.py --qemu "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" --bl31 "$GITHUB_WORKSPACE/monitor/payload/bl31.bin" --symbols "$GITHUB_WORKSPACE/monitor/symbols.txt" --tmp "$t" --out "$t/evidence/native"
+      - name: Retain native source identity, actual first failure or BL33 witness
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r35-native-tfa-cold-entry
+          path: ${{ runner.temp }}/r35/evidence/
+          retention-days: 7
+          if-no-files-found: warn
