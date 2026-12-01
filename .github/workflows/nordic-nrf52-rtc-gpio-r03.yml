@@ -1,0 +1,207 @@
+name: Nordic nRF52 RTC GPIO binary qualification R03
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nordic-nrf52-rtc-gpio-r03.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire pinned public tools and exact Nordic source receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out renode
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15483995902/zip" -o nrfx.zip
+          echo 'e6b14754d86876f4f9c9fc02141d14c0f08afa108d7a033b0601d9ecccfb2ea9  nrfx.zip' | sha256sum -c
+          curl -fLsS --retry 2 https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz -o renode.tar.gz
+          echo 'ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c  renode.tar.gz' | sha256sum -c
+          tar -xzf renode.tar.gz -C renode --strip-components=1
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/renode/renode/e91f8232b77f0b73d8f0804da6d2b231be4af046/platforms/cpus/nrf52840.repl -o out/upstream-platform.repl
+          test "$(git hash-object out/upstream-platform.repl)" = fc1b82925341cf3ffc81f0bb35b75192ea8e6361
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
+          ./renode/renode --version > out/renode-version.txt
+          arm-none-eabi-gcc --version > out/compiler-version.txt
+          python3 -m venv .venv
+          .venv/bin/pip install -r renode/tests/requirements.txt > out/test-tool-install.log 2>&1
+          .venv/bin/pip freeze > out/test-tools.txt
+          sha256sum renode.tar.gz nrfx.zip > out/input-archives.sha256
+      - name: Derive RTC and GPIO contracts from exact Nordic headers
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,pathlib,re,tarfile,zipfile
+          o=pathlib.Path('out')
+          with zipfile.ZipFile('nrfx.zip') as z:
+              r=json.loads(z.read('source-receipt.json'));assert r['exact_commit']=='5822caf07442042310103c391dd91cbcaaaa1beb'
+              files={x['path']:x for x in map(json.loads,z.read('archive-files.jsonl').splitlines())}
+              tar=z.read('source.tar.gz');assert hashlib.sha256(tar).hexdigest()==r['source_archive_sha256']
+          with tarfile.open(fileobj=io.BytesIO(tar),mode='r:gz') as t:
+              def source(path):
+                  b=t.extractfile('source/'+path).read();assert hashlib.sha256(b).hexdigest()==files[path]['sha256']
+                  return b.decode()
+              generic=source('bsp/stable/mdk/nrf52/nrf52.h')
+              def offsets(typ):
+                  end=generic.index('} NRF_'+typ+'_Type;')
+                  start=generic.rfind('typedef struct',0,end)
+                  pos=0;out={}
+                  for field,n in re.findall(r'uint32_t\s+(\w+)(?:\[(\d+)\])?\s*;',generic[start:end]):
+                      out[field]=pos;pos+=4*int(n or 1)
+                  return out
+              rtc=offsets('RTC');gpio=offsets('GPIO')
+              rk=['TASKS_START','TASKS_STOP','TASKS_CLEAR','EVENTS_COMPARE','INTENSET','INTENCLR','EVTENSET','COUNTER','PRESCALER','CC']
+              gk=['OUT','OUTSET','OUTCLR','DIR','DIRSET','DIRCLR','PIN_CNF']
+              assert [rtc[x] for x in rk]==[0,4,8,0x140,0x304,0x308,0x344,0x504,0x508,0x540]
+              assert [gpio[x] for x in gk]==[0x504,0x508,0x50c,0x514,0x518,0x51c,0x700]
+              def val(s,k):return int(re.search(r'(?m)^#define\s+'+k+r'\s+\(?(0x[0-9a-fA-F]+|\d+)',s).group(1),0)
+              platform=(o/'upstream-platform.repl').read_text()
+              def block(name):return re.search(r'(?m)^'+name+r':.*(?:\n[ \t]+[^\n]+)*',platform).group(0)+'\n'
+              profiles=[]
+              for chip in ('52820','52833'):
+                  root='bsp/stable/mdk/nrf52/nrf'+chip+'/nrf'+chip
+                  memory=source(root+'_xxaa_memory.h');periph=source(root+'_peripherals.h');bits=source(root+'_bitfields.h')
+                  flash=val(memory,'NRF_MEMORY_FLASH_SIZE');ram=val(memory,'NRF_MEMORY_RAM_SIZE')
+                  count=val(periph,'RTC_COUNT')
+                  assert (flash,ram,count)==((0x40000,0x8000,2) if chip=='52820' else (0x80000,0x20000,3))
+                  p0=val(generic,'NRF_P0_BASE');assert p0==0x50000000
+                  assert val(bits,'GPIO_PIN_CNF_DIR_Output')==1
+                  regs=[]
+                  common='\n'.join(block(n) for n in ('nvic','cpu','gpio0'))
+                  for i in range(count):
+                      base=val(generic,'NRF_RTC'+str(i)+'_BASE')
+                      irq=int(re.search(r'RTC'+str(i)+r'_IRQn\s*=\s*(\d+)',generic).group(1))
+                      channels=val(periph,'RTC'+str(i)+'_CC_NUM')
+                      reg=block('rtc'+str(i))
+                      assert hex(base).lower() in reg.lower() and 'nvic@'+str(irq) in reg
+                      reg=re.sub(r'numberOfEvents: \d+','numberOfEvents: '+str(channels),reg)
+                      common+='\n'+reg
+                      regs.append({'instance':i,'base':base,'irq':irq,'channels':channels})
+                  for inst,cc in ((0,0),(count-1,3)):
+                      v=regs[inst];assert cc<v['channels']
+                      h={'RTC_BASE':v['base'],'RTC_IRQ':v['irq'],'CC_IDX':cc,'GPIO_BASE':p0,'STACK_TOP':0x20000000+ram,'IRQ_MASK':1<<val(bits,'RTC_INTENSET_COMPARE'+str(cc)+'_Pos'),'EVT_MASK':1<<val(bits,'RTC_EVTENSET_COMPARE'+str(cc)+'_Pos')}
+                      h.update({'R_'+k:rtc[k] for k in rk});h.update({'G_'+k:gpio[k] for k in gk})
+                      (o/(chip+'-rtc'+str(inst)+'.h')).write_text(''.join('#define '+k+' '+hex(v)+'u\n' for k,v in h.items()))
+                  (o/(chip+'.repl')).write_text(common+'\nflash: Memory.MappedMemory @ sysbus 0x0\n    size: '+hex(flash)+'\nram: Memory.MappedMemory @ sysbus 0x20000000\n    size: '+hex(ram)+'\n')
+                  (o/(chip+'.ld')).write_text('ENTRY(Reset_Handler)\nSECTIONS { . = 0; .vectors : { KEEP(*(.vectors)) } .text : { *(.text*) *(.rodata*) } }\n')
+                  profiles.append({'chip':chip,'flash':flash,'ram':ram,'rtc':regs,'gpio0_base':p0,'gpio_offsets':{k:gpio[k] for k in gk},'rtc_offsets':{k:rtc[k] for k in rk},'scope':'Shared Renode nRF52840 RTC/GPIO implementation, variant-specific RTC count/compare channels and memory; no physical timing, full GPIO or complete chip fidelity.'})
+              (o/'profiles.json').write_text(json.dumps(profiles,indent=2)+'\n')
+          PY
+      - name: Compile synthetic RTC IRQ to GPIO fixture and independent controls
+        run: |
+          set -euo pipefail
+          cat > out/fixture.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #include <stdint.h>
+          #include PROFILE
+          #define R(o) (*(volatile uint32_t *)(RTC_BASE+(o)))
+          #define G(o) (*(volatile uint32_t *)(GPIO_BASE+(o)))
+          #define ISER (*(volatile uint32_t *)0xe000e100u)
+          #define ICER (*(volatile uint32_t *)0xe000e180u)
+          #define ICPR (*(volatile uint32_t *)0xe000e280u)
+          #define PIN (1u<<5)
+          static volatile uint32_t *const res=(volatile uint32_t *)0x20000000u;
+          void Reset_Handler(void);void IRQ_Handler(void);void Fault_Handler(void);
+          __attribute__((section(".vectors"),used))
+          const uintptr_t vectors[16+RTC_IRQ+1]={[0]=STACK_TOP,[1]=(uintptr_t)Reset_Handler,[2]=(uintptr_t)Fault_Handler,[3]=(uintptr_t)Fault_Handler,[4]=(uintptr_t)Fault_Handler,[5]=(uintptr_t)Fault_Handler,[6]=(uintptr_t)Fault_Handler,[16+RTC_IRQ]=(uintptr_t)IRQ_Handler};
+          void Fault_Handler(void){res[0]=0xbadf0001u;for(;;)__asm volatile("wfi");}
+          void IRQ_Handler(void){
+              res[1]++;
+              res[2]=R(R_EVENTS_COMPARE+4*CC_IDX);
+              R(R_EVENTS_COMPARE+4*CC_IDX)=0;
+              (void)R(R_EVENTS_COMPARE+4*CC_IDX);
+              R(R_TASKS_STOP)=1;
+              G(G_OUTSET)=PIN;
+              res[5]=G(G_OUT);
+              __asm volatile("dsb");
+          }
+          void Reset_Handler(void){
+              for(unsigned i=0;i<8;i++)res[i]=0;
+              G(G_DIRSET)=PIN;G(G_OUTCLR)=PIN;
+              res[6]=G(G_DIR);
+              ICER=1u<<RTC_IRQ;ICPR=1u<<RTC_IRQ;
+              R(R_TASKS_STOP)=1;R(R_TASKS_CLEAR)=1;R(R_EVENTS_COMPARE+4*CC_IDX)=0;
+              R(R_PRESCALER)=0;R(R_CC+4*CC_IDX)=16;R(R_EVTENSET)=EVT_MASK;R(R_INTENCLR)=IRQ_MASK;
+          #if PERIPH_ENABLE
+              R(R_INTENSET)=IRQ_MASK;
+          #endif
+          #if NVIC_ENABLE
+              ISER=1u<<RTC_IRQ;
+          #endif
+              __asm volatile("cpsie i");
+              res[0]=0x52445445u;
+              while(res[4]!=0x13572468u)__asm volatile("nop");
+              R(R_TASKS_START)=1;res[3]=0x53544152u;
+              for(;;)__asm volatile("nop");
+          }
+          EOF
+          for spec in 52820:0:positive:1:1 52820:1:highest:1:1 52833:2:highest:1:1 52833:2:repeat:1:1 52833:2:nvic-off:1:0 52820:0:rtc-off:0:1; do
+            IFS=: read -r chip inst name periph nvic <<< "$spec"
+            arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -ffreestanding -fno-builtin -nostdlib -Os -Wl,--build-id=none -Wl,-T,out/"$chip".ld -Iout -DPROFILE="\"$chip-rtc$inst.h\"" -DPERIPH_ENABLE="$periph" -DNVIC_ENABLE="$nvic" out/fixture.c -o out/"$chip"-"$inst"-"$name".elf
+            arm-none-eabi-objdump -d -h out/"$chip"-"$inst"-"$name".elf > out/"$chip"-"$inst"-"$name".disassembly
+          done
+          sha256sum out/*.elf > out/firmware.sha256
+          python3 - <<'PY'
+          import pathlib,json
+          o=pathlib.Path('out').resolve()
+          profiles={p['chip']:p for p in json.loads((o/'profiles.json').read_text())}
+          header='*** Settings ***\nResource    '+str(pathlib.Path('renode/tests/renode-keywords.robot').resolve())+'\n\n*** Test Cases ***\n'
+          tests=[]
+          for chip,inst,name,want,event in [('52820',0,'positive',1,0),('52820',1,'highest',1,0),('52833',2,'highest',1,0),('52833',2,'repeat',1,0),('52833',2,'nvic-off',0,1),('52820',0,'rtc-off',0,1)]:
+              v=profiles[chip]['rtc'][inst];cc=0 if inst==0 else 3
+              addr=v['base']+0x140+4*cc
+              lines=[chip+' RTC'+str(inst)+' '+name,'    Execute Command    mach create','    Execute Command    machine LoadPlatformDescription @'+str(o/(chip+'.repl')),'    Execute Command    sysbus LoadELF @'+str(o/(chip+'-'+str(inst)+'-'+name+'.elf')),'    Execute Command    emulation RunFor "0.01"']
+              def check(label,addr,expected):
+                  var='$'+'{'+label+'}'
+                  lines.extend(['    '+var+'=    Execute Command    sysbus ReadDoubleWord '+hex(addr),'    Should Be Equal As Integers    $'+'{'+label+'.strip()}    '+hex(expected)])
+              check('armed',0x20000000,0x52445445);check('before',0x20000004,0);check('gpio-before',0x50000504,0)
+              check('dir',0x20000018,32)
+              lines.extend(['    Execute Command    sysbus WriteDoubleWord 0x20000010 0x13572468','    Execute Command    emulation RunFor "0.02"'])
+              check('started',0x2000000c,0x53544152);check('count',0x20000004,want);check('seen',0x20000008,want);check('event',addr,event);check('gpio-after',0x50000504,32*want);check('guest-gpio',0x20000014,32*want)
+              lines.append('    Log    RDTE_RESULT '+chip+' RTC'+str(inst)+' '+name+' count=$'+'{count} event=$'+'{event} gpio=$'+'{gpio-after}')
+              lines.append('    Execute Command    emulation RunFor "0.02"');check('repeat',0x20000004,want)
+              lines.append('    Execute Command    mach clear')
+              tests.append('\n'.join(lines))
+          (o/'nrf52.robot').write_text(header+'\n\n'.join(tests)+'\n')
+          PY
+      - name: Run actual Renode tests and retain native evidence
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.venv/bin:$PATH"
+          set +e
+          ./renode/renode-test out/nrf52.robot --results-dir out/results 2>&1 | tee out/qualification.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/native-test-exit.txt
+          mkdir -p out/results
+          for p in robot_output.xml log.html report.html; do
+            if [ -f "$p" ]; then cp "$p" out/results/; fi
+          done
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET,json
+          o=pathlib.Path('out')
+          paths=[o/'results/robot_output.xml'] if (o/'results/robot_output.xml').is_file() else list((o/'results').rglob('output.xml'))
+          assert paths, 'missing Robot result'
+          rows=[]
+          for p in paths:
+              root=ET.parse(p).getroot()
+              for t in root.iter('test'):
+                  s=t.find('status')
+                  rows.append({'test':t.attrib['name'],'status':s.attrib['status'],'messages':[m.text for m in t.iter('msg') if m.text and 'RDTE_RESULT ' in m.text]})
+          print(rows)
+          (o/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          assert len(rows)==6 and all(x['status']=='PASS' for x in rows)
+          assert (o/'native-test-exit.txt').read_text().strip()=='0'
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nordic-nrf52-rtc-gpio-r03
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
