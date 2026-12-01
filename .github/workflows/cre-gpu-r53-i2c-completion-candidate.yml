@@ -1,0 +1,157 @@
+name: CRE GPU R53 I2C terminal completion candidate and native build
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r53-i2c-completion-candidate.yml"
+      - "qualification/cre_gpu_r53/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin original Linux and native emulator I2C source
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r53"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2/apb/i2c
+          curl --retry 2 -fsSLo "$t/donor.c" "$q/i2c.c"
+          curl --retry 2 -fsSLo "$t/donor.h" "$q/i2c.h"
+          curl --retry 2 -fsSLo "$t/linux.c" https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/drivers/i2c/busses/i2c-tegra.c
+          test "$(git hash-object "$t/donor.c")" = b5fd8a72155aeb29d595a9e9cfe25b9f1d2af657
+          test "$(git hash-object "$t/donor.h")" = 1348c4579a5ce49a36d5d7807aa54a094fe79ab6
+          test "$(git hash-object "$t/linux.c")" = 1994847ba0ead7fed82fbf6d13956f95be24ef01
+          cp "$t/donor.c" "$t/baseline.c"
+          python3 qualification/cre_gpu_r53/apply_completion_candidate.py "$t/donor.c"
+          diff -u "$t/baseline.c" "$t/donor.c" > "$t/evidence/candidate.diff" || test "$?" -eq 1
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r53"
+          a=(t/"donor.h").read_text();b=(t/"donor.c").read_text();l=(t/"linux.c").read_text()
+          h=a[a.index("#define TEGRA_I2C_FIFO_SIZE_LOG2"):a.index("static inline I2CBus *tegra_i2c_get_bus")]
+          c=b[b.index("#define FIFO_MASK"):b.index("static const MemoryRegionOps tegra_i2c_ops")]
+          assert "static void tegra_i2c_xfer_done" in c and "static uint64_t tegra_i2c_read" in c and "static void tegra_i2c_write" in c
+          assert "uint8_t real_mask = s->int_mask |" in c
+          assert "completion |= I2C_INT_ALL_PACKETS_XFER_COMPLETE;" in c
+          assert re.search(r"if \(i2c_dev->use_single_xfer_complete\)\s*io_header \|= I2C_HEADER_IE_ENABLE;",l)
+          assert "i2c_dev->use_multi_xfer_complete = true;" in l
+          assert "int_mask |= I2C_INT_ALL_PACKETS_XFER_COMPLETE;" in l
+          assert "i2c_dev->use_single_xfer_complete = false;" in l
+          (t/"original-declarations.inc").write_text(h)
+          (t/"original-implementation.inc").write_text(c)
+          (t/"evidence/source-pins.json").write_text(json.dumps({x:hashlib.sha256((t/x).read_bytes()).hexdigest() for x in ("donor.c","donor.h","linux.c","original-declarations.inc","original-implementation.inc")},sort_keys=True,indent=2)+"\n")
+          PY
+      - name: Compile and execute unchanged donor C in explicit synthetic slave and IRQ fixture
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r53"
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -I "$t" qualification/cre_gpu_r53/fixture.c -o "$t/fixture"
+          "$t/fixture" | tee "$t/evidence/cases.jsonl"
+          sha256sum "$t/fixture" > "$t/evidence/executable.sha256"
+      - name: Independently verify candidate fixture and scope
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r53";e=t/"evidence"
+          rows=[json.loads(l) for l in (e/"cases.jsonl").read_text().splitlines()]
+          expected={"single_terminal_ie","terminal_multi_no_ie_late_mask","intermediate_ie_not_all_complete","intermediate_continue_not_all_complete","no_new_terminal_completion_on_error","unrelated_bus_clear_gap_retained"}
+          assert len(rows)==len(expected) and {x["case"] for x in rows}==expected and all(x["pass"] for x in rows)
+          old=(t/"baseline.c").read_text();new=(t/"donor.c").read_text()
+          a="static void tegra_i2c_xfer_done";b="static void tegra_i2c_fill_rx"
+          assert old.split(a)[0]==new.split(a)[0] and old.split(b)[1]==new.split(b)[1]
+          digest=hashlib.sha256((t/"donor.c").read_bytes()).hexdigest()
+          r={"schema":"cre.gpu.r53.i2c-completion-candidate/1","cases":rows,"candidate_source_sha256":digest,"changed_only_xfer_done":True,"mock_bus_irq_only":True,"native_boot_qualified":False,"physical_mmio":False,"driver_initialized":False}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("I2C_COMPLETION_CANDIDATE_FIXTURE",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain isolated candidate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r53-completion-fixture
+          path: ${{ runner.temp }}/r53/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  native-build:
+    needs: source-fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact passing fixture candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r53-completion-fixture
+          path: fixture
+      - name: Install only needed standard QEMU dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+      - name: Acquire immutable prior qualified QEMU donor and apply scoped candidate
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --branch tegra https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          test "$(git hash-object qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch)" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git -C donor apply --check ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          git -C donor apply ../qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+          python3 qualification/cre_gpu_r53/apply_completion_candidate.py donor/hw/arm/tegra2/apb/i2c/i2c.c
+          git -C donor diff --check
+          git -C donor diff -- hw/arm/tegra2/apb/i2c/i2c.c > out/candidate.diff
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          r=json.loads(pathlib.Path("fixture/receipt.json").read_text())
+          assert r["changed_only_xfer_done"] and all(x["pass"] for x in r["cases"])
+          p=pathlib.Path("donor/hw/arm/tegra2/apb/i2c/i2c.c")
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==r["candidate_source_sha256"]
+          PY
+          test "$(git -C donor diff --name-only | sort | tr '\n' ' ')" = "hw/arm/tegra2/apb/i2c/i2c.c util/log.c "
+          git -C donor rev-parse HEAD > out/donor-commit.txt
+          git rev-parse HEAD > out/executing-source.txt
+          cp donor/LICENSE out/QEMU-LICENSE.txt
+          mkdir -p donor/build
+      - name: Build actual native candidate on public free runner
+        run: |
+          set -euo pipefail
+          cd donor/build
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+      - name: Verify native executable identity without claiming original Linux boot
+        run: |
+          set -euo pipefail
+          cp donor/build/qemu-system-aarch64 out/tegra-qemu-system-aarch64
+          strip --strip-unneeded out/tegra-qemu-system-aarch64
+          sha256sum out/tegra-qemu-system-aarch64 > out/executable-sha256.txt
+          ldd out/tegra-qemu-system-aarch64 > out/executable-ldd.txt
+          out/tegra-qemu-system-aarch64 --version > out/version.txt
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path("out/tegra-qemu-system-aarch64")
+          f=json.loads(pathlib.Path("fixture/receipt.json").read_text())
+          r={"schema":"cre.gpu.r53.native-i2c-completion-candidate-build/1","candidate_source_sha256":f["candidate_source_sha256"],"binary_sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"binary_bytes":p.stat().st_size,"native_build_qualified":True,"original_linux_boot_qualified":False,"gpu_driver_initialized":False,"production_selection":False}
+          pathlib.Path("out/receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_I2C_COMPLETION_CANDIDATE_BUILT",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain actual native candidate and scoped evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r53-native-completion-candidate
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
