@@ -1,0 +1,98 @@
+name: Public SDK and BSP source snapshots
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/public-sdk-bsp-snapshots-20261201.yml'
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: meta-vr-os-sdk-samples
+            repository: meta-quest/Meta-VR-OS-SDK-Samples
+            pin: 7ba43951b5dbcb91b91f38e282100ac219a10e88
+            license_file: LICENSE
+            license_blob: b93be90515ccd0b9daedaa589e42bf5929693f1f
+          - id: qualcomm-meta-qcom
+            repository: qualcomm-linux/meta-qcom
+            pin: 42caf3e91f9d815c759d6501fe110eae910431dd
+            license_file: COPYING.MIT
+            license_blob: fb950dc69feb8afa93493747f33d6e1c02659b55
+          - id: qualcomm-meta-qcom-distro
+            repository: qualcomm-linux/meta-qcom-distro
+            pin: d3e7c43d5c30732d7c5baf7187233caa4f7b87bd
+            license_file: COPYING.MIT
+            license_blob: fb950dc69feb8afa93493747f33d6e1c02659b55
+          - id: khronos-openxr-sdk-source
+            repository: KhronosGroup/OpenXR-SDK-Source
+            pin: 040046ba7934bf01265b6e95b8a2bd674a2f20f9
+            license_file: LICENSE
+            license_blob: d645695673349e3947e8e5ae42332d0ac3164cd7
+    env:
+      ID: ${{ matrix.id }}
+      SOURCE_REPO: ${{ matrix.repository }}
+      PIN: ${{ matrix.pin }}
+      LICENSE_FILE: ${{ matrix.license_file }}
+      LICENSE_BLOB: ${{ matrix.license_blob }}
+    steps:
+      - name: Acquire exact public source and preserve license notices
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git init -q upstream
+          git -C upstream remote add origin "https://github.com/$SOURCE_REPO.git"
+          git -C upstream fetch --depth=1 origin "$PIN"
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$PIN"
+          test "$(git -C upstream rev-parse "HEAD:$LICENSE_FILE")" = "$LICENSE_BLOB"
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          git -C upstream ls-tree -r --full-tree HEAD > out/source-tree.txt
+          git -C upstream ls-tree -rz --full-tree HEAD > out/source-tree.bin
+          cp "upstream/$LICENSE_FILE" out/upstream-license.txt
+          git -C upstream archive --format=tar --prefix=source/ HEAD | gzip -n > out/source.tar.gz
+          sha256sum out/source.tar.gz > out/source-archive.sha256
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,tarfile
+          o=pathlib.Path('out')
+          tree={}
+          for entry in (o/'source-tree.bin').read_bytes().split(b'\0'):
+              if not entry:continue
+              meta,path=entry.split(b'\t',1)
+              mode,kind,oid=meta.decode().split()
+              tree[path.decode('utf-8','surrogateescape')]=(mode,kind,oid)
+          files=[];seen=set();diff=[]
+          with tarfile.open(o/'source.tar.gz','r:gz') as t:
+              for m in t:
+                  if m.isdir():continue
+                  assert m.name.startswith('source/'),m.name
+                  p=m.name[len('source/'):]
+                  assert p in tree and p not in seen,p
+                  seen.add(p)
+                  mode,kind,oid=tree[p]
+                  if m.issym():data=m.linkname.encode('utf-8','surrogateescape')
+                  elif m.isfile():data=t.extractfile(m).read()
+                  else:raise ValueError((p,m.type))
+                  actual=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+                  if actual!=oid:diff.append({'path':p,'git_blob':oid,'archive_blob':actual})
+                  files.append({'path':p,'git_mode':mode,'git_blob':oid,'size_bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'archive_matches_blob':actual==oid})
+          omissions=[{'path':p,'mode':v[0],'kind':v[1],'oid':v[2]} for p,v in sorted(tree.items()) if p not in seen]
+          assert all(x['kind']=='commit' for x in omissions),omissions[:10]
+          assert not diff,diff[:10]
+          (o/'archive-files.jsonl').write_text(''.join(json.dumps(x,ensure_ascii=True,sort_keys=True)+'\n' for x in sorted(files,key=lambda x:x['path'])))
+          (o/'omitted-gitlinks.json').write_text(json.dumps(omissions,indent=2)+'\n')
+          result={'repository':os.environ['SOURCE_REPO'],'exact_commit':os.environ['PIN'],'tree':(o/'source-identity.txt').read_text().splitlines()[1],'license_path':os.environ['LICENSE_FILE'],'license_blob':os.environ['LICENSE_BLOB'],'source_archive_bytes':(o/'source.tar.gz').stat().st_size,'source_archive_sha256':hashlib.sha256((o/'source.tar.gz').read_bytes()).hexdigest(),'files_verified_against_git_blob':len(files),'gitlinks_not_hydrated':len(omissions),'scope':'Public upstream source snapshot only; no external dependency, vendor firmware, proprietary SDK binary or licensed runtime acquired. Retain all upstream notices. No build, product compatibility, full SDK installation or redistribution approval claimed.'}
+          (o/'source-receipt.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(result)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-source-${{ matrix.id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
