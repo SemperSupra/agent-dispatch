@@ -76,6 +76,29 @@ def sample(cid, owner, image):
             "start_ticks": start, "provider_started_at": st["StartedAt"],
             "cgroup": str(cg), "caps": caps}
 
+def freeze_state(body):
+    """Observe actual cgroup freezer state, not just provider acknowledgement."""
+    require(sample(body["container"], body["owner"], body["image"]) == body,
+            "freezer incarnation changed")
+    state = identity(body["container"], body["owner"], body["image"])["State"]
+    frozen = counters(Path(body["cgroup"])/"cgroup.events")["frozen"]
+    require(frozen in (0, 1) and state["Pid"] == body["pid"], "invalid freezer observation")
+    require(sample(body["container"], body["owner"], body["image"]) == body,
+            "freezer incarnation changed during observation")
+    return {"body": body, "frozen": frozen, "provider_paused": state["Paused"],
+            "observed_monotonic_ns": time.monotonic_ns()}
+
+
+def wait_frozen(body, expected):
+    until = time.monotonic() + 4
+    while time.monotonic() < until:
+        result = freeze_state(body)
+        if result["frozen"] == expected and result["provider_paused"] == bool(expected):
+            return result
+        time.sleep(.05)
+    raise RuntimeError("freezer state not independently confirmed")
+
+
 def control(action):
     # This is an internal trusted-host qualification helper, not a remote control
     # service or an authorization source. No arbitrary commands or selectors.
@@ -97,6 +120,17 @@ def control(action):
             run("docker", "stop", "--time=1", actual["container"], timeout=8)
             emit({"outcome": "STOP_ACK", "body": actual, "observer_pid": os.getpid(),
                   "elapsed_ms": round((time.monotonic()-began)*1000)})
+        elif action in ("pause", "thaw"):
+            wanted = int(action == "pause")
+            before = freeze_state(actual)
+            require(before["frozen"] == 1-wanted and before["provider_paused"] == bool(1-wanted),
+                    "unexpected initial freezer state")
+            began = time.monotonic()
+            run("docker", "pause" if wanted else "unpause", actual["container"], timeout=8)
+            after = wait_frozen(actual, wanted)
+            emit({"outcome": "PAUSE_ACK" if wanted else "THAW_ACK", "body": actual,
+                  "observer_pid": os.getpid(), "elapsed_ms": round((time.monotonic()-began)*1000),
+                  "before": before, "after": after})
         else:
             raise RuntimeError("unsupported operation")
         return 0
@@ -110,7 +144,7 @@ def call(action, expected, rc=0):
     require(p.returncode == rc, "control result: " + p.stdout[-500:])
     result = json.loads(p.stdout)
     require(result.get("outcome") == ("REFUSED_OR_UNKNOWN" if rc else
-            ("LIVE" if action == "observe" else "STOP_ACK")), "control verdict")
+            {"observe":"LIVE","stop":"STOP_ACK","pause":"PAUSE_ACK","thaw":"THAW_ACK"}[action]), "control verdict")
     if not rc:
         require(result["body"] == expected and result["observer_pid"] != os.getpid(),
                 "control identity or separation")
@@ -132,13 +166,18 @@ def parse_denial(stderr):
             "trace_line": line, "outcome": "DENIED_BEFORE_WRITE_OPEN"}
 
 
-def observe_denial(body, output):
-    deadline = time.monotonic() + 8
+class ObservationMissing(RuntimeError):
+    pass
+
+
+def observe_denial(body, output, timeout_s=8):
+    deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         require(sample(body["container"], body["owner"], body["image"]) == body,
                 "body changed before denial observation")
         p = subprocess.run(["docker", "logs", body["container"]], check=True,
-                           capture_output=True, text=True, timeout=4)
+                           capture_output=True, text=True,
+                           timeout=max(.1, min(4, deadline-time.monotonic())))
         require(not p.stdout.strip(), "unexpected guest stdout before input release")
         event = parse_denial(p.stderr)
         if event is not None:
@@ -148,7 +187,7 @@ def observe_denial(body, output):
             return {**event, "body": body, "observed_monotonic_ns": time.monotonic_ns(),
                     "independent_scratch_hex": output.read_bytes().hex()}
         time.sleep(.1)
-    raise RuntimeError("protected open observation unavailable before deadline")
+    raise ObservationMissing("protected open observation unavailable before deadline")
 
 
 def writer(path, cid):
@@ -193,6 +232,8 @@ def source_scope(checkout):
                 "live control source bytes mismatch")
 
 def exercise(args):
+    require(not (args.freeze_resume or args.missing_trace) or args.detect_denial,
+            "additional mode requires --detect-denial")
     operate.preflight(args)
     source_scope(args.checkout)
     require(os.geteuid() != 65532, "host fixture writer must differ from guest uid")
@@ -253,7 +294,8 @@ def exercise(args):
                       "--pids-limit=64", "--memory=256m", "--memory-swap=256m", "--cpus=1",
                       "--mount", f"type=bind,src={inp},dst=/case,readonly",
                       "--mount", f"type=bind,src={scratch},dst=/scratch", image,
-                      *(["-strace", "-cpu", "24KEc", "/opt/cre/recover-mips"] if args.detect_denial else []))
+                      *(["-strace", "-cpu", "24KEc", "/opt/cre/recover-mips"]
+                        if args.detect_denial and not (args.missing_trace and arm == "owned") else []))
             bodies[arm] = {"cid": cid, "owner": owner, "output": output}
             identity(cid, owner, image)
             run("docker", "start", cid, timeout=10)
@@ -265,11 +307,33 @@ def exercise(args):
             result["observations"][arm+"_live"] = call("observe", bodies[arm]["live"])
         check("both_live_and_gated", all(b["output"].read_bytes() == b"\xff"*4 for b in bodies.values()))
         if args.detect_denial:
-            for arm in bodies:
-                result["denial_observations"][arm] = observe_denial(
-                    bodies[arm]["live"], bodies[arm]["output"])
-            check("both_attempted_writes_denied_before_release",
-                  set(result["denial_observations"]) == {"owned", "sibling"})
+            if args.missing_trace:
+                # A real running fixture with the trace vantage deliberately unavailable.
+                # This is not a simulated observer crash or an injected fake trace.
+                began = time.monotonic_ns()
+                try:
+                    observe_denial(own, bodies["owned"]["output"], timeout_s=2)
+                except ObservationMissing:
+                    elapsed = round((time.monotonic_ns()-began)/1e6)
+                    unchanged = sample(own["container"], own["owner"], own["image"]) == own
+                    scratch = bodies["owned"]["output"].read_bytes().hex()
+                    result["missing_observation"] = {
+                        "outcome": "MISSING_TRACE_TIMEOUT", "body": own, "elapsed_ms": elapsed,
+                        "independent_scratch_hex": scratch, "incarnation_unchanged": unchanged}
+                    check("missing_trace_timeout_refused_before_release",
+                          1800 <= elapsed < 8000 and unchanged and scratch == "ffffffff")
+                else:
+                    raise RuntimeError("unavailable trace unexpectedly observed")
+                result["denial_observations"]["sibling"] = observe_denial(
+                    sibling, bodies["sibling"]["output"])
+                check("sibling_attempted_write_denied_before_release",
+                      set(result["denial_observations"]) == {"sibling"})
+            else:
+                for arm in bodies:
+                    result["denial_observations"][arm] = observe_denial(
+                        bodies[arm]["live"], bodies[arm]["output"])
+                check("both_attempted_writes_denied_before_release",
+                      set(result["denial_observations"]) == {"owned", "sibling"})
         forged = dict(own, container=sibling["container"])
         result["observations"]["foreign_stop"] = call("stop", forged, rc=2)
         stale = dict(own, start_ticks=own["start_ticks"]+1)
@@ -277,6 +341,32 @@ def exercise(args):
         check("foreign_and_stale_stop_refused", sample(**{"cid": sibling["container"],
               "owner": sibling["owner"], "image": sibling["image"]}) == sibling
               and sample(own["container"], own["owner"], image) == own)
+        if args.freeze_resume:
+            # Freeze only the existing sibling that will subsequently complete recovery.
+            foreign = dict(sibling, container=own["container"])
+            stale_sibling = dict(sibling, start_ticks=sibling["start_ticks"]+1)
+            result["observations"]["foreign_pause"] = call("pause", foreign, rc=2)
+            result["observations"]["stale_pause"] = call("pause", stale_sibling, rc=2)
+            before = wait_frozen(sibling, 0)
+            check("freeze_foreign_stale_refused", before["frozen"] == 0
+                  and wait_frozen(own, 0)["frozen"] == 0)
+            result["observations"]["pause"] = call("pause", sibling)
+            frozen = wait_frozen(sibling, 1)
+            check("sibling_frozen_observed", frozen["frozen"] == 1 and frozen["provider_paused"]
+                  and bodies["sibling"]["output"].read_bytes() == b"\xff"*4)
+            result["observations"]["foreign_thaw"] = call("thaw", foreign, rc=2)
+            result["observations"]["stale_thaw"] = call("thaw", stale_sibling, rc=2)
+            still = wait_frozen(sibling, 1)
+            check("thaw_foreign_stale_refused", still["frozen"] == 1)
+            check("owned_unchanged_during_freeze", wait_frozen(own, 0)["body"] == own
+                  and bodies["owned"]["output"].read_bytes() == b"\xff"*4)
+            result["observations"]["thaw"] = call("thaw", sibling)
+            resumed = wait_frozen(sibling, 0)
+            result["freeze_observations"] = {"before": before, "frozen": frozen,
+                                              "still_frozen": still, "resumed": resumed}
+            check("sibling_thawed_same_incarnation", resumed["body"] == sibling
+                  and not resumed["provider_paused"] and resumed["frozen"] == 0
+                  and bodies["sibling"]["output"].read_bytes() == b"\xff"*4)
         result["observations"]["owned_second_live"] = call("observe", own)
         check("fresh_external_observation", result["observations"]["owned_second_live"]["observed_monotonic_ns"]
               > result["observations"]["owned_live"]["observed_monotonic_ns"])
@@ -312,11 +402,16 @@ def exercise(args):
         result["first_failure"] = type(e).__name__ + ": " + str(e)[:300]
         result["outcome"] = "FAIL_OR_BLOCKED"
     finally:
-        for fd in fds.values():
-            os.close(fd)
         try:
+            # Keep still-gated input descriptors open until owned cleanup. If a
+            # failed freeze operation left a paused body, unpause only that
+            # verified incarnation before removal, never release fixture data.
             for body in bodies.values():
-                identity(body["cid"], body["owner"], image)
+                info = identity(body["cid"], body["owner"], image)
+                if info["State"]["Paused"]:
+                    require("live" in body and sample(body["cid"], body["owner"], image) == body["live"],
+                            "paused cleanup identity unknown")
+                    run("docker", "unpause", body["cid"], timeout=8)
                 run("docker", "rm", "-f", body["cid"], timeout=15)
                 check(body["owner"].split("-")[-1]+"_inventory_empty",
                       not run("docker", "ps", "-aq", "--no-trunc", "--filter", "label="+LABEL+"="+body["owner"]))
@@ -330,6 +425,9 @@ def exercise(args):
         except Exception as e:
             result["retirement_failure"] = type(e).__name__ + ": " + str(e)[:300]
             result["outcome"] = "RETIREMENT_UNKNOWN"
+        finally:
+            for fd in fds.values():
+                os.close(fd)
         with (out/"receipt.json").open("x") as f:
             json.dump(result, f, sort_keys=True, indent=2)
             f.write("\n")
@@ -346,6 +444,11 @@ def main():
     x.add_argument("--admitted-disposable", action="store_true")
     x.add_argument("--detect-denial", action="store_true",
                    help="observe fixed protected guest write-open via QEMU-user syscall trace")
+    extra = x.add_mutually_exclusive_group()
+    extra.add_argument("--freeze-resume", action="store_true",
+                       help="verify same-incarnation cgroup freeze/thaw before recovery")
+    extra.add_argument("--missing-trace", action="store_true",
+                       help="real untraced owned fixture; verify bounded observation timeout and stop")
     x.add_argument("--checkout", required=True)
     x.add_argument("--run-id", required=True)
     x.add_argument("--run-attempt", required=True)
@@ -355,7 +458,8 @@ def main():
         emit({"schema": SCHEMA, "scope": SCOPE, "commands": ["describe","exercise"],
               "effects": "build fixed original guest; two bounded containers; observe, stop owned, release sibling, retire",
               "optional_detector": "--detect-denial (fixed guest QEMU trace; no host kernel audit)",
-              "unsupported": ["arbitrary target", "host-wide containment", "remote control", "resume", "private CRE"]})
+              "optional_modes": ["--detect-denial --freeze-resume", "--detect-denial --missing-trace"],
+              "unsupported": ["arbitrary target", "host-wide containment", "remote control", "checkpoint restore", "private CRE"]})
         return 0
     try:
         return exercise(a)
