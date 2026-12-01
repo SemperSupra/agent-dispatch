@@ -272,7 +272,8 @@ jobs:
               "verdict": REPORT["verdict"], "count": len(REPORT["cases"]),
               "full_handler_proven": REPORT["full_original_handler_execution_proven"],
               "unique_first_pcs": sorted(set(
-                  x["observation"]["first_pc"] for x in REPORT["cases"])),
+                  x["observation"]["first_pc"] for x in REPORT["cases"]
+                  if x["observation"]["first_pc"] is not None)),
               "error": REPORT.get("error"),
           }))
           sys.exit(0 if REPORT["verdict"] ==
