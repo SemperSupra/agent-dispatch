@@ -1,0 +1,171 @@
+name: ARM64 CPU capability bakeoff R07
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-cpu-profile-bakeoff-r07.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize exact qualified emulator and public build tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out emulator
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15407503447/zip" -o emulator.zip
+          echo '011dad0607237da56e67ee89ac1c1a109ce1a3ba02d2017ca5a96cb08fe27b85  emulator.zip' | sha256sum -c
+          unzip -q emulator.zip qemu-system-aarch64 -d emulator
+          echo 'be491e7e4375a62daabfef72564184020c77fed42098504831672dd6d89c0978  emulator/qemu-system-aarch64' | sha256sum -c
+          chmod 755 emulator/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
+          emulator/qemu-system-aarch64 --version > out/qemu-version.txt
+          emulator/qemu-system-aarch64 -cpu help > out/cpu-models.txt
+      - name: Build original bounded privileged register and instruction probe
+        run: |
+          set -euo pipefail
+          cat > out/probe.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          .section .text
+          .global _start
+          _start:
+            ldr x19, =0x40100000
+            mrs x0, CurrentEL
+            str x0, [x19,#8]
+            mrs x0, MIDR_EL1
+            str x0, [x19,#16]
+            mrs x0, MPIDR_EL1
+            str x0, [x19,#24]
+            mrs x0, REVIDR_EL1
+            str x0, [x19,#32]
+            mrs x0, ID_AA64ISAR0_EL1
+            str x0, [x19,#40]
+            mrs x0, ID_AA64ISAR1_EL1
+            str x0, [x19,#48]
+            mrs x0, ID_AA64PFR0_EL1
+            str x0, [x19,#56]
+            mrs x0, ID_AA64PFR1_EL1
+            str x0, [x19,#64]
+            mrs x0, ID_AA64MMFR0_EL1
+            str x0, [x19,#72]
+            mrs x0, ID_AA64MMFR1_EL1
+            str x0, [x19,#80]
+            mrs x0, ID_AA64MMFR2_EL1
+            str x0, [x19,#88]
+            mrs x0, ID_AA64DFR0_EL1
+            str x0, [x19,#96]
+            mrs x0, CNTFRQ_EL0
+            str x0, [x19,#104]
+            // Enable SIMD access in this test CPU context; no stock firmware involved.
+            mrs x0, CurrentEL
+            cmp x0,#8
+            b.ne 1f
+            msr CPTR_EL2,xzr
+            isb
+          1:
+            mov x0,#0x300000
+            msr CPACR_EL1,x0
+            isb
+            // Dot-product execution only if the actual instruction ID advertises it.
+            mrs x0, ID_AA64ISAR0_EL1
+            ubfx x0,x0,#44,#4
+            str x0,[x19,#112]
+            cbz x0,2f
+            movi v0.4s,#0
+            movi v1.16b,#2
+            movi v2.16b,#3
+            udot v0.4s,v1.16b,v2.16b
+            umov w0,v0.s[0]
+            str x0,[x19,#120]
+          2:
+            dsb sy
+            ldr x0,=0x5244544543505531
+            str x0,[x19]
+            dsb sy
+          3:
+            wfe
+            b 3b
+          EOF
+          aarch64-linux-gnu-as -march=armv8.2-a+dotprod out/probe.S -o out/probe.o
+          aarch64-linux-gnu-ld -Ttext=0x40080000 -e _start out/probe.o -o out/probe.elf
+          aarch64-linux-gnu-objdump -d out/probe.elf > out/probe.disassembly
+          sha256sum out/probe.elf > out/probe.sha256
+      - name: Compare real candidate register reads and gated dot-product result
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out')
+          q=str(pathlib.Path('emulator/qemu-system-aarch64').resolve())
+          keys=['magic','CurrentEL','MIDR_EL1','MPIDR_EL1','REVIDR_EL1','ID_AA64ISAR0_EL1','ID_AA64ISAR1_EL1','ID_AA64PFR0_EL1','ID_AA64PFR1_EL1','ID_AA64MMFR0_EL1','ID_AA64MMFR1_EL1','ID_AA64MMFR2_EL1','ID_AA64DFR0_EL1','CNTFRQ_EL0','dotprod_feature','dotprod_result']
+          rows=[]
+          for model in ['cortex-a57','cortex-a76','cortex-a710','max']:
+              sock=pathlib.Path('cpu-'+model+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu',model,'-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/probe.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+model+'.trace']
+              events=[];r={'model':model,'argv':args}
+              with (o/(model+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(6);s.connect(str(sock));f=s.makefile('rwb')
+                          def log(d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events))
+                              v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          dest=(o/(model+'.registers.bin')).resolve()
+                          for _ in range(5):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40100000,'size':128,'filename':str(dest)})
+                              vals=dict(zip(keys,struct.unpack('<16Q',dest.read_bytes())))
+                              if vals['magic']==0x5244544543505531:break
+                          r['observed_registers']={k:hex(v) for k,v in vals.items()}
+                          r['done']=vals['magic']==0x5244544543505531
+                          r['dotprod_pass']=vals['dotprod_result']==(24 if vals['dotprod_feature'] else 0)
+                          r['a78c_midr_match']=vals['MIDR_EL1']==0x410fd4b2
+                          regs=cmd('human-monitor-command',{'command-line':'info registers'})
+                          (o/(model+'.registers.txt')).write_text(regs)
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              r['pass']=r.get('exit')==0 and r.get('done') is True and r.get('dotprod_pass') is True
+              (o/(model+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          target={'reported_quest_core':'Cortex-A78C r0p2','expected_midr':'0x410fd4b2','evidence':'Public Quest 3 report https://browser.geekbench.com/v7/cpu/757082 and Arm TRM 102226_0002_03_en https://developer.arm.com/documentation/102226/','scope':'Public observations not physical per-core validation. Probe observes actual QEMU candidate EL register values and gated UDOT, not performance or complete architecture conformance. No MIDR override.'}
+          (o/'cpu-bakeoff-results.json').write_text(json.dumps({'target':target,'cases':rows},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-cpu-profile-bakeoff-r07
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
