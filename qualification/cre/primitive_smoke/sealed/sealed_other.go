@@ -1,4 +1,4 @@
-//go:build !linux || !amd64
+//go:build !linux || (!amd64 && !arm64)
 
 package sealed
 
@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-var unsupported = errors.New("sealed input requires Linux amd64 memfd support")
+var unsupported = errors.New("sealed input requires Linux amd64 or arm64 memfd support")
 
 func newFile() (*os.File, error)     { return nil, unsupported }
 func addSeals(*os.File, int) error   { return unsupported }
