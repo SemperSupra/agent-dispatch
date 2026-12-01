@@ -1,0 +1,134 @@
+name: CRE GPU R47 original PMC wrapper status propagation fixture
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r47-pmc-status-propagation.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-wrapper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact independently paired first-boot evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r44-first-boot-differential
+          run-id: 46670702218
+          github-token: ${{ github.token }}
+          path: comparison
+      - name: Pin original source and extract unchanged read wrapper
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r47"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          root=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          curl --retry 2 -fsSLo "$t/pmc.c" "$root/drivers/soc/tegra/pmc.c"
+          curl --retry 2 -fsSLo "$t/powergate.c" "$root/drivers/platform/tegra/powergate/powergate-t21x.c"
+          test "$(git hash-object "$t/pmc.c")" = 0c29d9e3e1571e2460c78f32751a04dbd3f55d29
+          test "$(git hash-object "$t/powergate.c")" = c17e7c801f7fb33d296237391da95cb25453a517
+          python3 - <<'PY'
+          import hashlib,os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r47"
+          s=(t/"pmc.c").read_text()
+          m=re.search(r"^u32 tegra_pmc_readl\(unsigned long offset\)\n\{.*?^\}",s,re.M|re.S)
+          assert m
+          source=m.group(0)
+          assert "send_smc(TEGRA_SIP_PMC_COMMAND_FID, &regs);" in source
+          assert "return (u32)regs.args[0];" in source
+          assert re.search(r"\(\*regs\)\.args\[0\] = _r1;\s*return _r0;",s)
+          p=(t/"powergate.c").read_text()
+          assert "tegra_pmc_readl(PWRGATE_STATUS) & t210_pg_info[id].mask" in p
+          assert "refcount and status mismatch" in p
+          (t/"original-wrapper.inc").write_text(source+"\n")
+          (t/"evidence/source-pins.txt").write_text("pmc.c "+hashlib.sha256((t/"pmc.c").read_bytes()).hexdigest()+"\npowergate.c "+hashlib.sha256((t/"powergate.c").read_bytes()).hexdigest()+"\nwrapper "+hashlib.sha256((source+"\n").encode()).hexdigest()+"\n")
+          PY
+      - name: Execute actual unmodified original C wrapper against isolated status and data fixture
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r47"
+          cat > "$t/fixture.c" <<'C'
+          /* SPDX-License-Identifier: MIT; original GPL wrapper compiled separately
+           * from pinned public source, mock-only, no privileged instructions. */
+          #include <stdint.h>
+          #include <stdbool.h>
+          #include <assert.h>
+          #include <inttypes.h>
+          #include <stdio.h>
+          typedef uint32_t u32;
+          #define NR_SMC_REGS 6
+          #define PMC_READ 0xaa
+          #define TEGRA_SIP_PMC_COMMAND_FID 0xC2FFFE00
+          struct pmc_smc_regs { uint64_t args[NR_SMC_REGS]; };
+          struct mock_device { uintptr_t base; };
+          static struct mock_device dev={0x10000000};
+          static struct mock_device *pmc=&dev;
+          static bool secure,replace_x1;
+          static unsigned smc_count,direct_count;
+          static uint64_t result_x1;
+          static unsigned long status;
+          static bool get_secure_pmc_setting(void){return secure;}
+          static unsigned long send_smc(u32 fid,struct pmc_smc_regs *regs){
+              assert(fid==TEGRA_SIP_PMC_COMMAND_FID);
+              assert(regs->args[0]==PMC_READ&&regs->args[1]==0x38);
+              for(unsigned i=2;i<NR_SMC_REGS;i++)assert(regs->args[i]==0);
+              smc_count++;
+              if(replace_x1)regs->args[0]=result_x1;
+              return status;
+          }
+          static u32 readl(uintptr_t addr){
+              assert(addr==0x10000038);
+              direct_count++;return 0x12345678;
+          }
+          #include "original-wrapper.inc"
+          static void run(const char *name,bool sec,bool replace,unsigned long st,uint64_t data,u32 expected,unsigned smc,unsigned direct){
+              secure=sec;replace_x1=replace;status=st;result_x1=data;
+              smc_count=direct_count=0;
+              u32 observed=tegra_pmc_readl(0x38);
+              assert(observed==expected&&smc_count==smc&&direct_count==direct);
+              printf("{\"case\":\"%s\",\"secure_path\":%s,\"fixture_status\":%lu,\"wrapper_value\":%" PRIu32 ",\"mock_smc_calls\":%u,\"mock_direct_reads\":%u}\n",name,sec?"true":"false",st,observed,smc_count,direct_count);
+          }
+          int main(void){
+              run("secure_success",true,true,0,0x12345678,0x12345678,1,0);
+              run("secure_refusal_x1_unchanged",true,false,0xffffffff,0,0xaa,1,0);
+              run("secure_refusal_x1_changed",true,true,0xffffffff,0x00000000,0,1,0);
+              run("direct_read",false,false,0,0,0x12345678,0,1);
+              return 0;
+          }
+          C
+          gcc -std=gnu11 -Wall -Wextra -Werror -O2 "$t/fixture.c" -o "$t/fixture"
+          "$t/fixture" | tee "$t/evidence/fixture.jsonl"
+      - name: Independent critic and first-boot warning correlation
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r47/evidence"
+          r=[json.loads(l) for l in (t/"fixture.jsonl").read_text().splitlines()]
+          expected={"secure_success":(0,0x12345678,1,0),"secure_refusal_x1_unchanged":(0xffffffff,0xaa,1,0),"secure_refusal_x1_changed":(0xffffffff,0,1,0),"direct_read":(0,0x12345678,0,1)}
+          assert len(r)==len(expected) and {x["case"] for x in r}==set(expected)
+          for x in r:assert (x["fixture_status"],x["wrapper_value"],x["mock_smc_calls"],x["mock_direct_reads"])==expected[x["case"]]
+          d=json.loads(pathlib.Path("comparison/first-boot-differential.json").read_text())
+          assert d["schema"]=="cre.gpu.r44.first-boot-version-differential/1"
+          p=d["profiles"]
+          assert p["v28"]["uart_sha256"]=="01ba52d6bef2c8aa97bc356e5197c3f2b3d59d4e5c202da4ab9b03b3a2decb47"
+          assert p["v27"]["uart_sha256"]=="42511d8baf321546e5d94b3aa9e604e3ce29827288182d812bcc57c6ae0c39bb"
+          warns={v:sum("powergate-t21x.c" in x["text"] for x in p[v]["warnings"]) for v in ("v28","v27")}
+          assert warns=={"v28":3,"v27":0}
+          result={"schema":"cre.gpu.r47.original-pmc-status-propagation/1","original_wrapper_executed":True,"mock_only":True,"source_revision":"6944a5ce1dae5947ff24ada6b6592d9e3062d38c","source_blob":"0c29d9e3e1571e2460c78f32751a04dbd3f55d29","cases":r,"refusal_status_not_checked_by_wrapper":True,"observed_prior_first_boot_powergate_warnings":warns,"correlation_not_causation":True,"native_powergate_status_in_this_test":False,"physical_mmio":False,"driver_initialized":False}
+          (t/"receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("ORIGINAL_PMC_WRAPPER_STATUS",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain isolated metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r47-pmc-status-propagation-evidence
+          path: ${{ runner.temp }}/r47/evidence/
+          retention-days: 7
+          if-no-files-found: warn
