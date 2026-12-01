@@ -1,0 +1,190 @@
+name: CRE GPU R17 pinned native Tegra 1GiB vs 2GiB original Linux memory differential
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r17-pinned-memory-bakeoff.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate immutable remote memory-probe source without changing its branch
+        uses: actions/checkout@v4
+        with:
+          ref: 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          path: r13-source
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          test "$(git -C r13-source rev-parse HEAD)" = 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          test "$(git hash-object r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py)" = e5717b495c37ace4fe85bdc8162cba325548f538
+          test "$(git hash-object r13-source/qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(git hash-object qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S)" = 539ab224b49382639958db1bebdede98a8526a5c
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r17/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r17/evidence/executing-source.txt"
+          git -C r13-source rev-parse HEAD > "$RUNNER_TEMP/r17/evidence/probe-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r17/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r17/bpmp.o" "$RUNNER_TEMP/r17/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r17/bpmp.o" > "$RUNNER_TEMP/r17/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r17/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r17/bpmp-no-car.o" "$RUNNER_TEMP/r17/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S \
+            -o "$RUNNER_TEMP/r17/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r17/entry.o" "$RUNNER_TEMP/r17/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S \
+            -o "$RUNNER_TEMP/r17/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r17/entry-no-branch.o" "$RUNNER_TEMP/r17/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r17/entry.o" > "$RUNNER_TEMP/r17/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r17/entry-no-branch.o" > "$RUNNER_TEMP/r17/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r17/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r17/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r05-l4t4.9-tegra-guest-first-failure
+          run-id: 46544224261
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/gpl-l4t49-nano-Image | cut -d' ' -f1)" = 65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4
+          test "$(sha256sum original/gpl-l4t49-nano-b01.dtb | cut -d' ' -f1)" = 6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/gpu-config.txt
+          grep -q '^CONFIG_GK20A=m' original/gpu-config.txt
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/gpl-l4t49-nano-Image original/gpl-l4t49-nano-b01.dtb \
+            > "$RUNNER_TEMP/r17/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r17/evidence/original-driver-selection.txt"
+      - name: Independently decode original board DTB memory properties
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess
+          p="original/gpl-l4t49-nano-b01.dtb"
+          def get(*args):
+              return subprocess.check_output(["fdtget",*args],text=True).strip()
+          ac=int(get("-t","x",p,"/","#address-cells"),16)
+          sc=int(get("-t","x",p,"/","#size-cells"),16)
+          assert ac in (1,2) and sc in (1,2)
+          def number(cells):
+              n=0
+              for cell in cells: n=(n<<32)|int(cell,16)
+              return n
+          ranges=[]
+          for node in get("-l",p,"/").splitlines():
+              if node=="memory" or node.startswith("memory@"):
+                  try: cells=get("-t","x",p,"/"+node,"reg").split()
+                  except subprocess.CalledProcessError: continue
+                  width=ac+sc
+                  assert len(cells)%width==0
+                  for i in range(0,len(cells),width):
+                      ranges.append({"node":node,"base":number(cells[i:i+ac]),"size":number(cells[i+ac:i+width])})
+          result={"address_cells":ac,"size_cells":sc,"memory_ranges":ranges,"raw_dtb_total_bytes":sum(x["size"] for x in ranges)}
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"r17/evidence/dtb-memory.json"
+          out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("ORIGINAL_DTB_MEMORY",json.dumps(result,sort_keys=True))
+          PY
+      - name: Execute native Tegra paired positive and negative controls at both memory sizes
+        run: |
+          set -euo pipefail
+          for ram in 1024 2048; do
+            set +e
+            python3 r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py \
+              --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+              --kernel "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-Image" \
+              --dtb "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-b01.dtb" \
+              --bpmp "$RUNNER_TEMP/r17/bpmp.bin" \
+              --bpmp-no-car "$RUNNER_TEMP/r17/bpmp-no-car.bin" \
+              --trampoline "$RUNNER_TEMP/r17/entry.bin" \
+              --trampoline-no-branch "$RUNNER_TEMP/r17/entry-no-branch.bin" \
+              --ram-mib "$ram" \
+              --out "$RUNNER_TEMP/r17/evidence/guest-$ram"
+            code=$?
+            set -e
+            printf '%s\n' "$code" > "$RUNNER_TEMP/r17/evidence/probe-$ram.exit"
+          done
+      - name: Independent paired source-identity and UART oracle
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r17/evidence"
+          mem=json.loads((e/"dtb-memory.json").read_text())
+          results={}
+          faults=re.compile(r"kernel BUG at|Internal error: Oops|Kernel panic|Unable to handle|Unhandled fault",re.I)
+          for ram in (1024,2048):
+              p=e/f"guest-{ram}"
+              rc=int((e/f"probe-{ram}.exit").read_text())
+              if not (p/"original-l4t49-handoff.json").is_file():
+                  results[str(ram)]={"probe_exit":rc,"classification":"NATIVE_PROBE_NO_COMPLETE_RECEIPT"}
+                  continue
+              d=json.loads((p/"original-l4t49-handoff.json").read_text())
+              assert d["original_kernel_sha256"]=="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4"
+              assert d["original_board_dtb_sha256"]=="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"
+              assert d["qemu_binary_sha256"]=="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e"
+              assert d["qemu_ram_mib"]==ram
+              assert not d["real_nvgpu_driver_initialized"] and not d["firmware_chain_qualified"]
+              raw=(p/"full-uart.txt").read_bytes()
+              uart=raw.decode("utf-8",errors="replace")
+              lines=uart.splitlines()
+              markers=[v for v in lines if faults.search(v)]
+              negatives=[(p/f"{x}-uart.txt").read_bytes() for x in ("no_car","no_branch")]
+              assert all(not x for x in negatives)
+              assert len(raw)<=262144
+              result={"probe_exit":rc,"source_handoff_qualified":d["source_built_kernel_staged_and_entry_handoff_qualified"],"raw_uart_bytes":len(raw),"uart_sha256":hashlib.sha256(raw).hexdigest(),"kernel_version_observed":bool(re.search(r"\bLinux version 4\.9\.",uart)),"original_pmd_fault":bool("alloc_init_pmd" in uart and ("mmu.c:186" in uart or "Kernel panic" in uart)),"panic_observed":bool(re.search(r"Kernel panic",uart)),"first_fault":markers[0] if markers else None,"memory_init_marker":bool(re.search(r"Memory:.*available",uart)),"last_uart_lines":lines[-20:],"first_uart_lines":lines[:16]}
+              results[str(ram)]=result
+              print("NATIVE_MEMORY_PROFILE",ram,json.dumps(result,sort_keys=True))
+          a,b=results["1024"],results["2048"]
+          valid=all(x.get("probe_exit")==0 and x.get("source_handoff_qualified") and x.get("kernel_version_observed") for x in (a,b))
+          old=bool(a.get("original_pmd_fault"))
+          new=bool(b.get("original_pmd_fault"))
+          classification="INCOMPLETE_OR_UNQUALIFIED_COMPARISON"
+          if valid:
+              if not old: classification="HISTORICAL_PMD_FAILURE_NOT_REPRODUCED"
+              elif new: classification="PMD_FAILURE_PERSISTS_AT_2048"
+              else: classification="PMD_FAILURE_NOT_OBSERVED_AT_2048_WITHIN_BOUNDED_WINDOW"
+          receipt={"schema":"cre.gpu.r17.memory-differential/1","source_probe_revision":"4d85c4867fb73522a77c3d8400a6f26f0188a857","source_image_sha256":"65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4","source_dtb_memory":mem,"profiles":results,"comparison_qualified":valid,"classification":classification,"full_linux_boot_qualified":False,"nvgpu_driver_initialized":False,"physical_jetson_hil":False}
+          (e/"memory-differential.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_MEMORY_DIFFERENTIAL",classification)
+          assert valid, "native differential not independently qualified; retain evidence"
+          PY
+      - name: Retain both source-bound native profiles and independent verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r17-native-memory-differential
+          path: ${{ runner.temp }}/r17/evidence/
+          retention-days: 7
+          if-no-files-found: warn
