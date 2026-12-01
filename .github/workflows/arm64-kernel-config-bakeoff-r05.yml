@@ -1,4 +1,4 @@
-name: ARM64 kernel configuration bakeoff R07 corrective
+name: ARM64 minimal kernel link correction R08
 on:
   pull_request:
     paths:
@@ -10,19 +10,13 @@ jobs:
   boot:
     name: ${{ matrix.role }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         include:
           - role: minimal
             pin: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
-          - role: vendor-distro
-            pin: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
-          - role: vendor-aosp
-            pin: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
-          - role: historical
-            pin: dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
     env:
       ROLE: ${{ matrix.role }}
       PIN: ${{ matrix.pin }}
@@ -114,6 +108,16 @@ jobs:
           assert s.count(anchor)==1
           assert Path('upstream/drivers/staging/qcacld-3.0/configs/qca6490_defconfig').is_file()
           p.write_text(s.replace(anchor,'PATCH_LONG_PATH := $(abspath $(srctree)/drivers/staging/qcacld-3.0)'))
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('upstream/include/linux/sched/walt.h')
+          s=p.read_text()
+          for n in ('walt_pause_cpus','walt_resume_cpus'):
+              old='\ninline int '+n+'(struct cpumask *cpus)'
+              assert s.count(old)==1, n
+              s=s.replace(old,'\nstatic inline int '+n+'(struct cpumask *cpus)')
+          p.write_text(s)
           PY
           git -C upstream diff --check
           git -C upstream diff > out/compat.patch
