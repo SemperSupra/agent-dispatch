@@ -1,0 +1,135 @@
+name: CRE GPU R42 source-pinned GM20B Host1x and SMMU crosswalk
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r42-gm20b-donor-census.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-crosswalk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact original matched source-built Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: original
+      - name: Verify source snapshots and actual original board declaration
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r42"
+          mkdir -p "$t/evidence" "$t/source"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,struct,subprocess
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r42"
+          pins=[["nouveau-gr","torvalds/linux","adc218676eef25575469234709c2d87185ca223a","drivers/gpu/drm/nouveau/nvkm/engine/gr/gm20b.c","458cd1a00d3f853b864fc7747a61835e07c2fd56"],["nouveau-mmu","torvalds/linux","adc218676eef25575469234709c2d87185ca223a","drivers/gpu/drm/nouveau/nvkm/subdev/mmu/gm20b.c","e6e1a8ad701ef4371982a328f36b49ed69a10797"],["host1x05","torvalds/linux","adc218676eef25575469234709c2d87185ca223a","drivers/gpu/host1x/hw/host1x05.c","6d9803343aae5f2f1a046684eb8a944a9ed7a18d"],["linux-smmu","torvalds/linux","adc218676eef25575469234709c2d87185ca223a","drivers/iommu/tegra-smmu.c","7f633bb5efef166b551f3d632bd221d9b5dd1bd1"],["mainline-dtsi","torvalds/linux","adc218676eef25575469234709c2d87185ca223a","arch/arm64/boot/dts/nvidia/tegra210.dtsi","882b1d1f4ada8d9e275e5a6bee633a21cc6cdb2d"],["nvgpu-module","OE4T/linux-tegra-4.9","6944a5ce1dae5947ff24ada6b6592d9e3062d38c","nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c","ac62105bd2b6aecd898e943b05870995a14f0625"],["qemu-board","yellows8/tegra_qemu","1e835d58bbf9ad818047ceba2257f1dcbda3911b","hw/arm/tegra2/tegrax1.c","f31c03fb8a9eadddc16139302bcfd732458a19fd"],["qemu-map","yellows8/tegra_qemu","1e835d58bbf9ad818047ceba2257f1dcbda3911b","hw/arm/tegra2/include/iomap.h","05cc2e0341c2cf514bf0a78c6de1b09a62a73c58"],["qemu-gpu","yellows8/tegra_qemu","1e835d58bbf9ad818047ceba2257f1dcbda3911b","hw/arm/tegra2/ahb/gpu/gpu.c","2f05a5331a33bff87cb0aac98a8e3773318b63e8"],["qemu-host1x","yellows8/tegra_qemu","1e835d58bbf9ad818047ceba2257f1dcbda3911b","hw/arm/tegra2/ahb/host1x/grhost.c","3bc3f9a551dcd95ef7e1a87802b534528ff72567"],["qemu-mc","yellows8/tegra_qemu","1e835d58bbf9ad818047ceba2257f1dcbda3911b","hw/arm/tegra2/axi/mc/mc.c","c0da68056d997f7ae17822944abea33542a0cd5c"]]
+          sources={}
+          evidence=[]
+          for key,repo,rev,path,blob in pins:
+              url="https://raw.githubusercontent.com/"+repo+"/"+rev+"/"+path
+              dest=t/"source"/(key+".txt")
+              subprocess.run(["curl","--fail","--silent","--show-error","--retry","2","--max-time","60",url,"-o",str(dest)],check=True)
+              raw=dest.read_bytes()
+              assert 0<len(raw)<=4*1024*1024
+              assert hashlib.sha1(("blob "+str(len(raw))+"\0").encode()+raw).hexdigest()==blob,key
+              sources[key]=raw.decode()
+              evidence.append({"key":key,"repository":repo,"revision":rev,"path":path,"git_blob":blob,"sha256":hashlib.sha256(raw).hexdigest(),"size":len(raw)})
+          (t/"evidence/source-pins.json").write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n")
+          # Bounded read-only parser of the original compiled DTB, no guest execution.
+          b=pathlib.Path("original/payload/board.dtb").read_bytes()
+          digest=hashlib.sha256(b).hexdigest()
+          assert digest=="15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd"
+          hdr=struct.unpack_from(">10I",b)
+          assert hdr[0]==0xd00dfeed and hdr[1]==len(b)
+          off,strings=hdr[2],hdr[3]
+          struct_end=off+hdr[9]
+          strings_end=strings+hdr[8]
+          assert 40<=off<struct_end<=len(b) and 40<=strings<strings_end<=len(b)
+          stack=[];nodes={};terminated=False
+          def cstr(pos,limit):
+              end=b.find(b"\0",pos,limit)
+              assert end>=pos
+              return b[pos:end].decode(),end+1
+          while off+4<=struct_end:
+              token=struct.unpack_from(">I",b,off)[0];off+=4
+              if token==1:
+                  n,off=cstr(off,struct_end)
+                  off=(off+3)&~3
+                  stack.append(n)
+                  key="/".join(stack) or "/"
+                  assert key not in nodes
+                  nodes[key]={}
+              elif token==2:
+                  assert stack;stack.pop()
+              elif token==3:
+                  assert stack and off+8<=struct_end
+                  size,nameoff=struct.unpack_from(">II",b,off);off+=8
+                  assert off+size<=struct_end and nameoff<hdr[8]
+                  n,_=cstr(strings+nameoff,strings_end)
+                  nodes["/".join(stack) or "/"][n]=b[off:off+size]
+                  off=(off+size+3)&~3
+              elif token==4:continue
+              elif token==9:
+                  assert not stack;terminated=True;break
+              else:raise ValueError("invalid FDT token")
+          assert terminated and len(nodes)<10000
+          def strings_prop(p):return p.rstrip(b"\0").decode(errors="replace").split("\0") if p else []
+          def cells(p):
+              assert len(p)%4==0
+              return [f"0x{x:08x}" for x in struct.unpack(">"+str(len(p)//4)+"I",p)]
+          gpu=[];host=[]
+          for path,props in nodes.items():
+              comp=strings_prop(props.get("compatible",b""))
+              isgpu="nvidia,tegra210-gm20b" in comp or "nvidia,gm20b" in comp
+              ishost=any("host1x" in c and c.startswith("nvidia,") for c in comp)
+              if not (isgpu or ishost):continue
+              item={"node":path,"compatible":comp,"status":strings_prop(props.get("status",b"okay\0")),"reg_cells_raw":cells(props.get("reg",b"")),"interrupt_cells_raw":cells(props.get("interrupts",b"")),"clock_names":strings_prop(props.get("clock-names",b"")),"reset_names":strings_prop(props.get("reset-names",b"")),"iommu_cells_raw":cells(props.get("iommus",b""))}
+              (gpu if isgpu else host).append(item)
+          assert len(gpu)>=1 and len(host)>=1
+          s=sources["mainline-dtsi"]
+          assert 'gpu@57000000' in s and 'compatible = "nvidia,gm20b";' in s
+          assert 'iommus = <&mc TEGRA_SWGROUP_GPU>;' in s
+          assert 'host1x@50000000' in s and 'iommus = <&mc TEGRA_SWGROUP_HC>;' in s
+          fw=sorted(set(re.findall(r'MODULE_FIRMWARE\("([^"]+)"\);',sources["nouveau-gr"])))
+          assert len(fw)==10 and all(f.startswith("nvidia/gm20b/gr/") for f in fw)
+          assert 'nvidia,tegra210-gm20b' in sources["nvgpu-module"]
+          assert "gk20a_probe" in sources["nvgpu-module"] and "platform_get_irq(dev, 0)" in sources["nvgpu-module"] and "platform_get_irq(dev, 1)" in sources["nvgpu-module"]
+          assert all(x in sources["host1x05"] for x in ("host1x_channel_ops","host1x_cdma_ops","host1x_syncpt_ops"))
+          assert all(x in sources["linux-smmu"] for x in ("tegra_smmu_map","tegra_smmu_unmap","tegra_smmu_iova_to_phys"))
+          assert "NVIF_CLASS_VMM_GM200" in sources["nouveau-mmu"]
+          board=sources["qemu-board"];m=sources["qemu-map"];g=sources["qemu-gpu"]
+          assert 'sysbus_create_varargs("tegra.gpu", TEGRA_GK20A_BAR0_BASE,' in board
+          assert 'DIRQ(INT_GPU_STALL)' in board and 'DIRQ(INT_GPU_NONSTALL)' in board
+          assert 'TEGRA_GRHOST_BASE' in board and 'TEGRA_HOST1X_BASE' in board
+          constants={}
+          for name in ("TEGRA_GRHOST_BASE","TEGRA_HOST1X_BASE","TEGRA_GK20A_BAR0_BASE","TEGRA_GK20A_BAR1_BASE"):
+              match=re.search(r"^#define\s+"+name+r"\s+(0x[0-9a-fA-F]+)",m,re.M)
+              assert match,name
+              constants[name]=match.group(1).lower()
+          assert constants=={"TEGRA_GRHOST_BASE":"0x50000000","TEGRA_HOST1X_BASE":"0x54000000","TEGRA_GK20A_BAR0_BASE":"0x57000000","TEGRA_GK20A_BAR1_BASE":"0x58000000"}
+          assert "tegra_gpu_translate_gmmu" in g and "tegra_gpu_parse_gpfifo_cmds" in g and "host1x_incr_syncpt" in g
+          assert "Not intended to render anything" in g
+          assert "host1x_init_cdma" in sources["qemu-host1x"] and "host1x_init_syncpts" in sources["qemu-host1x"]
+          assert "MC_SMMU_GPU_ASID_0" in sources["qemu-mc"]
+          # State the limits: raw cells do not resolve parent ranges or phandles;
+          # source symbols and declarations are not executable compatibility proof.
+          result={"schema":"cre.gpu.r42.gm20b-donor-crosswalk/1","original_board_dtb_sha256":digest,"original_board_gpu_nodes":gpu,"original_board_host1x_nodes":host,"qemu_address_constants":constants,"mainline_nouveau_firmware_names":fw,"source_evidence_count":len(evidence),"native_model_gmmu_gpfifo_syncpoint_source_present":True,"native_model_rendering_qualified":False,"iommu_end_to_end_qualified":False,"physical_address_translation_from_dtb_qualified":False,"actual_driver_loaded":False,"proprietary_firmware_bytes_acquired":0,"production_selection":False}
+          (t/"evidence/crosswalk.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("GM20B_SOURCE_DONOR_CROSSWALK",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain source identities and board crosswalk metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r42-gm20b-source-donor-crosswalk
+          path: ${{ runner.temp }}/r42/evidence/
+          retention-days: 7
+          if-no-files-found: warn
