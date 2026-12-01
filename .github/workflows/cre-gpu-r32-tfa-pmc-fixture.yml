@@ -55,7 +55,7 @@ jobs:
           qemu-aarch64 "$t/pmc-fixture" | tee "$t/evidence/fixture.jsonl"
           test -z "$(git -C tfa status --porcelain --untracked-files=no)"
           sha256sum "$t/pmc-fixture" > "$t/evidence/executable.sha256"
-      - name: Independent receipt critic: data returns, side effects and refusal arms
+      - name: "Independent receipt critic: data returns, side effects and refusal arms"
         run: |
           set -euo pipefail
           python3 - <<'PY'
