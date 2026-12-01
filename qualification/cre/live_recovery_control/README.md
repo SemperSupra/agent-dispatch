@@ -118,3 +118,17 @@ The identity refusal is intentionally induced, not a spontaneous provider
 failure. Unexpected incomplete acquisition, ambiguous mutation, missing
 identity or unsuccessful retirement remain unqualified; no host-wide,
 controller-crash or generic workload cleanup claim is made.
+
+### Disconnected read-only cleanup transport
+
+The fixed `--cleanup-fault transport` arm aborts before FIFO release. It creates
+an isolated, private, non-listening Unix socket and observes actual ECONNREFUSED
+and a nonzero Docker read-only inspect response. No mutating request is sent
+there; the admitted default Docker daemon is neither changed nor stopped.
+The original owned retirement attempt records the refusal, sibling retirement
+continues independently, and one exact-incarnation re-observed owned attempt
+uses the original admitted daemon. Operation failure remains distinct from
+confirmed scoped fixture retirement. This does not qualify daemon outages,
+ambiguous mutation acknowledgements, general transport retries, or recovery of
+arbitrary workloads. The existing independent workflow audit checks the actual
+scratch bytes, exact body identities, process/cgroup retirement and image tag.
