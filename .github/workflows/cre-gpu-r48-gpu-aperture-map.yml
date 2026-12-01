@@ -1,0 +1,124 @@
+name: CRE GPU R48 source-defined GPU simulation aperture and native memory map
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r48-gpu-aperture-map.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  aperture-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact previously built native Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Hydrate exact original board source crosswalk
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r42-gm20b-source-donor-crosswalk
+          run-id: 46664456260
+          github-token: ${{ github.token }}
+          path: crosswalk
+      - name: Verify original source simulation condition and exact emulator
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r48"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          l=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2
+          curl --retry 2 -fsSLo "$t/sim.c" "$l/os/linux/sim.c"
+          curl --retry 2 -fsSLo "$t/gk20a.h" "$l/include/nvgpu/gk20a.h"
+          curl --retry 2 -fsSLo "$t/gpu.c" "$q/ahb/gpu/gpu.c"
+          test "$(git hash-object "$t/sim.c")" = 792ce80e30fb3e60c6f8fe219e12d350908527c8
+          test "$(git hash-object "$t/gk20a.h")" = 19bfaee024b5e6ed71c8414036a6d73066f99a3d
+          test "$(git hash-object "$t/gpu.c")" = 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+          grep -F 'GK20A_SIM_IORESOURCE_MEM 2' "$t/gk20a.h"
+          grep -F 'if (!nvgpu_platform_is_simulation(g))' "$t/sim.c"
+          grep -F 'Not intended to render anything' "$t/gpu.c"
+          sha256sum "$t/"{sim.c,gk20a.h,gpu.c} > "$t/evidence/source-pins.txt"
+      - name: Observe actual stopped native QEMU topology with no MMIO or guest access
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,socket,subprocess,sys,time
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r48"
+          e=t/"evidence"
+          root=pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          sys.path.insert(0,str(root/"qualification/cre_gpu_r07/bpmp_boot"))
+          from qmp_probe import qmp_command
+          x=json.loads((root/"crosswalk/crosswalk.json").read_text())
+          assert x["schema"]=="cre.gpu.r42.gm20b-donor-crosswalk/1"
+          assert x["original_board_dtb_sha256"]=="15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd"
+          gpu=[g for g in x["original_board_gpu_nodes"] if g["node"]=="/gpu"]
+          assert len(gpu)==1 and "okay" in gpu[0]["status"]
+          cells=[int(v,16) for v in gpu[0]["reg_cells_raw"]]
+          assert len(cells)==12
+          declared=[((cells[i]<<32)|cells[i+1],(cells[i+2]<<32)|cells[i+3]) for i in range(0,12,4)]
+          assert declared==[(0x57000000,0x1000000),(0x58000000,0x1000000),(0x538f0000,0x1000)]
+          source=(t/"sim.c").read_text()
+          m=re.search(r"if \(!nvgpu_platform_is_simulation\(g\)\)\s*return 0;",source)
+          assert m and source.find("GK20A_SIM_IORESOURCE_MEM",m.end())>m.end()
+          sock=t/"native.sock"
+          qemu=root/"replay/tegra-qemu-system-aarch64"
+          cmd=[str(qemu),"-M","tegrax1","-m","2048","-S","-audio","driver=none","-nodefaults","-display","none","-serial","none","-monitor","none","-qmp",f"unix:{sock},server=on,wait=off"]
+          with (e/"native-stderr.txt").open("wb") as err:
+              child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err,start_new_session=True)
+              try:
+                  until=time.monotonic()+12
+                  while not sock.exists() and child.poll() is None and time.monotonic()<until:time.sleep(.06)
+                  assert sock.exists(),"native topology QMP absent"
+                  with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+                      conn.settimeout(8);conn.connect(str(sock));stream=conn.makefile("rwb",buffering=0)
+                      assert "QMP" in json.loads(stream.readline())
+                      qmp_command(stream,{"execute":"qmp_capabilities"})
+                      status=qmp_command(stream,{"execute":"query-status"})
+                      assert status["running"] is False
+                      topo=qmp_command(stream,{"execute":"human-monitor-command","arguments":{"command-line":"info mtree"}})
+                      flat=qmp_command(stream,{"execute":"human-monitor-command","arguments":{"command-line":"info mtree -f"}})
+                      assert isinstance(topo,str) and isinstance(flat,str)
+                      assert len(topo)<2*1024*1024 and len(flat)<2*1024*1024
+                      stream.close()
+              finally:
+                  if child.poll() is None:child.terminate()
+                  try:child.wait(timeout=4)
+                  except subprocess.TimeoutExpired:child.kill();child.wait(timeout=4)
+          (e/"memory-tree.txt").write_text(topo)
+          (e/"memory-tree-flat.txt").write_text(flat)
+          pattern=re.compile(r"^\s*([0-9a-fA-F]{8,16})-([0-9a-fA-F]{8,16})\s+\(.*?\):\s*(.+)$")
+          entries=[]
+          for l in topo.splitlines():
+              m=pattern.match(l)
+              if m:entries.append((int(m[1],16),int(m[2],16),m[3],l.strip()))
+          assert entries,"No parseable memory-tree entries"
+          records=[]
+          for i,(start,size) in enumerate(declared):
+              end=start+size-1
+              covering=[{"name":n,"start":hex(a),"end":hex(b),"line":l} for a,b,n,l in entries if a<=start and b>=end and ("tegra.gpu" in n.lower() or (b-a+1)<0x10000000)]
+              overlapping=[{"name":n,"start":hex(a),"end":hex(b),"line":l} for a,b,n,l in entries if max(a,start)<=min(b,end) and (b-a+1)<0x10000000]
+              records.append({"resource_index":i,"declared_start":hex(start),"declared_size":size,"conditional_simulation_resource":i==2,"covering_named_model_regions":covering[:20],"overlapping_named_model_regions":overlapping[:30],"native_gpu_region_covers":any("tegra.gpu" in a["name"] for a in covering)})
+          assert records[0]["native_gpu_region_covers"] and records[1]["native_gpu_region_covers"],records
+          result={"schema":"cre.gpu.r48.native-gpu-aperture-topology/1","original_board_dtb_sha256":x["original_board_dtb_sha256"],"records":records,"original_driver_resource2_only_when_simulation":True,"emulator_stopped":True,"guest_register_access":False,"guest_executed":False,"mapping_observation":"QMP memory tree across address spaces; not proof of guest translation or MMIO semantics","functional_gpu_qualified":False,"driver_initialized":False}
+          (e/"receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_GPU_APERTURE_TOPOLOGY",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain native topology metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r48-native-aperture-topology
+          path: ${{ runner.temp }}/r48/evidence/
+          retention-days: 7
+          if-no-files-found: warn
