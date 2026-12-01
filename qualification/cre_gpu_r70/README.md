@@ -1,0 +1,7 @@
+# R70 experimental empty-runlist stall contract
+
+Authority: CRE GPU DLE issue 27. This additive lab candidate is not an approved emulator or a claim of silicon fidelity. It is derived from the exact source anchors and diagnostic mismatch established by R66–R69.
+
+Default behavior remains donor behavior; explicitly opt in with `-global tegra.gpu.cre-r70-empty-runlist=on` on the isolated candidate. Only the exact engine-0 empty command is admitted, with no DMA or descriptor execution. Unsupported submission is deliberately represented as blocked until reset, not as a fabricated hardware error or successful operation. The candidate separates driver and legacy pending sources, makes the admitted FIFO bit W1C, derives PFIFO status, and controls stall output with the FIFO enable, MC mask and MC enable. These are candidate semantics requiring further original-driver/hardware qualification. The existing synthetic nonstall stimulus is retained. The candidate rejects migration save/load in opt-in mode; default uses the original v1 register-only schema. Actual migration is not qualified.
+
+`runlist.inc` is the exact code compiled by the C fixture and inserted into the pinned donor by `apply.py`. The native job composes the prior R53 I2C correction and validates the explicitly enabled device with the existing R68 QTest transport. It never uses actual NVIDIA firmware, runs a guest driver, or publishes private material. Fresh evidence directories avoid unrelated tracked files. The build remains experimental until the DLE accepts the receipt; no production promotion.
