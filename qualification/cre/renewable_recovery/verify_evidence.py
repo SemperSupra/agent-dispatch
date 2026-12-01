@@ -114,8 +114,12 @@ def verify(raw, digest, run_id, attempt, checkout):
     need(all(g[k] is True for k in ("unsealed_refused", "wrong_expected_refused",
                                      "original_preserved", "closed_refused")), "parent controls")
     manifest = a["source_sha256"]
+    operator_sources = {VERIFIER,
+                        "qualification/cre/renewable_recovery/audit.py",
+                        "qualification/cre/renewable_recovery/operate.py"}
     need(type(manifest) is dict and
-         set(manifest) in (SOURCE_PATHS, SOURCE_PATHS | {VERIFIER}) and
+         set(manifest) in (SOURCE_PATHS, SOURCE_PATHS | {VERIFIER},
+                           SOURCE_PATHS | operator_sources) and
          all(hex_id(v, 64) for v in manifest.values()), "source manifest shape")
     pins = p["member_sha256"]
     need(type(pins) is dict and
