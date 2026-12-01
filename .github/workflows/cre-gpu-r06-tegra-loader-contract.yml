@@ -1,0 +1,82 @@
+name: CRE GPU R06 real Tegra X1 bootloader versus Linux kernel handoff contract
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r06-tegra-loader-contract.yml"
+      - "qualification/cre_gpu_r06/boot_contract/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-defined-loader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check original probe source and source-only restrictions
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r06/boot_contract/probe.py
+          mkdir -p "$RUNNER_TEMP/r06"
+          git rev-parse HEAD > "$RUNNER_TEMP/r06/executing-ref.txt"
+      - name: Obtain previously built GPL QEMU executable from exact published public run
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify the original Tegra machine source and previously hashed executable
+        run: |
+          set -euo pipefail
+          url="https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2/tegrax1.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r06/tegrax1.c" "$url"
+          test "$(git hash-object "$RUNNER_TEMP/r06/tegrax1.c")" = f31c03fb8a9eadddc16139302bcfd732458a19fd
+          test -s "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test "$(sha256sum "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          sha256sum "$RUNNER_TEMP/r06/tegrax1.c" |
+            tee "$RUNNER_TEMP/r06/source-sha256.txt"
+          "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" -M help |
+            grep -E 'tegrax1' > "$RUNNER_TEMP/r06/available-machines.txt"
+      - name: Execute stopped real Tegra QEMU for source-defined kernel and bootloader probes
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r06/boot_contract/probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --machine-source "$RUNNER_TEMP/r06/tegrax1.c" \
+            --out "$RUNNER_TEMP/r06/results"
+          test -s "$RUNNER_TEMP/r06/results/tegra-loader-contract.json"
+      - name: Independent actual RAM readback, unsupported kernel path and fidelity critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r06/results'
+          r=json.loads((p/'tegra-loader-contract.json').read_text())
+          assert r['schema']=='cre.gpu.r06.tegra-boot-handoff/1'
+          assert r['machine_source_git_blob']=='f31c03fb8a9eadddc16139302bcfd732458a19fd'
+          assert r['qemu_binary_sha256']=='41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e'
+          a,b=r['results']
+          assert a['mode']=='bootloader' and a['observed_sentinel']
+          assert b['mode']=='kernel' and not b['observed_sentinel']
+          assert a['qtest_read_address']==b['qtest_read_address']=='0x40010000'
+          assert not r['operating_system_or_original_nvgpu_executed'] and not r['firmware_chain_qualified']
+          assert not a['linux_guest_booted'] and not b['nvgpu_driver_initialized']
+          assert (p/'bootloader-qtest.json').is_file() and (p/'kernel-qtest.json').is_file()
+          print('INDEPENDENT_REAL_TEGRA_LOADER_BOUNDARY_PASS; kernel direct loader not accepted')
+          PY
+      - name: Retain original source and independent boot-loader readback, not executable binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r06-source-tegra-boot-handoff
+          path: |
+            ${{ runner.temp }}/r06/executing-ref.txt
+            ${{ runner.temp }}/r06/source-sha256.txt
+            ${{ runner.temp }}/r06/available-machines.txt
+            ${{ runner.temp }}/r06/results/
+          retention-days: 7
+          if-no-files-found: warn
