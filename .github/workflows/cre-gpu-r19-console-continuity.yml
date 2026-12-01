@@ -1,0 +1,199 @@
+name: CRE GPU R19 native Linux console continuity differential
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r19-console-continuity.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate immutable remote memory-probe source without changing its branch
+        uses: actions/checkout@v4
+        with:
+          ref: 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          path: r13-source
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          test "$(git -C r13-source rev-parse HEAD)" = 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          test "$(git hash-object r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py)" = e5717b495c37ace4fe85bdc8162cba325548f538
+          test "$(git hash-object r13-source/qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(git hash-object qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S)" = 539ab224b49382639958db1bebdede98a8526a5c
+          test "$(git hash-object qualification/cre_gpu_r18/psci/diagnostic_monitor.S)" = 7657671bbcb1b6d4dddbe89b1973046079623d37
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r19/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r19/evidence/executing-source.txt"
+          git -C r13-source rev-parse HEAD > "$RUNNER_TEMP/r19/evidence/probe-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r19/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r19/bpmp.o" "$RUNNER_TEMP/r19/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r19/bpmp.o" > "$RUNNER_TEMP/r19/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r19/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r19/bpmp-no-car.o" "$RUNNER_TEMP/r19/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r19/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r19/entry.o" "$RUNNER_TEMP/r19/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r19/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r19/entry-no-branch.o" "$RUNNER_TEMP/r19/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r19/entry.o" > "$RUNNER_TEMP/r19/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r19/entry-no-branch.o" > "$RUNNER_TEMP/r19/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r19/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r19/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r05-l4t4.9-tegra-guest-first-failure
+          run-id: 46544224261
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/gpl-l4t49-nano-Image | cut -d' ' -f1)" = 65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4
+          test "$(sha256sum original/gpl-l4t49-nano-b01.dtb | cut -d' ' -f1)" = 6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/gpu-config.txt
+          grep -q '^CONFIG_GK20A=m' original/gpu-config.txt
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/gpl-l4t49-nano-Image original/gpl-l4t49-nano-b01.dtb \
+            > "$RUNNER_TEMP/r19/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r19/evidence/original-driver-selection.txt"
+      - name: Derive strictly one-property diagnostic DTB without changing original bytes
+        run: |
+          set -euo pipefail
+          original=original/gpl-l4t49-nano-b01.dtb
+          derived="$RUNNER_TEMP/r19/keep-bootcon.dtb"
+          e="$RUNNER_TEMP/r19/evidence"
+          cp "$original" "$derived"
+          old="$(fdtget -t s "$original" /chosen bootargs 2>/dev/null || true)"
+          if printf '%s\n' "$old" | grep -qw keep_bootcon; then
+            echo "Original DTB already contains keep_bootcon; not an independent differential"
+            exit 1
+          fi
+          printf '%s\n' "$old" > "$e/original-bootargs.txt"
+          fdtput -t s "$derived" /chosen bootargs "$old keep_bootcon"
+          fdtget -t s "$derived" /chosen bootargs > "$e/diagnostic-bootargs.txt"
+          dtc -q -I dtb -O dts -s "$original" > "$e/original-sorted.dts"
+          dtc -q -I dtb -O dts -s "$derived" > "$e/derived-sorted.dts"
+          grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' "$e/original-sorted.dts" > "$e/original-other-properties.dts"
+          grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' "$e/derived-sorted.dts" > "$e/derived-other-properties.dts"
+          cmp "$e/original-other-properties.dts" "$e/derived-other-properties.dts"
+          test "$(sha256sum "$original" | cut -d' ' -f1)" = 6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b
+          sha256sum "$original" "$derived" | tee "$e/dtb-identities.txt"
+          cp "$derived" "$e/diagnostic-derived.dtb"
+      - name: Native paired console profiles with equal sampling windows and preserved negative controls
+        run: |
+          set -euo pipefail
+          probe=r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          cp "$probe" "$RUNNER_TEMP/r19/original-probe.py"
+          for variant in original keep_bootcon; do
+            dtb="$GITHUB_WORKSPACE/original/gpl-l4t49-nano-b01.dtb"
+            if [ "$variant" = keep_bootcon ]; then dtb="$RUNNER_TEMP/r19/keep-bootcon.dtb"; fi
+            python3 - "$dtb" "$probe" <<'PY'
+          import hashlib,os,pathlib,sys
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"r19"
+          dtb=pathlib.Path(sys.argv[1])
+          dst=pathlib.Path(sys.argv[2])
+          s=(root/"original-probe.py").read_text()
+          pin='B01_DTB_SHA="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"'
+          assert s.count(pin)==1
+          new='B01_DTB_SHA="'+hashlib.sha256(dtb.read_bytes()).hexdigest()+'"'
+          clock='for seconds in (.2,.6,1.4,3.0):'
+          assert s.count(clock)==1
+          dst.write_text(s.replace(pin,new).replace(clock,'for seconds in (.2,.6,1.4,3.0,5.0):'))
+          PY
+            set +e
+            python3 "$probe" \
+              --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+              --kernel "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-Image" \
+              --dtb "$dtb" \
+              --bpmp "$RUNNER_TEMP/r19/bpmp.bin" \
+              --bpmp-no-car "$RUNNER_TEMP/r19/bpmp-no-car.bin" \
+              --trampoline "$RUNNER_TEMP/r19/entry.bin" \
+              --trampoline-no-branch "$RUNNER_TEMP/r19/entry-no-branch.bin" \
+              --ram-mib 2048 \
+              --out "$RUNNER_TEMP/r19/evidence/guest-$variant"
+            code=$?
+            set -e
+            printf '%s\n' "$code" > "$RUNNER_TEMP/r19/evidence/probe-$variant.exit"
+          done
+      - name: Independently classify UART visibility after normal console takeover
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r19/evidence"
+          orig="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"
+          derived=hashlib.sha256((e/"diagnostic-derived.dtb").read_bytes()).hexdigest()
+          assert orig!=derived
+          profiles={}
+          for variant,digest in (("original",orig),("keep_bootcon",derived)):
+              p=e/f"guest-{variant}"
+              rc=int((e/f"probe-{variant}.exit").read_text())
+              if not (p/"original-l4t49-handoff.json").is_file():
+                  profiles[variant]={"probe_exit":rc,"pass":False}
+                  continue
+              d=json.loads((p/"original-l4t49-handoff.json").read_text())
+              assert d["original_kernel_sha256"]=="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4"
+              assert d["original_board_dtb_sha256"]==digest
+              assert d["qemu_binary_sha256"]=="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e"
+              assert d["qemu_ram_mib"]==2048
+              raw=(p/"full-uart.txt").read_bytes()
+              uart=raw.decode("utf-8",errors="replace")
+              lines=uart.splitlines()
+              assert len(raw)<=262144
+              negatives=all(not (p/f"{x}-uart.txt").read_bytes() for x in ("no_car","no_branch"))
+              takeover=next((i for i,l in enumerate(lines) if "console [tty0] enabled" in l),None)
+              disabled=bool(re.search(r"bootconsole.*disabled",uart))
+              after=lines[takeover+1:] if takeover is not None else []
+              faults=[x for x in lines if re.search(r"kernel BUG at|Kernel panic|Unable to handle|Internal error: Oops",x,re.I)]
+              pass_gate=bool(rc==0 and d["source_built_kernel_staged_and_entry_handoff_qualified"] and negatives and "PSCIv0.2 detected in firmware." in uart)
+              item={"pass":pass_gate,"probe_exit":rc,"dtb_sha256":digest,"original_stock_dtb":variant=="original","uart_bytes":len(raw),"uart_sha256":hashlib.sha256(raw).hexdigest(),"normal_console_takeover_observed":takeover is not None,"bootconsole_disabled":disabled,"lines_after_takeover":len(after),"first_fault":faults[0] if faults else None,"last_uart_lines":lines[-35:],"negative_controls_pass":negatives}
+              profiles[variant]=item
+              print("NATIVE_CONSOLE_PROFILE",variant,json.dumps(item,sort_keys=True))
+          valid=all(profiles[v].get("pass") for v in ("original","keep_bootcon"))
+          a,b=profiles["original"],profiles["keep_bootcon"]
+          recovered=bool(valid and a.get("bootconsole_disabled") and not b.get("bootconsole_disabled") and b.get("lines_after_takeover",0)>a.get("lines_after_takeover",0))
+          receipt={"schema":"cre.gpu.r19.native-console-differential/1","profiles":profiles,"comparison_qualified":valid,"additional_console_visibility_observed":recovered,"original_dtb_sha256":orig,"derived_dtb_sha256":derived,"derived_dtb_only_bootargs_changed":True,"fresh_native_execution":True,"full_linux_boot_qualified":False,"nvgpu_driver_initialized":False,"physical_jetson_hil":False}
+          (e/"console-differential.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_CONSOLE_DIFFERENTIAL",valid,"ADDITIONAL_VISIBILITY",recovered)
+          assert valid,"native console differential incomplete; retain first failure"
+          PY
+      - name: Retain diagnostic DTB and native UART evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r19-native-console-differential
+          path: ${{ runner.temp }}/r19/evidence/
+          retention-days: 7
+          if-no-files-found: warn
