@@ -38,6 +38,8 @@ jobs:
           test "$(git -C "$donor" hash-object arch/arm64/configs/tegra_defconfig)" = 8ab7fb986833b1229034ac4cb6dd77c80b13c3eb
           test "$(git -C "$donor" hash-object "$BOARD_DTS")" = 217c07baff59f95cedbff864188513a624547935
           test "$(git -C "$donor" hash-object nvidia/nvgpu/drivers/gpu/nvgpu/Makefile)" = 8c5b92e1cee583b1633d37f9d00eae8a80279cc5
+          test "$(git -C "$donor" hash-object nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c)" = ac62105bd2b6aecd898e943b05870995a14f0625
+          grep -F 'MODULE_LICENSE("GPL v2")' "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c"
           grep -F 'obj-$(CONFIG_GK20A) := nvgpu.o' "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/Makefile"
           git -C "$donor" rev-parse HEAD > "$RUNNER_TEMP/r14/evidence/l4t-source-commit.txt"
           cp "$donor/COPYING" "$RUNNER_TEMP/r14/evidence/GPL-COPYING"
@@ -53,14 +55,26 @@ jobs:
           make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" Image dtbs 2>&1 | tee "$evidence/kernel-build.log"
           make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" modules 2>&1 | tee "$evidence/modules-build.log"
           make -s -C "$donor" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease > "$evidence/kernel-release.txt"
-          test -s "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/nvgpu.ko"
+          module="$donor/drivers/gpu/nvgpu/nvgpu.ko"
+          echo "KBUILD_OUTPUT_MODULE=$module"
+          find "$donor" -type f -name nvgpu.ko -print > "$evidence/module-candidates.txt"
+          test "$(wc -l < "$evidence/module-candidates.txt")" -eq 1
+          test -s "$module"
+          test "$(cat "$evidence/module-candidates.txt")" = "$module"
           test -s "$donor/Module.symvers"
+          test -s "$donor/vmlinux"
+          test -s "$donor/System.map"
+          sha256sum "$donor/vmlinux" "$donor/arch/arm64/boot/Image" > "$evidence/linked-kernel-hashes.txt"
+          cp "$donor/System.map" "$evidence/System.map"
+          aarch64-linux-gnu-objdump -d --disassemble=alloc_init_pmd "$donor/vmlinux" > "$evidence/alloc_init_pmd-disassembly.txt"
+          aarch64-linux-gnu-readelf -n "$donor/vmlinux" > "$evidence/vmlinux-notes.txt"
+          echo "KBUILD_MODULE_AND_KERNEL_OUTPUTS_LOCATED"
           dtb="$(find "$donor" -type f -name tegra210-p3448-0000-p3449-0000-b00.dtb -print | sort | head -n1)"
           test -s "$dtb"
           mkdir -p "$evidence/payload"
           cp "$donor/arch/arm64/boot/Image" "$evidence/payload/Image"
           cp "$dtb" "$evidence/payload/board.dtb"
-          cp "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/nvgpu.ko" "$evidence/payload/nvgpu.ko"
+          cp "$module" "$evidence/payload/nvgpu.ko"
           cp "$donor/Module.symvers" "$evidence/Module.symvers"
           modinfo "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-modinfo.txt"
           modinfo -F vermagic "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-vermagic.txt"
@@ -86,8 +100,17 @@ jobs:
           assert (e/"nvgpu-vermagic.txt").read_text().split()[0]==release
           assert "CONFIG_GK20A=m" in (e/"kernel.config").read_text().splitlines()
           assert "gk20a_probe" in (e/"nvgpu-symbols.txt").read_text()
+          assert "license:" in (e/"nvgpu-modinfo.txt").read_text()
+          assert "alloc_init_pmd" in (e/"alloc_init_pmd-disassembly.txt").read_text()
+          assert sha(image) in (e/"linked-kernel-hashes.txt").read_text()
           files={p.name:{"sha256":sha(p),"bytes":p.stat().st_size} for p in (image,dtb,mod)}
-          assert hashlib.sha256(c+b"\x00").hexdigest()!=files["nvgpu.ko"]["sha256"]
+          def verify_module(data,expected):
+              if hashlib.sha256(data).hexdigest()!=expected:
+                  raise ValueError("module identity mismatch")
+          verify_module(c,files["nvgpu.ko"]["sha256"])
+          try: verify_module(c+b"\x00",files["nvgpu.ko"]["sha256"])
+          except ValueError: pass
+          else: raise AssertionError("altered module accepted")
           result={"schema":"cre.gpu.r14.source-built-kernel-module/1","source_revision":os.environ["L4T_REV"],"kernel_release":release,"files":files,"matching_build":True,"module_loaded":False,"driver_initialized":False,"silicon_equivalence":False}
           (e/"receipt.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("ORIGINAL_GPL_ARM64_NVGPU_MODULE_BUILD_VERIFIED",json.dumps(result,sort_keys=True))
