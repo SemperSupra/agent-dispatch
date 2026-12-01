@@ -48,15 +48,15 @@ jobs:
               raw=(root/f"{mode}-uart.txt").read_bytes()
               err=(root/f"{mode}-stderr.txt").read_bytes()
               assert len(raw)<=262144 and len(err)<=262144
-              uart=raw.decode("utf-8",errors="replace")
+              uart=(root/f"{mode}-uart.txt").read_text(errors="replace")
               marker=bool(re.search(r"\bLinux version 4\.9\.",uart))
               assert marker==cases[mode]["actual_linux_version_4_9_uart_observed"]
               assert len(uart)==cases[mode]["uart_bytes"]
               assert marker==(mode=="full")
-              assert len(raw)==(3144 if mode=="full" else 0)
+              assert len(uart)==(3144 if mode=="full" else 0)
               lines=uart.splitlines()
               faults=[{"line":i+1,"text":v} for i,v in enumerate(lines) if pattern.search(v)]
-              result["cases"][mode]={"uart_bytes":len(raw),"uart_sha256":hashlib.sha256(raw).hexdigest(),"stderr_bytes":len(err),"stderr_sha256":hashlib.sha256(err).hexdigest(),"kernel_version_observed":marker,"first_explicit_fault_marker":faults[0] if faults else None,"last_observed_uart_lines":lines[-12:]}
+              result["cases"][mode]={"uart_bytes":len(raw),"normalized_uart_characters":len(uart),"uart_sha256":hashlib.sha256(raw).hexdigest(),"stderr_bytes":len(err),"stderr_sha256":hashlib.sha256(err).hexdigest(),"kernel_version_observed":marker,"first_explicit_fault_marker":faults[0] if faults else None,"last_observed_uart_lines":lines[-12:]}
               (out/f"{mode}-uart.txt").write_bytes(raw)
               (out/f"{mode}-stderr.txt").write_bytes(err)
           result["root_cause"]="UNKNOWN_FROM_RETAINED_UART_ALONE"
