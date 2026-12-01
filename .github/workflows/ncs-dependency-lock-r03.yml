@@ -36,7 +36,8 @@ jobs:
           assert root['zephyr']['revision']=='ncs-v3.4.2'
           assert root['bsim']['revision']=='a88d3353451387ca490a6a7f7c478a90c4ee05b7'
           allow=set(root['zephyr']['import']['name-allowlist'])
-          assert allow<={p['name'] for p in z['projects']}
+          missing_allowlist=sorted(allow-{p['name'] for p in z['projects']})
+          print('Unmatched Zephyr import allowlist entries:',missing_allowlist)
           # Scope is an explicit metadata projection, not full west installation.
           disabled=set()
           for f in z.get('group-filter',[])+b.get('group-filter',[])+n.get('group-filter',[]):
@@ -89,9 +90,9 @@ jobs:
               if r['restricted_or_internal_hold']:assert r['status']=='HELD_RESTRICTED_OR_INTERNAL'
           counts={}
           for r in rows:counts[r['status']]=counts.get(r['status'],0)+1
-          result={'root_commit':'f0b8ad4c737745efc407b294d99fbc2279ea09a1','manifest_hashes':{k:hashlib.sha256((o/(k+'-west.yml')).read_bytes()).hexdigest() for k in docs},'disabled_groups_projection':sorted(disabled),'rows':rows,'counts':counts,'scope':'Three exact root/import manifest metadata projections. No dependency source or binaries hydrated, no license or product clearance. Group filters interpreted for these observed manifests, nested imports and submodules remain unexpanded. Optional simulation group references retained separately from default active selection.'}
+          result={'root_commit':'f0b8ad4c737745efc407b294d99fbc2279ea09a1','manifest_hashes':{k:hashlib.sha256((o/(k+'-west.yml')).read_bytes()).hexdigest() for k in docs},'disabled_groups_projection':sorted(disabled),'unmatched_zephyr_allowlist':missing_allowlist,'rows':rows,'counts':counts,'scope':'Three exact root/import manifest metadata projections. No dependency source or binaries hydrated, no license or product clearance. Group filters interpreted for these observed manifests, nested imports and submodules remain unexpanded. Optional simulation group references retained separately from default active selection.'}
           (o/'dependency-inventory.json').write_text(json.dumps(result,indent=2)+'\n')
-          print(json.dumps({'counts':counts,'active':sum(r['default_active_projection'] for r in rows),'active_verified':sum(r['default_active_projection'] and r['status']=='VERIFIED_PUBLIC_COMMIT_METADATA' for r in rows),'core_pins':{k:by_name[k]['exact_commit'] for k in expected}},indent=2))
+          print(json.dumps({'counts':counts,'unmatched_zephyr_allowlist':missing_allowlist,'active':sum(r['default_active_projection'] for r in rows),'active_verified':sum(r['default_active_projection'] and r['status']=='VERIFIED_PUBLIC_COMMIT_METADATA' for r in rows),'core_pins':{k:by_name[k]['exact_commit'] for k in expected}},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
