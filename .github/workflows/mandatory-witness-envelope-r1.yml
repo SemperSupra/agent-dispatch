@@ -1,0 +1,139 @@
+name: Mandatory witness envelope adversarial fixture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mandatory-witness-envelope-r1.yml'
+permissions:
+  contents: read
+jobs:
+  finite-adversarial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Exercise complete and partial synthetic evidence envelopes
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          # SPDX-License-Identifier: MIT
+          # Original test-only envelope around a fixed three-gate interrupt model.
+          # No native actuator, credentials, authorization service or production admission.
+          import copy,itertools,json,pathlib
+          names=('arb','pdc','gic','pending','count','final_pending','latch')
+          roles={n:('guest-snapshot' if n in ('count','final_pending') else 'qtest-readback') for n in names}
+          expected_scope={'run':'synthetic-run-1','target':'fixed-synthetic-irq-fixture',
+                          'occurrence':'trial-1','epoch':1,'clock':'fixture-monotonic',
+                          'source':'test-only-v1'}
+          request={'mode':'mandatory','operation':'evaluate-fixed-fixture',
+                   'target':'fixed-synthetic-irq-fixture','occurrence':'trial-1',
+                   'epoch':1,'opened':100,'now':200,'deadline':220}
+          def make(values):
+              return [{**expected_scope,'name':n,'value':int(v) if n in ('count','latch') else bool(v),
+                       'event_id':'w'+str(i),'seq':i,'at':100+i,'role':roles[n]}
+                      for i,(n,v) in enumerate(zip(names,values),1)]
+          def validate(req,records):
+              # Fixed test policy: this is evidence eligibility, NOT action authority.
+              if req.get('mode')!='mandatory' or req.get('operation')!='evaluate-fixed-fixture':
+                  return 'REFUSED'
+              if req.get('target')!=expected_scope['target'] or req.get('occurrence')!=expected_scope['occurrence']:
+                  return 'REFUSED'
+              if type(req.get('epoch')) is not int or req['epoch']!=expected_scope['epoch']:
+                  return 'REFUSED'
+              if any(type(req.get(k)) is not int for k in ('opened','now','deadline')):
+                  return 'UNKNOWN'
+              if not 0<=req['opened']<=req['now']<=req['deadline'] or req['now']-req['opened']>100:
+                  return 'UNKNOWN'
+              if type(records) is not list or len(records)!=len(names):return 'UNKNOWN'
+              values={};ids=set();seqs=set();times=[]
+              for r in records:
+                  if type(r) is not dict:return 'UNKNOWN'
+                  n=r.get('name')
+                  if type(n) is not str or n not in roles or n in values:return 'UNKNOWN'
+                  if any(type(r.get(k)) is not type(v) or r[k]!=v for k,v in expected_scope.items()):
+                      return 'UNKNOWN'
+                  if r.get('role')!=roles[n]:return 'UNKNOWN'
+                  seq,at,eid=r.get('seq'),r.get('at'),r.get('event_id')
+                  if type(seq) is not int or seq!=names.index(n)+1 or seq in seqs:return 'UNKNOWN'
+                  if type(eid) is not str or not eid or eid in ids:return 'UNKNOWN'
+                  if type(at) is not int or not req['opened']<=at<=req['now']:return 'UNKNOWN'
+                  v=r.get('value')
+                  if n in ('count','latch'):
+                      if type(v) is not int or v not in (0,1):return 'UNKNOWN'
+                  elif type(v) is not bool:return 'UNKNOWN'
+                  values[n]=v;ids.add(eid);seqs.add(seq);times.append((seq,at))
+              times.sort()
+              if any(a[1]>=b[1] for a,b in zip(times,times[1:])):return 'UNKNOWN'
+              a,p,g,pend,count,final,latch=(values[n] for n in names)
+              if pend!=(a and p) or count!=int(pend and g) or final!=(pend and not g) or latch!=1-count:
+                  return 'UNKNOWN'
+              return 'COMPLETE_CONSISTENT_FIXTURE_EVIDENCE'
+          controls=[]
+          def check(name,got,want):
+              controls.append({'control':name,'observed':got,'expected':want})
+              assert got==want,(name,got,want)
+          # Independent expected table: enumerate the eight admissible gate/effect rows.
+          allowed={
+              (0,0,0,0,0,0,1),(0,0,1,0,0,0,1),(0,1,0,0,0,0,1),(0,1,1,0,0,0,1),
+              (1,0,0,0,0,0,1),(1,0,1,0,0,0,1),(1,1,0,1,0,1,1),(1,1,1,1,1,0,0)}
+          complete='COMPLETE_CONSISTENT_FIXTURE_EVIDENCE'
+          for bits in itertools.product((0,1),repeat=7):
+              check('finite-'+''.join(map(str,bits)),validate(request,make(bits)),complete if bits in allowed else 'UNKNOWN')
+          base=make((1,1,1,1,1,0,0))
+          def altered(i,**kw):
+              out=copy.deepcopy(base);out[i].update(kw);return out
+          for i,n in enumerate(names):
+              check('missing-'+n,validate(request,base[:i]+base[i+1:]),'UNKNOWN')
+          invalid=[
+              ('duplicate-name',base[:-1]+[base[0]]),
+              ('duplicate-event',altered(1,event_id='w1')),
+              ('foreign-run',altered(0,run='other')),
+              ('foreign-target',altered(0,target='other')),
+              ('foreign-occurrence',altered(0,occurrence='trial-2')),
+              ('stale-epoch',altered(0,epoch=0)),
+              ('boolean-epoch',altered(0,epoch=True)),
+              ('wrong-source',altered(0,source='other')),
+              ('wrong-clock',altered(0,clock='other')),
+              ('wrong-role',altered(4,role='qtest-readback')),
+              ('stale-time',altered(0,at=99)),
+              ('future-time',altered(0,at=201)),
+              ('equal-time',altered(1,at=101)),
+              ('out-of-order-time',altered(2,at=100)),
+              ('wrong-sequence',altered(2,seq=8)),
+              ('boolean-sequence',altered(0,seq=True)),
+              ('boolean-count',altered(4,value=True)),
+              ('numeric-gate',altered(0,value=1)),
+              ('out-of-range-latch',altered(6,value=2)),
+              ('invalid-event-id',altered(0,event_id='')),
+              ('unexpected-name',altered(0,name='unknown')),
+              ('wrong-record-type',base[:-1]+[None]),
+          ]
+          for name,records in invalid:
+              check(name,validate(request,records),'UNKNOWN')
+          for name,kw,want in [
+              ('diagnostic-mode',{'mode':'adaptive'},'REFUSED'),
+              ('comprehensive-mode',{'mode':'comprehensive'},'REFUSED'),
+              ('foreign-request',{'target':'other'},'REFUSED'),
+              ('wrong-request-occurrence',{'occurrence':'other'},'REFUSED'),
+              ('wrong-request-epoch',{'epoch':0},'REFUSED'),
+              ('unknown-operation',{'operation':'unlisted'},'REFUSED'),
+              ('expired-request',{'deadline':199},'UNKNOWN'),
+              ('overlong-window',{'opened':99},'UNKNOWN'),
+              ('future-open',{'opened':201},'UNKNOWN'),
+              ('boolean-clock',{'now':True},'UNKNOWN'),
+          ]:
+              check(name,validate({**request,**kw},base),want)
+          check('reordered-envelope-same-sequences',validate(request,list(reversed(base))),complete)
+          counts={s:sum(c['observed']==s for c in controls) for s in (complete,'UNKNOWN','REFUSED')}
+          assert len(controls)==168 and counts=={complete:9,'UNKNOWN':153,'REFUSED':6},counts
+          receipt={'schema':'synthetic.mandatory.witness.controls/1','controls':controls,'counts':counts,
+                   'scope':'Finite fixed fixture evidence eligibility test. All identities and clock fields are synthetic test values, not authenticated occurrences or a live capture. No actual actuation or permission granted. Complete consistency only within the model and observed fields; not hardware truth or production policy.'}
+          pathlib.Path('out/receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print('MANDATORY_CONTROL_SUMMARY '+json.dumps({'controls':len(controls),'counts':counts},sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mandatory-witness-envelope-r1
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
