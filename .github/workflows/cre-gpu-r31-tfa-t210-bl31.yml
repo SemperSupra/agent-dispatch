@@ -1,0 +1,91 @@
+name: CRE GPU R31 historical source-built Tegra210 Trusted Firmware BL31
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r31-tfa-t210-bl31.yml"
+permissions:
+  contents: read
+jobs:
+  source-bl31:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install historical-compatible AArch64 GNU cross compiler
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r31/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r31/evidence/executing-source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu make device-tree-compiler
+          aarch64-linux-gnu-gcc --version > "$RUNNER_TEMP/r31/evidence/compiler.txt"
+          cat /etc/os-release > "$RUNNER_TEMP/r31/evidence/os-release.txt"
+      - name: Acquire immutable historical compatible T210 source and license
+        uses: actions/checkout@v4
+        with:
+          repository: ARM-software/arm-trusted-firmware
+          ref: 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          path: tfa
+          persist-credentials: false
+      - name: Verify original source pins, platform contract and version-specific PMC ABI
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r31/evidence"
+          test "$(git -C tfa rev-parse HEAD)" = 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          for pair in             "e3484bea98504393dda78b5ca495b0760a4c8a9a:plat/nvidia/tegra/soc/t210/plat_sip_calls.c"             "68cd38ec3bbb4bba92336097c794d7c2877e225f:plat/nvidia/tegra/soc/t210/plat_setup.c"             "7f73ea50683dd34d520bd41b3069cbdfa36ac64f:plat/nvidia/tegra/soc/t210/plat_psci_handlers.c"             "e0242cf0ee5032bcf01cd34bfc020854ee899c6a:plat/nvidia/tegra/soc/t210/plat_secondary.c"             "724cfc3c06ba5d711b650de926ff24e8c9acebde:plat/nvidia/tegra/soc/t210/platform_t210.mk"             "012107e3b47d5e3c55d0459f78622bde2b34fb0e:plat/nvidia/tegra/common/tegra_gicv2.c"             "6a3eae0ddf05b341a76c8b1d8b10b420d1467e3f:plat/nvidia/tegra/common/tegra_bl31_setup.c"             "81b25e036c6f789e93603e1677052cc9f1aaa425:plat/nvidia/tegra/include/t210/tegra_def.h"             "391c7c815b28901622048123a39f479b49121a3e:docs/plat/nvidia-tegra.rst"             "80f11186094c4701024be48dea5cd0c8e7f66d8d:docs/license.rst"; do
+            test "$(git -C tfa hash-object "${pair#*:}")" = "${pair%%:*}"
+            printf '%s\n' "$pair"
+          done > "$e/source-pins.txt"
+          grep -F 'U(0xC2FFFE00)' tfa/plat/nvidia/tegra/soc/t210/plat_sip_calls.c
+          grep -F 'SPDX-License-Identifier: BSD-3-Clause' tfa/plat/nvidia/tegra/soc/t210/plat_sip_calls.c
+          git -C tfa rev-parse HEAD > "$e/upstream-commit.txt"
+          cp tfa/docs/license.rst "$e/upstream-license.rst"
+          printf '%s\n' 'https://github.com/ARM-software/arm-trusted-firmware/tree/9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48' > "$e/corresponding-source.txt"
+      - name: Build authentic monitor-only T210 BL31 without proprietary TOS
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r31/evidence"
+          make -C tfa -j4 CROSS_COMPILE=aarch64-linux-gnu- PLAT=tegra TARGET_SOC=t210 SPD=none DEBUG=1 bl31 2>&1 | tee "$e/build.log"
+          test -z "$(git -C tfa status --porcelain --untracked-files=no)"
+          base=tfa/build/tegra/t210/debug
+          test -s "$base/bl31.bin"
+          test -s "$base/bl31/bl31.elf"
+          mkdir -p "$e/payload"
+          cp "$base/bl31.bin" "$e/payload/bl31.bin"
+          cp "$base/bl31/bl31.elf" "$e/payload/bl31.elf"
+          aarch64-linux-gnu-readelf -h -l -W "$e/payload/bl31.elf" > "$e/elf.txt"
+          aarch64-linux-gnu-nm -n "$e/payload/bl31.elf" > "$e/symbols.txt"
+          aarch64-linux-gnu-objdump -d --disassemble=plat_sip_handler "$e/payload/bl31.elf" > "$e/pmc-disassembly.txt"
+          aarch64-linux-gnu-objdump -d --disassemble=plat_gic_setup "$e/payload/bl31.elf" > "$e/gic-disassembly.txt"
+      - name: Independently verify actual AArch64 monitor identity and required symbols
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,struct
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r31/evidence"
+          elf=(e/"payload/bl31.elf").read_bytes()
+          raw=(e/"payload/bl31.bin").read_bytes()
+          assert elf[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",elf,18)[0]==183
+          assert struct.unpack_from("<H",elf,16)[0]==2
+          entry=struct.unpack_from("<Q",elf,24)[0]
+          assert 0xff800000<=entry<0xff840000
+          assert 4096<len(raw)<=0x40000
+          syms={x.split()[-1] for x in (e/"symbols.txt").read_text().splitlines() if x.split()}
+          required={"bl31_entrypoint","plat_sip_handler","plat_gic_setup","tegra_gic_init","bl31_platform_setup"}
+          assert required<=syms,required-syms
+          assert "<plat_sip_handler>" in (e/"pmc-disassembly.txt").read_text()
+          def identity(data):return {"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+          r={"schema":"cre.gpu.r31.historical-t210-bl31/1","source_revision":"9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48","platform":"tegra","target_soc":"t210","spd":"none","entry":hex(entry),"files":{"bl31.bin":identity(raw),"bl31.elf":identity(elf)},"required_symbols":sorted(required),"source_modified":False,"stock_nvidia_tos":False,"runtime_executed":False,"physical_jetson_qualified":False}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("SOURCE_BUILT_HISTORICAL_T210_BL31",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain original source-built monitor and bounded failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r31-source-built-t210-bl31
+          path: ${{ runner.temp }}/r31/evidence/
+          retention-days: 7
+          if-no-files-found: warn
