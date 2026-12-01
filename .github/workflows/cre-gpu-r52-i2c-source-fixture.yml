@@ -1,0 +1,83 @@
+name: CRE GPU R52 original I2C donor packet completion semantics
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r52-i2c-source-fixture.yml"
+      - "qualification/cre_gpu_r52/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin original Linux and native emulator I2C source
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r52"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2/apb/i2c
+          curl --retry 2 -fsSLo "$t/donor.c" "$q/i2c.c"
+          curl --retry 2 -fsSLo "$t/donor.h" "$q/i2c.h"
+          curl --retry 2 -fsSLo "$t/linux.c" https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/drivers/i2c/busses/i2c-tegra.c
+          test "$(git hash-object "$t/donor.c")" = b5fd8a72155aeb29d595a9e9cfe25b9f1d2af657
+          test "$(git hash-object "$t/donor.h")" = 1348c4579a5ce49a36d5d7807aa54a094fe79ab6
+          test "$(git hash-object "$t/linux.c")" = 1994847ba0ead7fed82fbf6d13956f95be24ef01
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r52"
+          a=(t/"donor.h").read_text();b=(t/"donor.c").read_text();l=(t/"linux.c").read_text()
+          h=a[a.index("#define TEGRA_I2C_FIFO_SIZE_LOG2"):a.index("static inline I2CBus *tegra_i2c_get_bus")]
+          c=b[b.index("#define FIFO_MASK"):b.index("static const MemoryRegionOps tegra_i2c_ops")]
+          assert "static void tegra_i2c_xfer_done" in c and "static uint64_t tegra_i2c_read" in c and "static void tegra_i2c_write" in c
+          assert "uint8_t real_mask = s->int_mask |" in c
+          assert "if (s->header_specific & I2C_HEADER_IE_ENABLE)" in c
+          assert re.search(r"if \(i2c_dev->use_single_xfer_complete\)\s*io_header \|= I2C_HEADER_IE_ENABLE;",l)
+          assert "i2c_dev->use_multi_xfer_complete = true;" in l
+          assert "int_mask |= I2C_INT_ALL_PACKETS_XFER_COMPLETE;" in l
+          assert "i2c_dev->use_single_xfer_complete = false;" in l
+          (t/"original-declarations.inc").write_text(h)
+          (t/"original-implementation.inc").write_text(c)
+          (t/"evidence/source-pins.json").write_text(json.dumps({x:hashlib.sha256((t/x).read_bytes()).hexdigest() for x in ("donor.c","donor.h","linux.c","original-declarations.inc","original-implementation.inc")},sort_keys=True,indent=2)+"\n")
+          PY
+      - name: Compile and execute unchanged donor C in explicit synthetic slave and IRQ fixture
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r52"
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -I "$t" qualification/cre_gpu_r52/fixture.c -o "$t/fixture"
+          "$t/fixture" | tee "$t/evidence/cases.jsonl"
+          sha256sum "$t/fixture" > "$t/evidence/executable.sha256"
+      - name: Independent critic for expected positive and observed donor limitations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r52/evidence"
+          rows=[json.loads(l) for l in (e/"cases.jsonl").read_text().splitlines()]
+          actual={x["case"]:x for x in rows}
+          assert len(rows)==len(actual)==3
+          assert actual["single_packet_ie"]["status_before_drain"]==0xc1
+          assert actual["single_packet_ie"]["status_after_drain"]==0xc0
+          assert actual["single_packet_ie"]["status_after_ack"]==0 and actual["single_packet_ie"]["irq_before_ack"]==1
+          x=actual["multi_packet_no_ie"]
+          assert x["first_packet_stops"]==1 and x["total_stops"]==2
+          assert x["status_before_drain"]==1 and x["status_after_drain"]==0 and x["completion_irq_missing"]
+          x=actual["bus_clear_high_bit"]
+          assert x["status"]==0x800 and x["irq_asserted"]==0 and x["status_after_ack"]==0x800
+          r={"schema":"cre.gpu.r52.original-i2c-donor-semantics/1","original_source_executed":True,"mock_bus_irq_only":True,"cases":rows,"multi_packet_completion_gap_demonstrated_in_fixture":True,"repeat_start_stop_gap_demonstrated_in_fixture":True,"bus_clear_high_bit_gap_demonstrated_in_fixture":True,"native_linux_causal_failure_confirmed":False,"physical_mmio":False,"driver_initialized":False}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("ORIGINAL_I2C_PACKET_SEMANTICS",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain isolated original-source fixture evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r52-i2c-source-fixture-evidence
+          path: ${{ runner.temp }}/r52/evidence/
+          retention-days: 7
+          if-no-files-found: warn
