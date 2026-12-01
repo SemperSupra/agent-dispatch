@@ -1,0 +1,89 @@
+name: CRE GPU R29 staged initramfs existing Foundry adoption
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r29-stage-foundry.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-content-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact previously qualified source-derived staged archive
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r26-matched-stage-initramfs
+          run-id: 46641348484
+          github-token: ${{ github.token }}
+          path: staged
+      - name: Reuse immutable existing source-adoption adapter
+        uses: actions/checkout@v4
+        with:
+          ref: b898d61af35c840c8ce5959e915422f14f029413
+          path: adapter-source
+          persist-credentials: false
+      - name: Acquire exact existing public Foundry CLI
+        uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/model-artifact-foundry
+          ref: 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          path: foundry
+          persist-credentials: false
+      - name: Independently adopt exact already-verified source-derived staged initramfs
+        run: |
+          set -euo pipefail
+          test "$(git -C adapter-source rev-parse HEAD)" = b898d61af35c840c8ce5959e915422f14f029413
+          test "$(git hash-object adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py)" = a5d8ebdaa2d4bd2cd87572f39440121ff60eb98f
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test "$(git hash-object foundry/tools/adopt_local_artifact.py)" = edcf527f567759f03725af2db86a0b8d00702418
+          mkdir -p "$RUNNER_TEMP/r29/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r29/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,importlib.util,json,os,pathlib,sys
+          spec=importlib.util.spec_from_file_location("existing_adapter","adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py")
+          a=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(a)
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r29/evidence"
+          rev="8e81329626cc939d1f34bf60e01552fc23b6dae7"
+          r=json.loads(pathlib.Path("staged/receipt.json").read_text())
+          name="gpu-stage-initramfs.cpio.gz"
+          size=25743608
+          digest="507b009e577064b987a8ed83d05408498adf0235b660a3ef4f4f1d161fad1a0c"
+          logical="rootfs/jetson-nano/l4t49-r26-staged-gpu"
+          assert r["archive_sha256"]==digest and r["archive_bytes"]==size
+          assert r["original_pid1_unchanged"] and r["deterministic_double_build"]
+          assert not r["module_load_attempted"] and not r["production_selection"]
+          plan=json.loads(pathlib.Path("staged/module-plan.json").read_text())
+          assert plan["kernel_sha256"]=="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"
+          assert plan["module_sha256"]=="2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18"
+          assert plan["rootfs_sha256"]=="1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6"
+          assert plan["automatic_load"] is False
+          a.INPUTS["stage"]={"logical_id":logical,"source_repository":"SemperSupra/agent-dispatch","source_revision":rev,"filename":name,"sha256":digest,"size":size,"source_run_id":46641348484,"license":"Derived diagnostic archive of original MIT PID1 and GPL source-built module; corresponding source evidence retained, no automatic publication approval","license_ref":"https://github.com/SemperSupra/agent-dispatch/blob/"+rev+"/.github/workflows/cre-gpu-r26-matched-initramfs.yml"}
+          sys.argv=["existing-adapter","--kind","stage","--input","staged","--foundry","foundry","--out",str(e/"stage")]
+          a.main()
+          rec=json.loads((e/"stage/maf-identity.json").read_text())
+          identity=json.loads((e/"stage/foundry-adoption.json").read_text())
+          assert rec["pass"] and rec["repeat_adoption_byte_identical"]
+          assert not rec["artifact_promoted_or_approved"] and not rec["selected_for_production"]
+          assert identity["files"]==[{"path":name,"size_bytes":size,"sha256":digest}]
+          assert identity["redistribution"]["public_publish_allowed"] is False
+          material={"schema_version":1,"logical_id":identity["logical_id"],"upstream":identity["upstream"],"files":identity["files"]}
+          expected="sha256:"+hashlib.sha256(json.dumps(material,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+          assert identity["artifact_identity"]["digest"]==rec["foundry_digest"]==expected
+          result={"schema":"cre.gpu.r29.staged-initramfs-foundry/1","source_run":46641348484,"source_artifact":15484787704,"source_revision":rev,"logical_id":logical,"manifest_digest":expected,"raw_sha256":digest,"size":size,"state":"VERIFIED_LOCAL_CANDIDATE_NOT_APPROVED","durable_payload_custody":False,"production_selection":False,"module_loaded":False}
+          (e/"stage-foundry-receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("STAGED_INITRAMFS_FOUNDry_CONTENT_MANIFEST",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain only identity records and evidence, no binary payload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r29-stage-unapproved-foundry-identity
+          path: ${{ runner.temp }}/r29/evidence/
+          retention-days: 7
+          if-no-files-found: warn
