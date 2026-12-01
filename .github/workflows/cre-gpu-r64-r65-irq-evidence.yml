@@ -1,0 +1,293 @@
+name: CRE GPU R64 R65 interrupt causality and retained evidence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r64-r65-irq-evidence.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-irq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, corrected]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin native executable and original source contracts
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/executing-source.txt
+          case "$PROFILE" in
+            baseline) id=15339185789; zipsha=45eb136495d9da97f07964763bf60bb26b966ec25ed3978509147466cfaa89e4; binsha=41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e;;
+            corrected) id=15507776698; zipsha=7faee4273161b99887647fe418c69db6fbc339e0d1128e2ada0994b029798a0a; binsha=bccaf9ab2b817e27d103b10a1321929b9d1d7416db1b0a2982d98113eef1d9a9;;
+          esac
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o prior.zip
+          echo "$zipsha  prior.zip" | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,pathlib
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          m=[n for n in z.namelist() if pathlib.PurePosixPath(n).name=="tegra-qemu-system-aarch64"]
+          assert len(m)==1,m
+          pathlib.Path("qemu").write_bytes(z.read(m[0]))
+          PY
+          echo "$binsha  qemu" | sha256sum -c
+          chmod 700 qemu
+          echo "$binsha" > evidence/binary-sha256.txt
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          for pair in 'hw/arm/tegra2/include/irqs-t21x.h:2b9a2189a5714b93f0707e5f1b1052ccf1dd7c36' 'hw/arm/tegra2/tegrax1.c:f31c03fb8a9eadddc16139302bcfd732458a19fd' 'hw/arm/tegra2/irq_dispatcher.c:254e9b0ec790fad88863979677c1afd668fa8a3f' 'hw/arm/tegra2/ahb/gpu/gpu.c:2f05a5331a33bff87cb0aac98a8e3773318b63e8' 'system/qtest.c:12703a204559c54eb7f0bc67e31f0922ae98b5a8' 'include/hw/sysbus.h:c9b1e0e90e3ac9ea714b9b2dd5b197f53d111c01'; do
+            p="${pair%:*}"; h="${pair##*:}"
+            curl --retry 2 -fsSL "$root/$p" -o "$(basename "$p")"
+            test "$(git hash-object "$(basename "$p")")" = "$h"
+            printf '%s %s\n' "$h" "$p"
+          done > evidence/source-pins.txt
+          python3 - <<'PY'
+          import pathlib,re
+          t=pathlib.Path("irqs-t21x.h").read_text()
+          for n,base,offset in [("PRI","GIC",0),("SEC","PRI",32),("TRI","SEC",32),("QUAD","TRI",32),("QUINT","QUAD",32)]:
+              assert re.search(r"#define\s+INT_"+n+r"_BASE\s+\(INT_"+base+r"_BASE\s*\+\s*"+str(offset)+r"\)",t)
+          for n,v in [("STALL",29),("NONSTALL",30)]:
+              assert re.search(r"#define\s+INT_GPU_"+n+r"\s+\(INT_QUINT_BASE\s*\+\s*"+str(v)+r"\)",t)
+          assert "DIRQ(INT_GPU_STALL)" in pathlib.Path("tegrax1.c").read_text()
+          assert "DIRQ(INT_GPU_NONSTALL)" in pathlib.Path("tegrax1.c").read_text()
+          assert 'sysbus-irq' in pathlib.Path("sysbus.h").read_text()
+          assert 'set_irq_in' in pathlib.Path("qtest.c").read_text()
+          PY
+      - name: Native paused multi-vantage observation with isolated causal controls
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,pathlib,socket,subprocess,time,json,re
+          out=pathlib.Path("evidence").resolve()
+          qemu=str(pathlib.Path("qemu").resolve())
+          base=0x57000000
+          rows=[]
+          for vantage in ("gpu-output","dispatcher","gic","ictlr"):
+              qs=pathlib.Path("test.sock").resolve();ms=pathlib.Path("mon.sock").resolve()
+              for p in (qs,ms):p.unlink(missing_ok=True)
+              argv=[qemu,"-machine","tegrax1","-m","1024","-audio","driver=none","-nodefaults","-display","none","-monitor","none","-serial","none","-S","-qtest","unix:"+str(qs)+",server=on,wait=off","-qmp","unix:"+str(ms)+",server=on,wait=off"]
+              r={"vantage":vantage,"argv":argv,"events":[],"qmp":[],"pass":False}
+              with (out/(vantage+".stderr")).open("wb") as err:
+                  p=subprocess.Popen(argv,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if qs.exists() and ms.exists():break
+                          if p.poll() is not None:raise RuntimeError("startup exit "+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as q, socket.socket(socket.AF_UNIX) as m:
+                          q.settimeout(8);m.settimeout(8);q.connect(str(qs));m.connect(str(ms))
+                          qf=q.makefile("rwb");mf=m.makefile("rwb")
+                          def recv():
+                              raw=mf.readline()
+                              if not raw:raise EOFError("QMP closed")
+                              v=json.loads(raw);r["qmp"].append({"recv":v});return v
+                          def cmd(op,args=None):
+                              ident="q"+str(len(r["qmp"]))
+                              v={"execute":op,"id":ident}
+                              if args is not None:v["arguments"]=args
+                              r["qmp"].append({"send":v})
+                              mf.write((json.dumps(v)+"\n").encode());mf.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get("id")==ident:
+                                      assert "return" in z,z
+                                      return z["return"]
+                                  assert "event" in z,z
+                          assert "QMP" in recv()
+                          cmd("qmp_capabilities")
+                          assert cmd("query-status")["running"] is False
+                          tree=cmd("human-monitor-command",{"command-line":"info qom-tree"})
+                          (out/(vantage+".qom-tree.txt")).write_text(tree)
+                          found={}
+                          queue=["/machine"]
+                          visited=set()
+                          while queue and len(visited)<1500:
+                              path=queue.pop(0)
+                              if path in visited:continue
+                              visited.add(path)
+                              for prop in cmd("qom-list",{"path":path}):
+                                  typ=prop["type"]
+                                  if not (typ.startswith("child<") and typ.endswith(">")):continue
+                                  child=path.rstrip("/")+"/"+prop["name"]
+                                  dev=typ[6:-1]
+                                  if dev in ("tegra.gpu","tegra.irq_dispatcher","tegra.ictlr") or re.fullmatch(r"(?:arm[-_]gic|arm_gicv2|arm-gicv2|kvm-arm-gic)",dev):
+                                      found.setdefault(dev,[]).append(child)
+                                  queue.append(child)
+                              if all(k in found for k in ("tegra.gpu","tegra.irq_dispatcher","tegra.ictlr")) and any("gic" in k for k in found):break
+                          def unique(k):
+                              v=found.get(k,[])
+                              assert len(v)==1,(k,found)
+                              return v[0]
+                          gpu=unique("tegra.gpu");dispatch=unique("tegra.irq_dispatcher")
+                          ictlr=unique("tegra.ictlr")
+                          gics=[x for k,paths in found.items() if "gic" in k for x in paths]
+                          assert len(gics)==1,found
+                          r["paths"]={"gpu":gpu,"dispatcher":dispatch,"gic":gics[0],"ictlr":ictlr}
+                          target={"gpu-output":gpu,"dispatcher":dispatch,"gic":gics[0],"ictlr":ictlr}[vantage]
+                          def send(c):
+                              qf.write((c+"\n").encode());qf.flush()
+                              irqs=[]
+                              for _ in range(128):
+                                  raw=qf.readline()
+                                  if not raw:raise EOFError("QTest closed")
+                                  s=raw.decode().strip()
+                                  m0=re.fullmatch(r"IRQ (raise|lower) (\d+)",s)
+                                  if m0:
+                                      irqs.append([m0[1],int(m0[2])]);continue
+                                  r["events"].append({"command":c,"response":s,"irq":irqs})
+                                  assert s.startswith("OK"),s
+                                  return s,irqs
+                              raise RuntimeError("too many asynchronous events")
+                          def read(a):
+                              s,irq=send("readl %#x"%a)
+                              return int(s.split()[1],16),irq
+                          def write(a,v):return send("writel %#x %#x"%(a,v))[1]
+                          if vantage=="gpu-output":
+                              send("irq_intercept_out "+target+" sysbus-irq")
+                              nonstall,stall=1,0
+                          else:
+                              send("irq_intercept_in "+target)
+                              nonstall,stall=158,157
+                          assert read(base)[0]==0x12b000a1
+                          assert read(base+0x2a00)[0]==0
+                          windows={}
+                          def window(name,action):
+                              start=len(r["events"]);action()
+                              # Readback fence; event must be observed before this response.
+                              val,_=read(base+0x2a00)
+                              ev=[irq for e in r["events"][start:] for irq in e["irq"]]
+                              windows[name]={"status":val,"target_events":[x for x in ev if x[1] in (stall,nonstall)],"all_events":ev}
+                          window("zero_trigger",lambda:write(base+0x2638,0))
+                          window("raise",lambda:write(base+0x2638,3))
+                          window("partial_clear",lambda:write(base+0x2a00,1))
+                          window("final_clear",lambda:write(base+0x2a00,2))
+                          window("redundant_clear",lambda:write(base+0x2a00,2))
+                          r["windows"]=windows
+                          assert [windows[n]["status"] for n in ("zero_trigger","raise","partial_clear","final_clear","redundant_clear")]==[0,3,2,0,0],windows
+                          assert windows["raise"]["target_events"]==[["raise",nonstall]],windows
+                          assert windows["final_clear"]["target_events"]==[["lower",nonstall]],windows
+                          assert all(not windows[n]["target_events"] for n in ("zero_trigger","partial_clear","redundant_clear")),windows
+                          if vantage!="gpu-output":
+                              # Explicit artificial dispatcher input: not GPU-generated stall.
+                              window("injected_stall_raise",lambda:send("set_irq_in "+dispatch+" unnamed-gpio-in 157 1"))
+                              window("injected_stall_lower",lambda:send("set_irq_in "+dispatch+" unnamed-gpio-in 157 0"))
+                              assert windows["injected_stall_raise"]["target_events"]==[["raise",stall]],windows
+                              assert windows["injected_stall_lower"]["target_events"]==[["lower",stall]],windows
+                              assert windows["injected_stall_raise"]["status"]==windows["injected_stall_lower"]["status"]==0
+                          assert cmd("query-status")["running"] is False
+                          cmd("quit")
+                      r["exit"]=p.wait(timeout=5);r["pass"]=r["exit"]==0
+                  except Exception as e:r["error"]=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for s in (qs,ms):s.unlink(missing_ok=True)
+              (out/(vantage+".json")).write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+              rows.append({"vantage":vantage,"pass":r["pass"],"windows":r.get("windows"),"error":r.get("error")})
+              print(json.dumps(rows[-1],sort_keys=True),flush=True)
+          receipt={"schema":"cre.gpu.r64.paused-native-irq/1","profile":os.environ["PROFILE"],"source":"pinned native binary; fresh paused occurrence per vantage","rows":rows,"gpu_generated_stall_qualified":False,"cpu_handler_executed":False,"physical_equivalence":False}
+          (out/"receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          raise SystemExit(0 if all(r["pass"] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r64-${{ matrix.profile }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
+  independent-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Independently rehydrate original source-built inputs and retained output bytes
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/executing-source.txt
+          for row in '15454779364:00465f3ad8a50980c035d9fffb21d298c9905eeca1956a3bcd0d3dac68d2d9b5' '15518456945:2fc204f2c95f93ee039004552ed964257acda5565b8c1ded3d8caec3bf1859ed' '15520480310:8f4decc6b0048dea0a90c20d1be291c83c6b2f0b01cba44612470484346694ee'; do
+            id="${row%:*}"; sha="${row##*:}"
+            curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$id.zip"
+            echo "$sha  $id.zip" | sha256sum -c
+          done
+          command -v fdtget >/dev/null || { sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq; sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends device-tree-compiler; }
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile,subprocess,re,copy
+          e=pathlib.Path("evidence")
+          ids=[15454779364,15518456945,15520480310]
+          zs=[zipfile.ZipFile(str(i)+".zip") for i in ids]
+          for z in zs:
+              assert len(z.namelist())==len(set(z.namelist())) and z.testzip() is None
+          src,dtz,modz=zs
+          dt=src.read("payload/board.dtb");mod=src.read("payload/nvgpu.ko")
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          assert sha(dt)=="15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd"
+          assert sha(mod)=="2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18"
+          pathlib.Path("board.dtb").write_bytes(dt);pathlib.Path("nvgpu.ko").write_bytes(mod)
+          a,b=[json.loads(z.read("receipt.json")) for z in (dtz,modz)]
+          c,d=[z.read("executing-source.txt").decode().strip() for z in (dtz,modz)]
+          assert c==d and re.fullmatch(r"0f3dd6d[0-9a-f]{33}",c),c
+          assert dtz.read("input-sha256.txt").decode().split()[0]==sha(dt)
+          assert modz.read("input-sha256.txt").decode().split()[0]==sha(mod)
+          def fdt(t,node,key):
+              return subprocess.check_output(["fdtget","-t",t,"board.dtb",node,key],text=True).split()
+          def cells(n,k):return [int(v,16) for v in fdt("x",n,k)]
+          reg=cells("/gpu","reg");irq=cells("/gpu","interrupts")
+          names=fdt("s","/gpu","interrupt-names")
+          comp=fdt("s","/gpu","compatible")
+          status=fdt("s","/gpu","status")
+          iommu=cells("/gpu","iommus");reset=cells("/gpu","resets")
+          assert iommu[0]==cells("/iommu","phandle")[0]
+          assert reset[0]==cells("/clock","phandle")[0]
+          nm=subprocess.check_output(["nm","--defined-only","--format=posix","nvgpu.ko"],text=True)
+          functions={l.split()[0] for l in nm.splitlines() if len(l.split())>=2 and l.split()[1] in ("t","T","w","W")}
+          def validate(x,y):
+              assert x["schema"]=="cre.gpu.r62.compiled-dtb-resource-census/1" and y["schema"]=="cre.gpu.r63.module-traceability-census/1"
+              assert x["source_run"]==y["source_run"]==46579696444
+              assert x["driver_initialized"] is y["driver_initialized"] is False
+              assert y["module_loaded"] is False and y["runtime_traceable"] is None
+              assert len(x["gpu_candidates"])==1
+              row=x["gpu_candidates"][0];p=row["properties"]
+              assert row["path"]=="/gpu" and row["compatible"]==comp and row["status"]==status
+              assert p["reg"]==reg and p["interrupts"]==irq and p["interrupt-names"]==names
+              assert p["iommus"]==iommu and p["resets"]==reset
+              assert row["phandle_resources"]["iommus"]["decoded"][0]["provider"]=="/iommu"
+              assert row["phandle_resources"]["resets"]["decoded"][0]["provider"]=="/clock"
+              for n,v in y["exact_candidates"].items():assert v["defined"]==(n in functions),(n,v)
+          validate(a,b)
+          negatives={}
+          for label in ("foreign-run","wrong-interrupt","false-symbol","false-live-claim"):
+              x,y=copy.deepcopy(a),copy.deepcopy(b)
+              if label=="foreign-run":x["source_run"]+=1
+              elif label=="wrong-interrupt":x["gpu_candidates"][0]["properties"]["interrupts"][1]+=1
+              elif label=="false-symbol":y["exact_candidates"]["gk20a_probe"]["defined"]=False
+              else:y["runtime_traceable"]=True
+              try:validate(x,y)
+              except AssertionError:negatives[label]=True
+              else:raise AssertionError(label+" accepted")
+          r={"schema":"cre.gpu.r65.independent-retained-replay/1","source_run":46579696444,"retained_run":46707283667,"retained_checkout":c,"artifacts":[{"id":i,"sha256":sha(pathlib.Path(str(i)+".zip").read_bytes()),"members":len(z.namelist())} for i,z in zip(ids,zs)],"independent_fdtget":{"reg":reg,"irq":irq,"names":names,"compatible":comp,"status":status,"iommu":iommu,"reset":reset},"independent_nm_exact_candidates":{n:n in functions for n in b["exact_candidates"]},"negative_controls":negatives,"driver_initialized":False,"runtime_traceable":None}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print(json.dumps(r,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r65-independent-replay
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
