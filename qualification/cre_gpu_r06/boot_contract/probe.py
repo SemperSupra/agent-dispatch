@@ -75,15 +75,21 @@ def start_qtest(binary, test_mode, payload, output):
                     except BrokenPipeError:
                         break
                     records.append({"request":cmd.decode().strip()})
-                    ready=selector.select(timeout=3)
-                    for key,_ in ready:
-                        if key.data=="stdout":
-                            buf=os.read(key.fileobj.fileno(),200)
-                            reply=buf.decode(errors="replace").strip()
-                            records[-1]["reply"]=reply
-                        else:
-                            x=os.read(key.fileobj.fileno(),4096)
-                            stderr.extend(x[:max(0,32000-len(stderr))])
+                    response_deadline=time.monotonic()+5
+                    while reply is None and time.monotonic()<response_deadline:
+                        if child.poll() is not None:
+                            break
+                        ready=selector.select(timeout=0.25)
+                        for key,_ in ready:
+                            buf=os.read(key.fileobj.fileno(),4096 if key.data=="stderr" else 200)
+                            if not buf:
+                                selector.unregister(key.fileobj)
+                                continue
+                            if key.data=="stdout":
+                                reply=buf.decode(errors="replace").strip()
+                                records[-1]["reply"]=reply
+                            else:
+                                stderr.extend(buf[:max(0,32000-len(stderr))])
                     break
         finally:
             if child.poll() is None:child.terminate()
