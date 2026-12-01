@@ -132,13 +132,14 @@ jobs:
             closedir(d);report("RDTE_R12_BUS %s total=%u bound=%u reported=%u\n",bus,total,bound,reported);
           }
           int main(void){
-            char b[256],model[256];struct utsname u;
+            char b[256],model[256]={0};struct utsname u;
             kfd=open("/dev/kmsg",O_WRONLY);
             if(mount("proc","/proc","proc",0,NULL)||mount("sysfs","/sys","sysfs",0,NULL)||uname(&u)){
               report("RDTE_R12_INIT_FAILED\n");reboot(RB_POWER_OFF);return 1;
             }
             readval("/sys/firmware/devicetree/base/model",model,sizeof model);
             report("RDTE_R12_MODEL=%s kernel=%s\n",model,u.release);
+            if(readval("/proc/sys/kernel/printk_devkmsg",b,sizeof b)==0)report("RDTE_R12_KMSG_POLICY=%s\n",b);
             if(readval("/sys/devices/system/cpu/online",b,sizeof b)==0)report("RDTE_R12_ONLINE=%s\n",b);
             int devrc=mount("devtmpfs","/dev","devtmpfs",0,NULL);
             report("RDTE_R12_DEVTMPFS=%d\n",devrc);
@@ -178,7 +179,7 @@ jobs:
           for name,dtb,initrd in cases:
               env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_TSENS='1')
               sock=pathlib.Path('qmp-'+name+'.sock')
-              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel','meta/kernel','-initrd',initrd,'-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel','meta/kernel','-initrd',initrd,'-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel printk.devkmsg=on','-d','unimp,guest_errors','-D','out/'+name+'.trace']
               if dtb:args+=['-dtb',dtb]
               events=[];r={'name':name,'argv':args}
               with (o/(name+'.stderr')).open('wb') as err:
@@ -229,7 +230,9 @@ jobs:
               (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
               rows.append(r);print(json.dumps(r),flush=True)
           (o/'console-binding-results.json').write_text(json.dumps({'cases':rows,'scope':'Same Meta source Image and diagnostic profiles. Actual direct tty write separate from printk; actual sysfs driver links, no assumed binding. PL011 is diagnostic, not native GENI; AOSS/TSENS unavailable. No stock or physical readiness.'},indent=2)+'\n')
-          assert rows[0]['boot_pass'] and rows[1]['boot_pass'] and all(r['observation_pass'] for r in rows)
+          assert all(r['boot_pass'] and r['observation_pass'] for r in rows)
+          assert rows[1]['direct_uart'] and not rows[2]['direct_uart'] and not rows[3]['direct_uart'] and rows[4]['direct_uart'] and rows[5]['direct_uart']
+          for r in rows[4:]:assert any('driver=../../../bus/amba/drivers/uart-pl011' in v and 'rdte-pl011' in v for v in r['inventory']),r
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
