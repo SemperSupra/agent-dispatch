@@ -34,7 +34,7 @@ jobs:
           .section .text
           .global _start
           _start:
-            ldr x19, =0x40100000
+            ldr x19, =0x40400000
             mrs x0, CurrentEL
             str x0, [x19,#8]
             mrs x0, MIDR_EL1
@@ -92,7 +92,7 @@ jobs:
             b 3b
           EOF
           aarch64-linux-gnu-as -march=armv8.2-a+dotprod out/probe.S -o out/probe.o
-          aarch64-linux-gnu-ld -Ttext=0x40080000 -e _start out/probe.o -o out/probe.elf
+          aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/probe.o -o out/probe.elf
           aarch64-linux-gnu-objdump -d out/probe.elf > out/probe.disassembly
           sha256sum out/probe.elf > out/probe.sha256
       - name: Compare real candidate register reads and gated dot-product result
@@ -138,7 +138,7 @@ jobs:
                           dest=(o/(model+'.registers.bin')).resolve()
                           for _ in range(5):
                               cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
-                              cmd('pmemsave',{'val':0x40100000,'size':128,'filename':str(dest)})
+                              cmd('pmemsave',{'val':0x40400000,'size':128,'filename':str(dest)})
                               vals=dict(zip(keys,struct.unpack('<16Q',dest.read_bytes())))
                               if vals['magic']==0x5244544543505531:break
                           r['observed_registers']={k:hex(v) for k,v in vals.items()}
