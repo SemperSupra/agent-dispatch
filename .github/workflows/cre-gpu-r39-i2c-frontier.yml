@@ -1,0 +1,191 @@
+name: CRE GPU R39 extended native Linux I2C frontier source and PC qualification
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r39-i2c-frontier.yml"
+      - "qualification/cre_gpu_r39/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-bl31-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate actual previously source-built TF-A T210 monitor
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r31-source-built-t210-bl31
+          run-id: 46646007978
+          github-token: ${{ github.token }}
+          path: monitor
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Hydrate exact matched original GPL kernel and board DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact staged original JFL PID1 and matched module archive
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r26-matched-stage-initramfs
+          run-id: 46641348484
+          github-token: ${{ github.token }}
+          path: staged
+      - name: Acquire exact public TF-A parameter source
+        uses: actions/checkout@v4
+        with:
+          repository: ARM-software/arm-trusted-firmware
+          ref: 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          path: tfa
+          persist-credentials: false
+      - name: Verify original source and actual build identities
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r37"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(git -C tfa rev-parse HEAD)" = 9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48
+          test "$(sha256sum monitor/payload/bl31.bin | cut -d' ' -f1)" = 8f1feefefddb8e1f88de83543141e2c5bba836d84a545afbf1046ed56bd262e3
+          test "$(sha256sum monitor/payload/bl31.elf | cut -d' ' -f1)" = 14a6c80469175f76c4ed4ec4bd01cedde316014cbabfab2d5c78b5d4bceac624
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          for pair in             "cc2ad869c7f3c4b3472ce698b5b18e7c2a2eff93:plat/nvidia/tegra/include/tegra_private.h"             "a5bd10ac8ad30a0daa330afc85bbed5571a56bc4:include/export/common/ep_info_exp.h"             "15bb6f2a7e02373f3a805a34fed2e58e999292b1:include/export/common/param_header_exp.h"             "2cc7c54b2fc59bc0f3b37229201b0a94fbaadd95:include/export/common/bl_common_exp.h"             "84b3297e058e69f5ffb0a26864fbdf2a8b054ff9:plat/nvidia/tegra/include/platform_def.h"             "6a3eae0ddf05b341a76c8b1d8b10b420d1467e3f:plat/nvidia/tegra/common/tegra_bl31_setup.c"; do
+            test "$(git -C tfa hash-object "${pair#*:}")" = "${pair%%:*}"
+            printf '%s\n' "$pair"
+          done > "$t/evidence/source-pins.txt"
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user device-tree-compiler
+      - name: Derive source-defined original Linux entry parameters and verify FDT placement
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r37"
+          test "$(git hash-object qualification/cre_gpu_r35/params.c)" = dfea12852462d616c50542723809eaa4d3ae54cf
+          test "$(git hash-object qualification/cre_gpu_r35/trampoline.S)" = 9542af3d103aaf8f3471eb4c0e20c52fa8aa2eed
+          python3 - <<'PY'
+          import os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r37"
+          s=pathlib.Path("tfa/plat/nvidia/tegra/include/tegra_private.h").read_text()
+          a=re.findall(r"typedef struct plat_params_from_bl2\s*\{.*?\}\s*plat_params_from_bl2_t;",s,re.S)
+          b=re.findall(r"struct tegra_bl31_params\s*\{.*?\};",s,re.S)
+          assert len(a)==len(b)==1
+          (t/"pinned_platform_structs.h").write_text("/* SPDX-License-Identifier: BSD-3-Clause */\n"+a[0]+"\n"+b[0]+"\n")
+          c=pathlib.Path("qualification/cre_gpu_r35/params.c").read_text()
+          for old,new in (("ep.pc=0x80020000;","ep.pc=0x80080000;"),("ep.args.arg0=0x524335;","ep.args.arg0=0x88000000;")):
+              assert c.count(old)==1
+              c=c.replace(old,new)
+          (t/"params.c").write_text(c)
+          (t/"evidence/derived-params.c").write_text(c)
+          PY
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -I tfa/include -I "$t" "$t/params.c" -o "$t/params"
+          (cd "$t"; qemu-aarch64 ./params | tee evidence/params-layout.json)
+          python3 - <<'PY'
+          import os,pathlib,struct
+          b=(pathlib.Path(os.environ["RUNNER_TEMP"])/"r37/params.bin").read_bytes()
+          assert len(b)==4096 and struct.unpack_from("<Q",b,32)[0]==0xff880200
+          assert struct.unpack_from("<QQiiQ",b,0x100)==(0x400000,0xff800000,1,0,0x80030000)
+          assert struct.unpack_from("<Q",b,0x208)[0]==0x80080000
+          assert struct.unpack_from("<I",b,0x210)[0]==0x3c9
+          assert struct.unpack_from("<Q",b,0x218)[0]==0x88000000
+          assert struct.unpack_from("<QQQ",b,0x220)==(0,0,0)
+          PY
+          python3 qualification/cre_gpu_r37/prepare.py
+      - name: Assemble unchanged source-owned BPMP and BL31 trampoline with omission variants
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r37"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp.o" "$t/bpmp.bin"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp-no-car.o" "$t/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r35/trampoline.S -o "$t/trampoline.o"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_BL31=1 qualification/cre_gpu_r35/trampoline.S -o "$t/no-bl31.o"
+          for name in trampoline no-bl31; do
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$t/$name.o" "$t/$name.bin"
+            aarch64-linux-gnu-objdump -d "$t/$name.o" > "$t/evidence/$name-disassembly.txt"
+          done
+          sha256sum "$t/"*.bin > "$t/evidence/input-sha256.txt"
+      - name: Pin original source and existing I2C register completion model
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r37"
+          curl --retry 2 -fsSLo "$t/linux-i2c.c" https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/drivers/i2c/busses/i2c-tegra.c
+          curl --retry 2 -fsSLo "$t/qemu-i2c.c" https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2/apb/i2c/i2c.c
+          test "$(git hash-object "$t/linux-i2c.c")" = 1994847ba0ead7fed82fbf6d13956f95be24ef01
+          test "$(git hash-object "$t/qemu-i2c.c")" = b5fd8a72155aeb29d595a9e9cfe25b9f1d2af657
+          grep -F 'val == 0,' "$t/linux-i2c.c"
+          grep -F 's->fifo_control = value & ~0x3;' "$t/qemu-i2c.c"
+          grep -F 'value &= ~0x7;' "$t/qemu-i2c.c"
+          sha256sum "$t/"{linux-i2c,qemu-i2c}.c > "$t/evidence/i2c-source-pins.txt"
+      - name: Execute unchanged matched firmware and kernel with extended bounded observation
+        run: |
+          set -euo pipefail
+          test "$(git hash-object qualification/cre_gpu_r37/probe.py)" = c44fbfbf1debeb7a32ec347465cde65b3b73c78d
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path("qualification/cre_gpu_r37/probe.py")
+          s=p.read_text()
+          a="(.2,.6,1.4,3.0,5.0,8.0,10.0,20.0,20.0) if mode==\"full\""
+          b="(.2,.6,1.4,3.0,5.0,8.0,10.0,20.0,20.0,30.0,30.0,30.0) if mode==\"full\""
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          s=s.replace("cre.gpu.r37.native-tfa-linux-staged-initramfs/1","cre.gpu.r39.extended-tfa-linux-staged-initramfs/1")
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"r37/evidence/extended-probe.py"
+          p.write_text(s)
+          exec(compile(s,str(p),"exec"),{"__name__":"r39_derived"})
+          PY
+      - name: Independently classify extended native I2C and PID1 frontier
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import bisect,hashlib,json,os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r37/evidence"
+          p=t/"native"
+          d=json.loads((p/"receipt.json").read_text())
+          assert d["actual_tf_a_to_original_linux_entry"]
+          assert all(d["profiles"][k]["uart_bytes"]==0 for k in ("no_car","no_branch"))
+          f=d["profiles"]["full"]
+          data=(p/"full-uart.txt").read_bytes()
+          assert len(data)==f["uart_bytes"] and hashlib.sha256(data).hexdigest()==f["uart_sha256"]
+          text=data.decode(errors="replace")
+          symbols=sorted((int(x[0],16),x[2]) for line in pathlib.Path("original/System.map").read_text().splitlines() if len(x:=line.split())==3 and x[1] in ("t","T","w","W"))
+          addrs=[a for a,_ in symbols]
+          rows=[];elapsed=0
+          for x in f["samples"]:
+              elapsed+=x["interval_s"]
+              pc=x["pc"]
+              candidate=None
+              if pc is not None and addrs[0]<=pc<=addrs[-1]:
+                  i=bisect.bisect_right(addrs,pc)-1
+                  candidate={"symbol":symbols[i][1],"offset":pc-addrs[i]}
+              rows.append({"elapsed_sample_delay_s":elapsed,"uart_bytes":x["uart_bytes"],"pc":hex(pc) if pc is not None else None,"nearest_text_symbol_unconfirmed":candidate})
+          assert len(rows)==12
+          calls=re.findall(r"calling\s+(\S+)\s+@\s+(\d+)",text)
+          returns=re.findall(r"initcall\s+(\S+)\s+returned\s+(-?\d+)",text)
+          i2c_calls=[x for x in calls if x[0].startswith("tegra_i2c_init_driver+")]
+          i2c_returns=[x for x in returns if x[0].startswith("tegra_i2c_init_driver+")]
+          r={"schema":"cre.gpu.r39.native-i2c-frontier/1","actual_uart_bytes":len(data),"uart_sha256":f["uart_sha256"],"sampled_cpu_contexts":rows,"initcall_calls":len(calls),"initcall_returns":len(returns),"last_initcall_entries":calls[-10:],"last_initcall_returns":returns[-10:],"tegra_i2c_init_calls":i2c_calls,"tegra_i2c_init_returns":i2c_returns,"i2c_related_uart_tail":[l for l in text.splitlines() if "i2c" in l.lower()][-25:],"pid1_observed":d["actual_source_pid1_observed"],"first_fault":f["first_fault"],"i2c_root_cause_confirmed":False,"original_kernel_modified":False,"driver_initialized":False}
+          (t/"i2c-frontier.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_I2C_FRONTIER",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain native original Linux evidence or first failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r39-native-i2c-frontier
+          path: ${{ runner.temp }}/r37/evidence/
+          retention-days: 7
+          if-no-files-found: warn
