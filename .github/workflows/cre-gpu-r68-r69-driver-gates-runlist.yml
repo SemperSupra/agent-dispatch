@@ -1,0 +1,84 @@
+name: CRE GPU R68 R69 driver interrupt gates and runlist encoding
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r68-r69-driver-gates-runlist.yml'
+      - 'qualification/cre_gpu_r68_r69/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, corrected]
+        lane: [gates, runlist]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact public native QEMU and verify source pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence refs
+          git rev-parse HEAD > evidence/executing-source.txt
+          case "$PROFILE" in
+            baseline) id=15339185789; zipsha=45eb136495d9da97f07964763bf60bb26b966ec25ed3978509147466cfaa89e4; binsha=41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e;;
+            corrected) id=15507776698; zipsha=7faee4273161b99887647fe418c69db6fbc339e0d1128e2ada0994b029798a0a; binsha=bccaf9ab2b817e27d103b10a1321929b9d1d7416db1b0a2982d98113eef1d9a9;;
+            *) exit 1;;
+          esac
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o prior.zip
+          echo "$zipsha  prior.zip" | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,pathlib
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          m=[n for n in z.namelist() if pathlib.PurePosixPath(n).name=="tegra-qemu-system-aarch64"]
+          assert len(m)==1,m
+          pathlib.Path("qemu").write_bytes(z.read(m[0]))
+          PY
+          echo "$binsha  qemu" | sha256sum -c
+          chmod 700 qemu
+          echo "$binsha" > evidence/binary-sha256.txt
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          l=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu
+          pin() {
+            local url="$1" path="$2" hash="$3"
+            curl --retry 2 -fsSL "$url/$path" -o "refs/$(basename "$path")"
+            test "$(git hash-object "refs/$(basename "$path")")" = "$hash"
+            printf '%s %s/%s\n' "$hash" "$url" "$path"
+          }
+          {
+            pin "$q" hw/arm/tegra2/ahb/gpu/gpu.c 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+            pin "$l" gk20a/fifo_gk20a.c a5402e0f52f5b9f688e328d1d1e61dfb9b9094c5
+            pin "$l" gk20a/fifo_gk20a.h 022315533bd7e8134ea727eaa194181989e953bb
+            pin "$l" gm20b/hal_gm20b.c ffbe35e308e750281528c37fa8e6fbbd2ba9dd02
+            pin "$l" common/mc/mc_gm20b.c c33b46973c77a0ab51ebe3115c90b19e6234c63a
+            pin "$l" include/nvgpu/hw/gm20b/hw_fifo_gm20b.h d32506dd43360d9a1735ca1e392e65fc33f74e74
+            pin "$l" include/nvgpu/hw/gm20b/hw_ram_gm20b.h 2414abf04f24584136a0b58757654e7163f5bfc2
+            pin "$l" include/nvgpu/hw/gm20b/hw_mc_gm20b.h 0264803f82f471be5532e9d24db33948576de4fc
+          } > evidence/source-pins.txt
+          grep -F '.runlist_hw_submit = gk20a_fifo_runlist_hw_submit' refs/hal_gm20b.c
+          grep -F '.get_ch_runlist_entry = gk20a_get_ch_runlist_entry' refs/hal_gm20b.c
+          grep -F '.get_tsg_runlist_entry = gk20a_get_tsg_runlist_entry' refs/hal_gm20b.c
+          grep -F 'TRACE_IRQ_RAISE(s->iomem.addr, s->irq_nonstall)' refs/gpu.c
+      - name: Run independent native diagnostic lane
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r68_r69/probe.py
+          python3 qualification/cre_gpu_r68_r69/probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r68-r69-${{ matrix.profile }}-${{ matrix.lane }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
