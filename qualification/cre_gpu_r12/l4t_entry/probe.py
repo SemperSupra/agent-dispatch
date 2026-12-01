@@ -102,10 +102,9 @@ def run_case(args,mode,evidence):
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
                 conn.settimeout(4)
                 conn.connect(str(sock))
-                greeting=json.loads(stream:=conn.makefile("rwb",buffering=0).readline())
-                if "QMP" not in greeting:raise RuntimeError("no original QMP greeting")
-                # Use same live stream; preserve external QMP identity.
                 stream=conn.makefile("rwb",buffering=0)
+                greeting=json.loads(stream.readline())
+                if "QMP" not in greeting:raise RuntimeError("no original QMP greeting")
                 qmp_command(stream,{"execute":"qmp_capabilities"})
                 for seconds in (.2,.6,1.4,3.0):
                     time.sleep(seconds)
