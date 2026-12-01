@@ -1,0 +1,189 @@
+name: CRE GPU R18 native original Linux EL3 PSCI query monitor
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r18-native-psci-query.yml"
+      - "qualification/cre_gpu_r18/psci/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate immutable remote memory-probe source without changing its branch
+        uses: actions/checkout@v4
+        with:
+          ref: 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          path: r13-source
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          test "$(git -C r13-source rev-parse HEAD)" = 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          test "$(git hash-object r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py)" = e5717b495c37ace4fe85bdc8162cba325548f538
+          test "$(git hash-object r13-source/qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(git hash-object qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S)" = 539ab224b49382639958db1bebdede98a8526a5c
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r18/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r18/evidence/executing-source.txt"
+          git -C r13-source rev-parse HEAD > "$RUNNER_TEMP/r18/evidence/probe-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r18/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r18/bpmp.o" "$RUNNER_TEMP/r18/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r18/bpmp.o" > "$RUNNER_TEMP/r18/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r18/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r18/bpmp-no-car.o" "$RUNNER_TEMP/r18/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r18/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r18/entry.o" "$RUNNER_TEMP/r18/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r18/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r18/entry-no-branch.o" "$RUNNER_TEMP/r18/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r18/entry.o" > "$RUNNER_TEMP/r18/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r18/entry-no-branch.o" > "$RUNNER_TEMP/r18/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r18/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r18/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r05-l4t4.9-tegra-guest-first-failure
+          run-id: 46544224261
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/gpl-l4t49-nano-Image | cut -d' ' -f1)" = 65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4
+          test "$(sha256sum original/gpl-l4t49-nano-b01.dtb | cut -d' ' -f1)" = 6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/gpu-config.txt
+          grep -q '^CONFIG_GK20A=m' original/gpu-config.txt
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/gpl-l4t49-nano-Image original/gpl-l4t49-nano-b01.dtb \
+            > "$RUNNER_TEMP/r18/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r18/evidence/original-driver-selection.txt"
+      - name: Build conflict-version control and validate exact original PSCI DT conduit
+        run: |
+          set -euo pipefail
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym VERSION_CONFLICT=1 qualification/cre_gpu_r18/psci/diagnostic_monitor.S -o "$RUNNER_TEMP/r18/entry-conflict.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r18/entry-conflict.o" "$RUNNER_TEMP/r18/entry-conflict.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r18/entry-conflict.o" > "$RUNNER_TEMP/r18/evidence/conflict-disassembly.txt"
+          for file in entry.bin entry-no-branch.bin entry-conflict.bin; do
+            test "$(stat -c%s "$RUNNER_TEMP/r18/$file")" -eq 4096
+            sha256sum "$RUNNER_TEMP/r18/$file"
+          done
+          fdtget -t s original/gpl-l4t49-nano-b01.dtb /psci compatible | tee "$RUNNER_TEMP/r18/evidence/psci-compatible.txt"
+          fdtget -t s original/gpl-l4t49-nano-b01.dtb /psci method | tee "$RUNNER_TEMP/r18/evidence/psci-method.txt"
+          test "$(cat "$RUNNER_TEMP/r18/evidence/psci-method.txt")" = smc
+          grep -Eq 'arm,psci-(0\.2|1\.0)' "$RUNNER_TEMP/r18/evidence/psci-compatible.txt"
+      - name: Add only independent read-only monitor trace samples to the isolated pinned probe checkout
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,hashlib,os
+          p=pathlib.Path("r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py")
+          s=p.read_text()
+          anchor='("kernel_magic",LINUX_PA+0x38),("dtb_magic",DTB_PA)):'
+          assert s.count(anchor)==1
+          new='("kernel_magic",LINUX_PA+0x38),("dtb_magic",DTB_PA),("psci_count",0x8400a220),("psci_first_id",0x8400a224),("psci_first_esr",0x8400a228),("psci_first_result",0x8400a22c),("psci_last_id",0x8400a230),("psci_last_esr",0x8400a234),("psci_last_result",0x8400a238),("psci_unexpected",0x8400a23c)):'
+          p.write_text(s.replace(anchor,new))
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r18/evidence"
+          (e/"instrumented-read-only-probe.py").write_text(p.read_text())
+          (e/"instrumented-probe-sha256.txt").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"\n")
+          PY
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+      - name: Execute original L4T Linux with query-only monitor and conflicting version control
+        run: |
+          set -euo pipefail
+          for variant in query conflict; do
+            tramp="$RUNNER_TEMP/r18/entry.bin"
+            if [ "$variant" = conflict ]; then tramp="$RUNNER_TEMP/r18/entry-conflict.bin"; fi
+            set +e
+            python3 r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py \
+              --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+              --kernel "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-Image" \
+              --dtb "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-b01.dtb" \
+              --bpmp "$RUNNER_TEMP/r18/bpmp.bin" \
+              --bpmp-no-car "$RUNNER_TEMP/r18/bpmp-no-car.bin" \
+              --trampoline "$tramp" \
+              --trampoline-no-branch "$RUNNER_TEMP/r18/entry-no-branch.bin" \
+              --ram-mib 2048 \
+              --out "$RUNNER_TEMP/r18/evidence/guest-$variant"
+            code=$?
+            set -e
+            printf '%s\n' "$code" > "$RUNNER_TEMP/r18/evidence/probe-$variant.exit"
+          done
+      - name: Independently verify real SMC64 request, ERET response and refusal controls
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r18/evidence"
+          out={"schema":"cre.gpu.r18.native-psci-query/1","query_only_diagnostic":True,"psci_conformance":False,"power_operations_implemented":False,"physical_jetson_hil":False,"full_linux_boot_qualified":False,"nvgpu_driver_initialized":False,"variants":{}}
+          def trace(sample):
+              return {k:v.get("word") for k,v in sample["physical_memory"].items() if k.startswith("psci_")}
+          for variant,version in (("query",2),("conflict",1)):
+              p=e/f"guest-{variant}"
+              rc=int((e/f"probe-{variant}.exit").read_text())
+              if not (p/"original-l4t49-handoff.json").is_file():
+                  out["variants"][variant]={"probe_exit":rc,"pass":False}
+                  continue
+              d=json.loads((p/"original-l4t49-handoff.json").read_text())
+              assert d["original_kernel_sha256"]=="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4"
+              assert d["original_board_dtb_sha256"]=="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"
+              assert d["qemu_binary_sha256"]=="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e"
+              assert d["qemu_ram_mib"]==2048
+              cases={x["mode"]:x for x in d["results"]}
+              raw=(p/"full-uart.txt").read_bytes()
+              uart=raw.decode("utf-8",errors="replace")
+              rows=[trace(x) for x in cases["full"]["observations"]]
+              positives=[x for x in rows if (x.get("psci_count") or 0)>0 and x.get("psci_first_id")==0x84000000 and (x.get("psci_first_esr") or 0)>>26==0x17 and x.get("psci_first_result")==version]
+              negatives_ok=True
+              for mode in ("no_car","no_branch"):
+                  negatives_ok=negatives_ok and not (p/f"{mode}-uart.txt").read_bytes() and all(trace(x).get("psci_count")==0 for x in cases[mode]["observations"])
+              expected_uart=f"PSCIv0.{version} detected in firmware." in uart
+              conflict=("Conflicting PSCI version detected." in uart)
+              refusal_observed=any(x.get("psci_count",0)>1 and x.get("psci_last_id")!=0x84000000 and x.get("psci_last_result")==0xffffffff for x in positives)
+              pass_gate=bool(rc==0 and d["source_built_kernel_staged_and_entry_handoff_qualified"] and positives and negatives_ok and expected_uart and conflict==(variant=="conflict"))
+              item={"probe_exit":rc,"pass":pass_gate,"observed_smc64_version_request":bool(positives),"uart_version_response":expected_uart,"conflicting_version_observed":conflict,"negative_controls_pass":negatives_ok,"unsupported_operation_refusal_observed":refusal_observed,"trace_samples":rows,"uart_bytes":len(raw),"uart_sha256":hashlib.sha256(raw).hexdigest(),"last_uart_lines":uart.splitlines()[-24:]}
+              out["variants"][variant]=item
+              print("PSCI_NATIVE_QUERY_VARIANT",variant,json.dumps(item,sort_keys=True))
+          out["pass"]=all(out["variants"].get(v,{}).get("pass") for v in ("query","conflict"))
+          (e/"psci-query-receipt.json").write_text(json.dumps(out,indent=2,sort_keys=True)+"\n")
+          print("NATIVE_EL3_PSCI_QUERY_DIAGNOSTIC",out["pass"])
+          assert out["pass"],"native query not qualified; preserve first failure"
+          PY
+      - name: Retain original UART and QMP monitor observation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r18-native-psci-query
+          path: ${{ runner.temp }}/r18/evidence/
+          retention-days: 7
+          if-no-files-found: warn
