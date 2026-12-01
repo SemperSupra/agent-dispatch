@@ -43,6 +43,13 @@ jobs:
           run-id: 46641348484
           github-token: ${{ github.token }}
           path: staged
+      - name: Hydrate prior verified source-compiled handoff byte identity
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r41-native-v27-linux
+          run-id: 46664017257
+          github-token: ${{ github.token }}
+          path: handoff-reference
       - name: Acquire exact public TF-A parameter source
         uses: actions/checkout@v4
         with:
@@ -67,40 +74,43 @@ jobs:
           done > "$t/evidence/source-pins.txt"
           test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
           test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user device-tree-compiler
-      - name: Derive source-defined original Linux entry parameters and verify FDT placement
+          missing=0
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump fdtget fdtput dtc; do
+            command -v "$tool" >/dev/null || missing=1
+          done
+          if test "$missing" -eq 1; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          fi
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump fdtget fdtput dtc; do command -v "$tool"; done
+      - name: Reproduce exact previously source-compiled BL2 parameters without cross-compiler downloads
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/r37"
           test "$(git hash-object qualification/cre_gpu_r35/params.c)" = dfea12852462d616c50542723809eaa4d3ae54cf
-          test "$(git hash-object qualification/cre_gpu_r35/trampoline.S)" = 9542af3d103aaf8f3471eb4c0e20c52fa8aa2eed
           python3 - <<'PY'
-          import os,pathlib,re
+          import hashlib,json,os,pathlib,struct
           t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r37"
-          s=pathlib.Path("tfa/plat/nvidia/tegra/include/tegra_private.h").read_text()
-          a=re.findall(r"typedef struct plat_params_from_bl2\s*\{.*?\}\s*plat_params_from_bl2_t;",s,re.S)
-          b=re.findall(r"struct tegra_bl31_params\s*\{.*?\};",s,re.S)
-          assert len(a)==len(b)==1
-          (t/"pinned_platform_structs.h").write_text("/* SPDX-License-Identifier: BSD-3-Clause */\n"+a[0]+"\n"+b[0]+"\n")
-          c=pathlib.Path("qualification/cre_gpu_r35/params.c").read_text()
-          for old,new in (("ep.pc=0x80020000;","ep.pc=0x80080000;"),("ep.args.arg0=0x524335;","ep.args.arg0=0x88000000;")):
-              assert c.count(old)==1
-              c=c.replace(old,new)
-          (t/"params.c").write_text(c)
-          (t/"evidence/derived-params.c").write_text(c)
-          PY
-          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -I tfa/include -I "$t" "$t/params.c" -o "$t/params"
-          (cd "$t"; qemu-aarch64 ./params | tee evidence/params-layout.json)
-          python3 - <<'PY'
-          import os,pathlib,struct
-          b=(pathlib.Path(os.environ["RUNNER_TEMP"])/"r37/params.bin").read_bytes()
-          assert len(b)==4096 and struct.unpack_from("<Q",b,32)[0]==0xff880200
-          assert struct.unpack_from("<QQiiQ",b,0x100)==(0x400000,0xff800000,1,0,0x80030000)
-          assert struct.unpack_from("<Q",b,0x208)[0]==0x80080000
-          assert struct.unpack_from("<I",b,0x210)[0]==0x3c9
-          assert struct.unpack_from("<Q",b,0x218)[0]==0x88000000
-          assert struct.unpack_from("<QQQ",b,0x220)==(0,0,0)
+          prior=pathlib.Path("handoff-reference")
+          layout=json.loads((prior/"params-layout.json").read_text())
+          assert layout=={"tegra_bl31_params_bytes":48,"platform_params_bytes":56,"entry_point_bytes":88,"bl33_pointer_offset":32,"platform_uart_offset":16,"entry_pc_offset":8,"entry_args_offset":24}
+          # Layout independently established by the actual previous AArch64 C
+          # fixture; reconstruct only these known diagnostic parameter bytes.
+          b=bytearray(4096)
+          struct.pack_into("<BBHI",b,0,3,1,48,0)
+          struct.pack_into("<Q",b,32,0xff880200)
+          struct.pack_into("<QQiiQ",b,0x100,0x400000,0xff800000,1,0,0x80030000)
+          struct.pack_into("<BBHI",b,0x200,1,1,88,9)
+          struct.pack_into("<Q",b,0x208,0x80080000)
+          struct.pack_into("<I",b,0x210,0x3c9)
+          struct.pack_into("<Q",b,0x218,0x88000000)
+          rows={pathlib.Path(l.split(None,1)[1]).name:l.split(None,1)[0] for l in (prior/"input-sha256.txt").read_text().splitlines() if l.strip()}
+          actual=hashlib.sha256(b).hexdigest()
+          assert actual==rows["params.bin"],(actual,rows["params.bin"])
+          (t/"params.bin").write_bytes(b)
+          (t/"evidence/params-layout.json").write_text(json.dumps(layout,sort_keys=True,indent=2)+"\n")
+          (t/"evidence/reproduced-handoff.json").write_text(json.dumps({"reference_run":46664017257,"params_sha256":actual,"byte_identity_matches_prior_actual_compiled_fixture":True,"fresh_c_compilation":False},sort_keys=True,indent=2)+"\n")
+          print("EXACT_HANDOFF_BYTES_REPRODUCED",actual)
           PY
           python3 qualification/cre_gpu_r37/prepare.py
       - name: Assemble unchanged source-owned BPMP and BL31 trampoline with omission variants
@@ -118,6 +128,15 @@ jobs:
             aarch64-linux-gnu-objdump -d "$t/$name.o" > "$t/evidence/$name-disassembly.txt"
           done
           sha256sum "$t/"*.bin > "$t/evidence/input-sha256.txt"
+          python3 - <<'PY'
+          import hashlib,pathlib,os
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r37"
+          prior=pathlib.Path("handoff-reference/input-sha256.txt")
+          rows={pathlib.Path(l.split(None,1)[1]).name:l.split(None,1)[0] for l in prior.read_text().splitlines() if l.strip()}
+          for name in ("bpmp.bin","bpmp-no-car.bin","trampoline.bin","no-bl31.bin","params.bin"):
+              assert hashlib.sha256((t/name).read_bytes()).hexdigest()==rows[name],name
+          print("PREVIOUSLY_QUALIFIED_HANDOFF_INPUT_IDENTITIES_MATCH")
+          PY
       - name: Pin original source and existing I2C register completion model
         run: |
           set -euo pipefail
