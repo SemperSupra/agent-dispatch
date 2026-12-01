@@ -1,0 +1,98 @@
+name: CRE GPU R08 original A57 ARM64 diagnostic execution on native Tegra X1
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r08-a57-diagnostic.yml"
+      - "qualification/cre_gpu_r08/a57_probe/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-a57-execution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source-only AArch64 and QMP test
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r08/a57_probe/probe.py
+          grep -q 'str w1, \[x0\]' qualification/cre_gpu_r08/a57_probe/a57_writer.S
+          mkdir -p "$RUNNER_TEMP/r08/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r08/evidence/executing-source.txt"
+      - name: Assemble original bounded A57 source to native raw ARM64
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-as -mcpu=cortex-a57 \
+            qualification/cre_gpu_r08/a57_probe/a57_writer.S \
+            -o "$RUNNER_TEMP/r08/a57.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text \
+            "$RUNNER_TEMP/r08/a57.o" "$RUNNER_TEMP/r08/a57.bin"
+          test "$(stat -c%s "$RUNNER_TEMP/r08/a57.bin")" -ge 8
+          test "$(stat -c%s "$RUNNER_TEMP/r08/a57.bin")" -le 4096
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r08/a57.o" |
+            tee "$RUNNER_TEMP/r08/evidence/aarch64-original-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r08/a57.bin" |
+            tee "$RUNNER_TEMP/r08/evidence/aarch64-raw-sha256.txt"
+      - name: Hydrate previously source/hash-verified GPL Tegra QEMU from standard public artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify the exact QEMU loader, machine and executable bytes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r08/src"
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/generic-loader.c" "$root/hw/core/generic-loader.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/tegrax1.c" "$root/hw/arm/tegra2/tegrax1.c"
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/generic-loader.c")" = ea8628b89269b4a2599c4bf7a90cbb99de6c0d9b
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/tegrax1.c")" = f31c03fb8a9eadddc16139302bcfd732458a19fd
+          binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test -s "$binary"
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 "$binary"
+      - name: Run real Cortex-A57 CPU0 through explicit diagnostic loader, with no-CPU negative
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r08/a57_probe/probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --stub "$RUNNER_TEMP/r08/a57.bin" \
+            --loader-source "$RUNNER_TEMP/r08/src/generic-loader.c" \
+            --machine-source "$RUNNER_TEMP/r08/src/tegrax1.c" \
+            --out "$RUNNER_TEMP/r08/evidence/qmp"
+          test -s "$RUNNER_TEMP/r08/evidence/qmp/a57-execution.json"
+      - name: Independent QMP memory store and no-false-secure-boot critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r08/evidence/qmp'
+          d=json.loads((p/'a57-execution.json').read_text())
+          assert d['schema']=='cre.gpu.r08.a57-diagnostic-execution/1'
+          assert d['a57_executed_own_instruction_witness']
+          assert d['not_a_real_boot_chain'] and d['not_original_l4t_kernel'] and d['not_nvgpu_driver']
+          a,b=d['results']
+          assert a['mode']=='cpu0' and a['memory_effect_seen']
+          assert b['mode']=='no_cpu_num' and not b['memory_effect_seen']
+          assert len(a['observations'])==len(b['observations'])==3
+          assert a['source_diagnostic_loader'] and b['source_diagnostic_loader']
+          assert not a['linux_kernel_booted'] and not a['unmodified_nvgpu_driver_executed']
+          assert all(x['cpu0'] for x in a['observations'])
+          print('INDEPENDENT_NATIVE_TEGRA_A57_EXECUTION_PASS; source defined diagnostic only')
+          PY
+      - name: Retain native AArch64 code and independent QMP execution evidence, not guest binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r08-source-a57-diagnostic-evidence
+          path: |
+            ${{ runner.temp }}/r08/evidence/
+          retention-days: 7
+          if-no-files-found: warn
