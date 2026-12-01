@@ -1,0 +1,166 @@
+name: CRE GPU R70 experimental empty-runlist candidate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r70-empty-runlist.yml'
+      - 'qualification/cre_gpu_r70/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin donor and original driver register contract
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r70-fixture"
+          mkdir "$t"
+          cd "$t"
+          mkdir evidence refs
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          l=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu
+          pin() {
+            local url="$1" path="$2" hash="$3"
+            curl --retry 2 -fsSL "$url/$path" -o "refs/$(basename "$path")"
+            test "$(git -C "$GITHUB_WORKSPACE" hash-object "$PWD/refs/$(basename "$path")")" = "$hash"
+            printf '%s %s/%s\n' "$hash" "$url" "$path"
+          }
+          {
+            pin "$q" hw/arm/tegra2/ahb/gpu/gpu.c 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+            pin "$l" include/nvgpu/hw/gm20b/hw_fifo_gm20b.h d32506dd43360d9a1735ca1e392e65fc33f74e74
+            pin "$l" include/nvgpu/hw/gm20b/hw_ram_gm20b.h 2414abf04f24584136a0b58757654e7163f5bfc2
+            pin "$l" include/nvgpu/hw/gm20b/hw_mc_gm20b.h 0264803f82f471be5532e9d24db33948576de4fc
+          } > evidence/source-pins.txt
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/qualification/cre_gpu_r68_r69/probe.py")" = 7d5343a4aef6b3edac9b3d35ecc253cd0c762990
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import sys,os,json
+          sys.path.insert(0,os.environ["GITHUB_WORKSPACE"]+"/qualification/cre_gpu_r68_r69")
+          import probe
+          print(json.dumps(probe.source_contract(),sort_keys=True))
+          PY
+      - name: Compile exact experimental core and run bounded C fixture
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r70-fixture"
+          d="$GITHUB_WORKSPACE/qualification/cre_gpu_r70"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I "$d" "$d/fixture.c" -o fixture
+          ./fixture | tee evidence/cases.txt
+          test "$(grep -c '^PASS ' evidence/cases.txt)" = 11
+          cp refs/gpu.c gpu.c
+          python3 "$d/apply.py" gpu.c > evidence/gpu-candidate-sha256.txt
+          diff -u refs/gpu.c gpu.c > evidence/candidate.diff || test "$?" -eq 1
+          sha256sum fixture > evidence/fixture-sha256.txt
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path("evidence")
+          rows=(p/"cases.txt").read_text().splitlines()
+          assert len(rows)==len(set(rows))==11 and all(x.startswith("PASS ") for x in rows)
+          h=hashlib.sha256(pathlib.Path("gpu.c").read_bytes()).hexdigest()
+          assert (p/"gpu-candidate-sha256.txt").read_text().strip()==h
+          r={"schema":"cre.gpu.r70.source-fixture/1","cases":rows,"candidate_source_sha256":h,"opt_in_default_off":True,"empty_engine0_only":True,"native_qualified":False,"physical_equivalence":False}
+          (p/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          expected={"executing-source.txt","source-pins.txt","cases.txt","gpu-candidate-sha256.txt","candidate.diff","fixture-sha256.txt","receipt.json"}
+          assert {x.name for x in p.iterdir()}==expected
+          print(json.dumps(r,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r70-source-fixture
+          path: ${{ runner.temp }}/r70-fixture/evidence/
+          retention-days: 7
+          if-no-files-found: error
+  native:
+    needs: source-fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r70-source-fixture
+          path: ${{ runner.temp }}/r70-accepted-fixture
+      - name: Prepare isolated exact native donor with prior I2C correction
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r70-native"
+          mkdir "$t"
+          cd "$t"
+          mkdir build-evidence evidence
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > build-evidence/executing-source.txt
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+          git clone --depth=1 --filter=blob:none --branch tegra https://github.com/yellows8/tegra_qemu.git donor
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          patch="$GITHUB_WORKSPACE/qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch"
+          test "$(git -C donor hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git -C donor apply --check "$patch"
+          git -C donor apply "$patch"
+          curl --retry 2 -fsSL https://raw.githubusercontent.com/SemperSupra/agent-dispatch/87e740d1800bdcc1fb6f047c7bd67b8afd834b46/qualification/cre_gpu_r53/apply_completion_candidate.py -o r53.py
+          test "$(git -C donor hash-object "$PWD/r53.py")" = 2d88867162a6ff6afc6438485fbbdbcb3c88452d
+          python3 r53.py donor/hw/arm/tegra2/apb/i2c/i2c.c
+          python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r70/apply.py" donor/hw/arm/tegra2/ahb/gpu/gpu.c
+          test "$(sha256sum donor/hw/arm/tegra2/ahb/gpu/gpu.c | cut -d' ' -f1)" = "$(cat "$RUNNER_TEMP/r70-accepted-fixture/gpu-candidate-sha256.txt")"
+          git -C donor diff --check
+          test "$(git -C donor diff --name-only | sort | tr '\n' ' ')" = "hw/arm/tegra2/ahb/gpu/gpu.c hw/arm/tegra2/apb/i2c/i2c.c util/log.c "
+          git -C donor diff > build-evidence/candidate.diff
+          git -C donor rev-parse HEAD > build-evidence/donor-commit.txt
+          sha256sum donor/hw/arm/tegra2/ahb/gpu/gpu.c donor/hw/arm/tegra2/apb/i2c/i2c.c > build-evidence/candidate-source-sha256.txt
+          cp donor/LICENSE build-evidence/QEMU-LICENSE.txt
+          mkdir donor/build
+      - name: Build native candidate
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r70-native"
+          cd "$t/donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+          cp qemu-system-aarch64 "$t/build-evidence/tegra-qemu-system-aarch64"
+          strip --strip-unneeded "$t/build-evidence/tegra-qemu-system-aarch64"
+          cd "$t"
+          sha256sum build-evidence/tegra-qemu-system-aarch64 > build-evidence/executable-sha256.txt
+          build-evidence/tegra-qemu-system-aarch64 --version > build-evidence/version.txt
+          ln -s "$t/build-evidence/tegra-qemu-system-aarch64" qemu
+      - name: Verify native default and experimental device contracts
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r70-native"
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/qualification/cre_gpu_r68_r69/probe.py")" = 7d5343a4aef6b3edac9b3d35ecc253cd0c762990
+          PYTHONDONTWRITEBYTECODE=1 python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r70/native.py"
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path("evidence")
+          names=["default","gates","mixed","unsupported","other_engine"]
+          expected={"executing-source.txt","r70-receipt.json"}|{f"r70-{n}{s}" for n in names for s in ("-transport.json",".stderr")}
+          assert {x.name for x in p.iterdir()}==expected
+          r=json.loads((p/"r70-receipt.json").read_text())
+          assert set(r["rows"])==set(names)
+          assert not r["nonempty_supported"] and not r["actual_driver_executed"]
+          print("exact evidence member set",len(expected))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r70-native-build
+          path: ${{ runner.temp }}/r70-native/build-evidence/
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r70-native-qtest
+          path: ${{ runner.temp }}/r70-native/evidence/
+          retention-days: 7
+          if-no-files-found: warn
