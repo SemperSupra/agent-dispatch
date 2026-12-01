@@ -31,6 +31,13 @@ const preReleaseFixture = `
 int main(int argc, char **argv) {
     if (argc != 2) return 125;
     if (!strcmp(argv[1], "early_exit")) return 43;
+    /* Only the fixed synthetic extra-descriptor negative arm retains fd 4.
+       All normal fixtures close surplus descriptors in their own process. */
+    int retain_extra = !strcmp(argv[1], "extra");
+    int verify_prune = !strcmp(argv[1], "normal_pruned");
+    if ((retain_extra || verify_prune) && fcntl(4, F_GETFD) < 0) return 125;
+    if (close_range(retain_extra ? 5U : 4U, ~0U, 0) != 0) return 125;
+    if (verify_prune && (fcntl(4, F_GETFD) >= 0 || errno != EBADF)) return 125;
     if (!strcmp(argv[1], "missing")) close(3);
     if (strcmp(argv[1], "timeout") &&
         write(STDOUT_FILENO, "READY\n", 6) != 6) return 125;
@@ -141,9 +148,11 @@ func TestPreReleaseAccounting(t *testing.T) {
 	}{
 		{"normal_rw", "accepted", "0,1,2,3", 0},
 		{"normal_ro", "accepted", "0,1,2,3", 0},
+		{"normal_pruned", "accepted", "0,1,2,3", 0},
 		{"extra", "inventory mismatch", "0,1,2,3,4", 42},
 		{"missing", "inventory mismatch", "0,1,2", 42},
 		{"foreign", "object mismatch", "0,1,2,3", 42},
+		{"access_mismatch", "access mismatch", "0,1,2,3", 42},
 		{"timeout", "readiness deadline", "", 42},
 		{"early_exit", "readiness EOF", "", 43},
 	} {
@@ -151,7 +160,7 @@ func TestPreReleaseAccounting(t *testing.T) {
 			anchor := newInput(t)
 			foreign := newInput(t)
 			f := anchor
-			if tc.name == "normal_ro" {
+			if tc.name == "normal_ro" || tc.name == "access_mismatch" {
 				f = reopen(t, anchor, syscall.O_RDONLY)
 			}
 			g, err := newGate(anchor, data, 7)
@@ -171,13 +180,16 @@ func TestPreReleaseAccounting(t *testing.T) {
 			cmd.Env = []string{}
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, outW
 			cmd.ExtraFiles = []*os.File{f}
-			// Two explicit test-only post-admission faults. Both objects
-			// are fresh sealed synthetic inputs; no access broadening.
-			if tc.name == "extra" {
+			// Explicit test-only launch variations on fresh sealed synthetic
+			// objects: normal_pruned must close the known surplus handle.
+			if tc.name == "extra" || tc.name == "normal_pruned" {
 				cmd.ExtraFiles = append(cmd.ExtraFiles, foreign)
 			}
 			if tc.name == "foreign" {
 				cmd.ExtraFiles[0] = foreign
+			}
+			if tc.name == "access_mismatch" {
+				cmd.ExtraFiles[0] = anchor
 			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -234,6 +246,7 @@ func TestPreReleaseAccounting(t *testing.T) {
 			}
 			waitErr := cmd.Wait()
 			waited = true
+			t.Logf("R04_OBSERVATION arm=%s release=%t reason=%q inventory=%q state=%v", tc.name, released, reason, inventory, cmd.ProcessState)
 			if cmd.ProcessState == nil || !cmd.ProcessState.Exited() ||
 				cmd.ProcessState.ExitCode() != tc.exit || (tc.exit == 0) != (waitErr == nil) {
 				t.Fatalf("owned child retirement mismatch: %v %v", cmd.ProcessState, waitErr)
