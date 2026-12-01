@@ -1,0 +1,72 @@
+name: CRE live recovery control
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-live-recovery-control.yml'
+      - 'qualification/cre/live_recovery_control/**'
+      - 'qualification/cre/renewable_recovery/fixture.py'
+      - 'qualification/cre/renewable_recovery/operate.py'
+      - 'qualification/cre/protected_recovery/produce.py'
+      - 'qualification/cre/protected_recovery/recover.S'
+      - 'qualification/cre/oci_resources/static_resources.py'
+permissions:
+  contents: read
+jobs:
+  live-recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      PYTHONDONTWRITEBYTECODE: '1'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Acquire public cross-binutils
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-mips-linux-gnu
+          docker version
+          git rev-parse HEAD
+      - name: Execute actual protected recovery, external observe and STOP
+        run: |
+          set -euo pipefail
+          op=qualification/cre/live_recovery_control/live_control.py
+          target="$RUNNER_TEMP/cre-live-recovery-r15"
+          args=(--checkout "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --output "$target")
+          python3 "$op" describe
+          if python3 "$op" exercise "${args[@]}"; then exit 1; else test "$?" -eq 2; fi
+          test ! -e "$target"
+          python3 "$op" exercise --admitted-disposable "${args[@]}"
+          python3 - <<'PY'
+          import json, os, pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"cre-live-recovery-r15"
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["outcome"]=="PASS" and r["retirement"]=="FIXTURE_CONFIRMED_ABSENT"
+          assert r["checkout"]==os.environ["GITHUB_SHA"]
+          assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
+          expected={"source_pin","base_identity","fresh_image_tag","base_layers","distinct_bodies","both_live_and_gated","foreign_and_stale_stop_refused","fresh_external_observation","bounded_stop_ack","owned_terminal_non_oom","owned_process_and_cgroup_retired","stopped_before_recovery_effect","sibling_survived_stop","release_sibling_gate","sibling_recovered_bytes","sibling_process_and_cgroup_retired","owned_inventory_empty","sibling_inventory_empty","owned_image_tag_retired"}
+          assert set(r["checks"])==expected and all(v is True for v in r["checks"].values())
+          obs=r["observations"]
+          assert obs["owned_live"]["body"]==obs["owned_second_live"]["body"]==obs["stop"]["body"]
+          assert obs["sibling_live"]["body"]["container"]!=obs["owned_live"]["body"]["container"]
+          assert all(obs[x]["outcome"]=="REFUSED_OR_UNKNOWN" for x in ("foreign_stop","stale_stop","stale_observe_after_stop"))
+          assert r["owned_exit"] in (137,143) and r["sibling_exit"]==0 and r["sibling_output"]=="0efffaaa"
+          assert (p/"owned"/"scratch"/"result.bin").read_bytes()==bytes([255])*4
+          assert (p/"sibling"/"scratch"/"result.bin").read_bytes().hex()=="0efffaaa"
+          assert r["first_failure"] is None
+          print("LIVE_RECOVERY_INDEPENDENT_AUDIT_PASS",len(expected))
+          PY
+      - name: Retain bounded receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-live-recovery-control-receipt
+          path: ${{ runner.temp }}/cre-live-recovery-r15/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
