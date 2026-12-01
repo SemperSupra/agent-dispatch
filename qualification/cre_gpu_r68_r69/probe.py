@@ -16,7 +16,7 @@ BASE = 0x57000000
 RAM = 0x80010000
 REG = {"mc_stall": 0x100, "mc_nonstall": 0x104, "en_stall": 0x140,
        "en_nonstall": 0x144, "mask_stall": 0x640, "mask_nonstall": 0x644,
-       "fifo": 0x2100, "fifo_en0": 0x2140, "fifo_en1": 0x2144,
+       "fifo": 0x2100, "fifo_en0": 0x2140, "fifo_en1": 0x2528,
        "base": 0x2270, "submit": 0x2274, "engine0": 0x2284,
        "runlist": 0x2a00, "legacy": 0x2638}
 def require(test, detail):
