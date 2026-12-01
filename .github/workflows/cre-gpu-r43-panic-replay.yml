@@ -1,0 +1,73 @@
+name: CRE GPU R43 independently replay exact native Linux first panic context
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r43-panic-replay.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  retained-panic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact previously executed native R39 evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r39-native-i2c-frontier
+          run-id: 46663457712
+          github-token: ${{ github.token }}
+          path: retained
+      - name: Independently classify first fault and retained task context
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r43/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r43/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r43/evidence"
+          p=pathlib.Path("retained/native")
+          raw=(p/"full-uart.txt").read_bytes()
+          digest=hashlib.sha256(raw).hexdigest()
+          assert len(raw)==76889 and digest=="01ba52d6bef2c8aa97bc356e5197c3f2b3d59d4e5c202da4ab9b03b3a2decb47"
+          assert all(not (p/f"{x}-uart.txt").read_bytes() for x in ("no_car","no_branch"))
+          native=json.loads((p/"receipt.json").read_text())
+          assert native["actual_tf_a_to_original_linux_entry"] and not native["actual_source_pid1_observed"]
+          assert native["profiles"]["full"]["uart_sha256"]==digest
+          lines=raw.decode(errors="replace").splitlines()
+          faults=[(i,l) for i,l in enumerate(lines) if any(x in l for x in ("Kernel panic","Internal error: Oops","kernel BUG at","Unable to handle"))]
+          assert faults and "softlockup: hung tasks" in faults[0][1]
+          first,panic=faults[0]
+          assert native["profiles"]["full"]["first_fault"]==panic
+          calls=[];returns=[]
+          for i,l in enumerate(lines[:first]):
+              m=re.search(r"calling\s+(\S+)\s+@\s+(\d+)",l)
+              if m:calls.append({"line":i+1,"symbol":m[1],"pid":int(m[2]),"text":l})
+              m=re.search(r"initcall\s+(\S+)\s+returned\s+(-?\d+)",l)
+              if m:returns.append({"line":i+1,"symbol":m[1],"result":int(m[2]),"text":l})
+          assert len(calls)==207 and len(returns)==206
+          unmatched=[x for x in calls if x["symbol"] not in {r["symbol"] for r in returns}]
+          assert len(unmatched)==1 and unmatched[0]["symbol"].startswith("tegra_i2c_init_driver+")
+          markers=[]
+          stack=[]
+          for i,l in enumerate(lines[:first+1]):
+              if re.search(r"blocked for more than|hung task|soft lockup|softlockup|watchdog|Call trace:|CPU:.*PID:|task:|\bD\s+[0-9a-f]{8,}",l,re.I):
+                  markers.append({"line":i+1,"text":l})
+              if re.search(r"\b\w[\w.]*\+0x[0-9a-f]+/0x[0-9a-f]+",l) and "[<" in l:
+                  stack.append({"line":i+1,"text":l})
+          context=[{"line":i+1,"text":lines[i]} for i in range(max(0,first-150),min(len(lines),first+1))]
+          r={"schema":"cre.gpu.r43.retained-first-panic/1","source_run":46663457712,"source_artifact":15496935587,"raw_uart_sha256":digest,"first_panic":{"line":first+1,"text":panic},"unmatched_initcall":unmatched[0],"prepanic_task_markers":markers[-35:],"prepanic_stack_lines":stack[-80:],"postpanic_faults":[{"line":i+1,"text":l} for i,l in faults[1:]],"root_cause_confirmed":False,"replay_only":True,"fresh_native_execution":False}
+          (e/"first-panic-context.json").write_text(json.dumps({**r,"preceding_context":context},sort_keys=True,indent=2)+"\n")
+          print("FIRST_NATIVE_PANIC_REPLAY",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain bounded panic context without original payloads
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r43-first-native-panic-context
+          path: ${{ runner.temp }}/r43/evidence/
+          retention-days: 7
+          if-no-files-found: warn
