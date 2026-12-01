@@ -60,7 +60,7 @@ jobs:
           grep -E '^CONFIG_(ARCH_TEGRA_210_SOC|GK20A)=' "$donor/.config" |
             tee "$evidence/gpu-config.txt"
           make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            KCFLAGS="-Wno-error=shift-negative-value" Image dtbs 2>&1 |
+            KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" Image dtbs 2>&1 |
             tee "$evidence/kernel-build.log"
           kernel="$donor/arch/arm64/boot/Image"
           test -s "$kernel"
