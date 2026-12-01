@@ -1,0 +1,169 @@
+name: CRE GPU R58 native GPU BOOT0 identity differential
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r58-native-gpu-identity.yml"
+      - "qualification/cre_gpu_r58/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-bl31-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, corrected]
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate actual previously source-built TF-A T210 monitor
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r36-source-built-v27-t210-bl31
+          run-id: 46648539350
+          github-token: ${{ github.token }}
+          path: monitor
+      - name: Hydrate original native emulator
+        if: matrix.profile == 'baseline'
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Hydrate independently qualified corrected native emulator
+        if: matrix.profile == 'corrected'
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r53-native-completion-candidate
+          run-id: 46683236437
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Hydrate prior verified source-compiled handoff byte identity
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r35-native-tfa-cold-entry
+          run-id: 46647781244
+          github-token: ${{ github.token }}
+          path: handoff-reference
+      - name: Acquire exact public TF-A parameter source
+        uses: actions/checkout@v4
+        with:
+          repository: ARM-software/arm-trusted-firmware
+          ref: 35f4c7295bafeb32c8bcbdfb6a3f2e74a57e732b
+          path: tfa
+          persist-credentials: false
+      - name: Verify original source and actual build identities
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r58"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          test "$(git -C tfa rev-parse HEAD)" = 35f4c7295bafeb32c8bcbdfb6a3f2e74a57e732b
+          test "$(sha256sum monitor/payload/bl31.bin | cut -d' ' -f1)" = f33518076d631a8170640a6c0d746ffb01ea5405977cccd83d19eadfcab1adbe
+          test "$(sha256sum monitor/payload/bl31.elf | cut -d' ' -f1)" = 2ac5cb3eadde0688c1f60ed08631208c0f3a0782d2e41583f5a12a52c7ce8b86
+          case "$PROFILE" in
+            baseline) expected=41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e;;
+            corrected) expected=bccaf9ab2b817e27d103b10a1321929b9d1d7416db1b0a2982d98113eef1d9a9;;
+            *) exit 1;;
+          esac
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = "$expected"
+          chmod 700 replay/tegra-qemu-system-aarch64
+          for pair in             "cc2ad869c7f3c4b3472ce698b5b18e7c2a2eff93:plat/nvidia/tegra/include/tegra_private.h"             "a5bd10ac8ad30a0daa330afc85bbed5571a56bc4:include/export/common/ep_info_exp.h"             "15bb6f2a7e02373f3a805a34fed2e58e999292b1:include/export/common/param_header_exp.h"             "8f0901765d274cfdffe7a9d983478ffa976fec0b:include/export/common/bl_common_exp.h"             "84b3297e058e69f5ffb0a26864fbdf2a8b054ff9:plat/nvidia/tegra/include/platform_def.h"             "6a3eae0ddf05b341a76c8b1d8b10b420d1467e3f:plat/nvidia/tegra/common/tegra_bl31_setup.c"; do
+            test "$(git -C tfa hash-object "${pair#*:}")" = "${pair%%:*}"
+            printf '%s\n' "$pair"
+          done > "$t/evidence/source-pins.txt"
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          missing=0
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump; do
+            command -v "$tool" >/dev/null || missing=1
+          done
+          if test "$missing" -eq 1; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          fi
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump; do command -v "$tool"; done
+      - name: Reproduce exact previously source-compiled BL2 parameters without cross-compiler downloads
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r58"
+          test "$(git hash-object qualification/cre_gpu_r35/params.c)" = dfea12852462d616c50542723809eaa4d3ae54cf
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,struct
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r58"
+          prior=pathlib.Path("handoff-reference")
+          layout=json.loads((prior/"params-layout.json").read_text())
+          assert layout=={"tegra_bl31_params_bytes":48,"platform_params_bytes":56,"entry_point_bytes":88,"bl33_pointer_offset":32,"platform_uart_offset":16,"entry_pc_offset":8,"entry_args_offset":24}
+          # Layout independently established by the actual previous AArch64 C
+          # fixture; reconstruct only these known diagnostic parameter bytes.
+          b=bytearray(4096)
+          struct.pack_into("<BBHI",b,0,3,1,48,0)
+          struct.pack_into("<Q",b,32,0xff880200)
+          struct.pack_into("<QQiiQ",b,0x100,0x400000,0xff800000,1,0,0x80030000)
+          struct.pack_into("<BBHI",b,0x200,1,1,88,9)
+          struct.pack_into("<Q",b,0x208,0x80020000)
+          struct.pack_into("<I",b,0x210,0x3c9)
+          struct.pack_into("<Q",b,0x218,0x524335)
+          rows={pathlib.Path(l.split(None,1)[1]).name:l.split(None,1)[0] for l in (prior/"input-sha256.txt").read_text().splitlines() if l.strip()}
+          actual=hashlib.sha256(b).hexdigest()
+          assert actual==rows["params.bin"],(actual,rows["params.bin"])
+          (t/"params.bin").write_bytes(b)
+          (t/"evidence/params-layout.json").write_text(json.dumps(layout,sort_keys=True,indent=2)+"\n")
+          (t/"evidence/reproduced-handoff.json").write_text(json.dumps({"reference_run":46647781244,"params_sha256":actual,"byte_identity_matches_prior_actual_compiled_fixture":True,"fresh_c_compilation":False},sort_keys=True,indent=2)+"\n")
+          print("EXACT_HANDOFF_BYTES_REPRODUCED",actual)
+          PY
+      - name: Pin source-defined ordinary GPU identity and original driver decoding
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r58"
+          curl --retry 2 -fsSLo "$t/gpu.c" https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2/ahb/gpu/gpu.c
+          curl --retry 2 -fsSLo "$t/hw_mc.h" https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu/include/nvgpu/hw/gm20b/hw_mc_gm20b.h
+          test "$(git hash-object "$t/gpu.c")" = 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+          test "$(git hash-object "$t/hw_mc.h")" = 0264803f82f471be5532e9d24db33948576de4fc
+          grep -F '0x12B000A1' "$t/gpu.c"
+          grep -F 'mc_boot_0_r(void)' "$t/hw_mc.h"
+          sha256sum "$t/"{gpu.c,hw_mc.h} > "$t/evidence/gpu-source-pins.txt"
+      - name: Assemble source-owned diagnostic handoff and omission variants
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r58"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp.o" "$t/bpmp.bin"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp-no-car.o" "$t/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r35/trampoline.S -o "$t/trampoline.o"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_BL31=1 qualification/cre_gpu_r35/trampoline.S -o "$t/no-bl31.o"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r58/gpu_identity.S -o "$t/bl33.o"
+          for name in trampoline no-bl31 bl33; do
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$t/$name.o" "$t/$name.bin"
+            aarch64-linux-gnu-objdump -d "$t/$name.o" > "$t/evidence/$name-disassembly.txt"
+            test "$(stat -c%s "$t/$name.bin")" -le 4096
+          done
+          sha256sum "$t/"*.bin > "$t/evidence/input-sha256.txt"
+          python3 - <<'PY'
+          import hashlib,pathlib,os
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r58"
+          prior=pathlib.Path("handoff-reference/input-sha256.txt")
+          rows={pathlib.Path(l.split(None,1)[1]).name:l.split(None,1)[0] for l in prior.read_text().splitlines() if l.strip()}
+          for name in ("bpmp.bin","bpmp-no-car.bin","trampoline.bin","no-bl31.bin","params.bin"):
+              assert hashlib.sha256((t/name).read_bytes()).hexdigest()==rows[name],name
+          print("PREVIOUSLY_QUALIFIED_HANDOFF_INPUT_IDENTITIES_MATCH")
+          PY
+      - name: Execute actual historical firmware and read ordinary GPU identity only
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r58/probe.py
+      - name: Retain native source identity, actual first failure or BL33 witness
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r58-native-gpu-identity-${{ matrix.profile }}
+          path: ${{ runner.temp }}/r58/evidence/
+          retention-days: 7
+          if-no-files-found: warn
