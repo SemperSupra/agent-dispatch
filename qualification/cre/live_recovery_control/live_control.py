@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import time
@@ -132,6 +133,10 @@ def parse_denial(stderr):
             "trace_line": line, "outcome": "DENIED_BEFORE_WRITE_OPEN"}
 
 
+class ObservationUnavailable(RuntimeError):
+    pass
+
+
 def observe_denial(body, output):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -148,7 +153,70 @@ def observe_denial(body, output):
             return {**event, "body": body, "observed_monotonic_ns": time.monotonic_ns(),
                     "independent_scratch_hex": output.read_bytes().hex()}
         time.sleep(.1)
-    raise RuntimeError("protected open observation unavailable before deadline")
+    raise ObservationUnavailable("protected open observation unavailable before deadline")
+
+
+def observe_then_lose_follower(body, output):
+    """Intentional loss of a real, owned docker-log follower, not guest failure."""
+    require(sample(body["container"], body["owner"], body["image"]) == body,
+            "body changed before follower")
+    begin = time.monotonic()
+    p = subprocess.Popen(["docker", "logs", "--follow", body["container"]],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pending = b""
+    event = None
+    try:
+        # A real observed trace line establishes the follower had connected.
+        # It is deliberately NOT accepted as current gate evidence after loss.
+        while time.monotonic() - begin < 8:
+            require(p.poll() is None, "follower exited before injected loss")
+            ready, _, _ = select.select([p.stdout, p.stderr], [], [], .2)
+            for stream in ready:
+                chunk = os.read(stream.fileno(), 4096)
+                require(chunk, "follower stream closed before injected loss")
+                require(stream is p.stderr, "unexpected stdout while FIFO gated")
+                pending += chunk
+                require(len(pending) <= 65536, "follower trace limit")
+            if b"\n" in pending:
+                complete = pending[:pending.rfind(b"\n")+1]
+                event = parse_denial(complete.decode("utf-8", errors="strict"))
+                if event:
+                    break
+        require(event is not None and p.poll() is None, "live follower not established")
+        require(output.read_bytes() == b"\xff"*4, "scratch changed before observer loss")
+        p.kill()
+        rc = p.wait(timeout=5)
+        require(rc == -9, "owned follower termination not observed")
+        require(sample(body["container"], body["owner"], body["image"]) == body,
+                "guest changed after observer loss")
+        return {"outcome": "OBSERVER_LOST", "injected": True,
+                "body": body, "observer_pid": p.pid, "observer_exit": rc,
+                "prior_trace_not_current": event["trace_line"],
+                "accepted_gate_observation": False,
+                "elapsed_ms": round((time.monotonic()-begin)*1000),
+                "independent_scratch_hex": output.read_bytes().hex()}
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait(timeout=5)
+        p.stdout.close()
+        p.stderr.close()
+
+
+def observe_missing_trace(body, output):
+    """Actual uninstrumented owned guest: no trace, real bounded polling."""
+    begin = time.monotonic()
+    try:
+        observe_denial(body, output)
+    except ObservationUnavailable:
+        require(sample(body["container"], body["owner"], body["image"]) == body,
+                "guest changed after observation deadline")
+        require(output.read_bytes() == b"\xff"*4, "scratch changed during deadline")
+        return {"outcome": "OBSERVATION_DEADLINE", "injected": True,
+                "body": body, "accepted_gate_observation": False,
+                "elapsed_ms": round((time.monotonic()-begin)*1000),
+                "independent_scratch_hex": output.read_bytes().hex()}
+    raise RuntimeError("missing-trace fault unexpectedly produced accepted evidence")
 
 
 def writer(path, cid):
@@ -193,6 +261,7 @@ def source_scope(checkout):
                 "live control source bytes mismatch")
 
 def exercise(args):
+    require(not args.observer_fault or args.detect_denial, "fault qualification requires detector mode")
     operate.preflight(args)
     source_scope(args.checkout)
     require(os.geteuid() != 65532, "host fixture writer must differ from guest uid")
@@ -253,7 +322,8 @@ def exercise(args):
                       "--pids-limit=64", "--memory=256m", "--memory-swap=256m", "--cpus=1",
                       "--mount", f"type=bind,src={inp},dst=/case,readonly",
                       "--mount", f"type=bind,src={scratch},dst=/scratch", image,
-                      *(["-strace", "-cpu", "24KEc", "/opt/cre/recover-mips"] if args.detect_denial else []))
+                      *(["-strace", "-cpu", "24KEc", "/opt/cre/recover-mips"]
+                        if args.detect_denial and not (arm == "owned" and args.observer_fault == "missing-trace") else []))
             bodies[arm] = {"cid": cid, "owner": owner, "output": output}
             identity(cid, owner, image)
             run("docker", "start", cid, timeout=10)
@@ -265,11 +335,25 @@ def exercise(args):
             result["observations"][arm+"_live"] = call("observe", bodies[arm]["live"])
         check("both_live_and_gated", all(b["output"].read_bytes() == b"\xff"*4 for b in bodies.values()))
         if args.detect_denial:
-            for arm in bodies:
-                result["denial_observations"][arm] = observe_denial(
-                    bodies[arm]["live"], bodies[arm]["output"])
-            check("both_attempted_writes_denied_before_release",
-                  set(result["denial_observations"]) == {"owned", "sibling"})
+            if args.observer_fault:
+                fail_observer = (observe_then_lose_follower if args.observer_fault == "follower-exit"
+                                 else observe_missing_trace)
+                result["observer_fault"] = fail_observer(own, bodies["owned"]["output"])
+                check("owned_observation_unavailable_no_effect",
+                      result["observer_fault"]["accepted_gate_observation"] is False
+                      and result["observer_fault"]["independent_scratch_hex"] == "ffffffff"
+                      and result["observer_fault"]["body"] == own)
+                result["denial_observations"]["sibling"] = observe_denial(
+                    sibling, bodies["sibling"]["output"])
+                check("sibling_observation_available_owned_gate_closed",
+                      set(result["denial_observations"]) == {"sibling"}
+                      and bodies["owned"]["output"].read_bytes() == b"\xff"*4)
+            else:
+                for arm in bodies:
+                    result["denial_observations"][arm] = observe_denial(
+                        bodies[arm]["live"], bodies[arm]["output"])
+                check("both_attempted_writes_denied_before_release",
+                      set(result["denial_observations"]) == {"owned", "sibling"})
         forged = dict(own, container=sibling["container"])
         result["observations"]["foreign_stop"] = call("stop", forged, rc=2)
         stale = dict(own, start_ticks=own["start_ticks"]+1)
@@ -346,6 +430,8 @@ def main():
     x.add_argument("--admitted-disposable", action="store_true")
     x.add_argument("--detect-denial", action="store_true",
                    help="observe fixed protected guest write-open via QEMU-user syscall trace")
+    x.add_argument("--observer-fault", choices=("follower-exit", "missing-trace"),
+                   help="fixed detector qualification fault, never an arbitrary target")
     x.add_argument("--checkout", required=True)
     x.add_argument("--run-id", required=True)
     x.add_argument("--run-attempt", required=True)
@@ -355,6 +441,7 @@ def main():
         emit({"schema": SCHEMA, "scope": SCOPE, "commands": ["describe","exercise"],
               "effects": "build fixed original guest; two bounded containers; observe, stop owned, release sibling, retire",
               "optional_detector": "--detect-denial (fixed guest QEMU trace; no host kernel audit)",
+              "qualification_faults": ["follower-exit", "missing-trace"],
               "unsupported": ["arbitrary target", "host-wide containment", "remote control", "resume", "private CRE"]})
         return 0
     try:
