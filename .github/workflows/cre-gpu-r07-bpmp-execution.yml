@@ -1,0 +1,91 @@
+name: CRE GPU R07 genuine Tegra BPMP A32 first-stage execution on QEMU
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r07-bpmp-execution.yml"
+      - "qualification/cre_gpu_r07/bpmp_boot/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  original-a32-in-tegra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source-only original ARM and probe
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py
+          grep -q 'str r1, \[r0\]' qualification/cre_gpu_r07/bpmp_boot/bootrom_writer.S
+          mkdir -p "$RUNNER_TEMP/r07/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r07/evidence/source-head.txt"
+      - name: Assemble original freestanding GPL-compatible ARMv7 BPMP bootloader
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils-arm-none-eabi
+          arm-none-eabi-as -mcpu=cortex-r5 \
+            qualification/cre_gpu_r07/bpmp_boot/bootrom_writer.S \
+            -o "$RUNNER_TEMP/r07/boot.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text \
+            "$RUNNER_TEMP/r07/boot.o" "$RUNNER_TEMP/r07/boot.bin"
+          test "$(stat -c%s "$RUNNER_TEMP/r07/boot.bin")" -ge 8
+          test "$(stat -c%s "$RUNNER_TEMP/r07/boot.bin")" -le 4096
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r07/boot.o" |
+            tee "$RUNNER_TEMP/r07/evidence/armv7-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r07/boot.bin" |
+            tee "$RUNNER_TEMP/r07/evidence/original-a32-bootloader-sha256.txt"
+      - name: Hydrate exact previously built GPL Tegra QEMU from standard public artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify native source-built Tegra QEMU bytes before guest execution
+        run: |
+          set -euo pipefail
+          binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test -s "$binary"
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 "$binary"
+          "$binary" -M help | grep -q tegrax1
+      - name: Execute actual BPMP A32 payload via T210 boot ROM and read guest RAM from QMP
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --bootloader "$RUNNER_TEMP/r07/boot.bin" \
+            --out "$RUNNER_TEMP/r07/evidence/qmp"
+          test -s "$RUNNER_TEMP/r07/evidence/qmp/bpmp-execution.json"
+      - name: Independent hardware RAM effect and absent-bootloader critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r07/evidence/qmp'
+          d=json.loads((p/'bpmp-execution.json').read_text())
+          assert d['schema']=='cre.gpu.r07.bpmp-original-a32-execution/1'
+          assert d['real_emulated_cpu_execution_qualified']
+          assert d['observed_physical_address']=='0x8000a200'
+          a,b=d['results']
+          assert a['mode']=='bootloader' and a['sentinel_observed']
+          assert b['mode']=='absent' and not b['sentinel_observed']
+          assert len(a['snapshots'])==len(b['snapshots'])==3
+          assert a['qmp_cpu_count']>=1 and b['qmp_cpu_count']>=1
+          assert not d['nvgpu_driver_initialized'] and not d['actual_linux'] and not d['physical_hil']
+          assert (p/'bootloader-stderr.txt').exists() and (p/'absent-stderr.txt').exists()
+          print('INDEPENDENT_NATIVE_TEGRA_A32_EXECUTION_PASS; source-mapped guest RAM effect')
+          PY
+      - name: Retain original source, guest QMP and negative evidence, no vendor binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r07-source-a32-bootstage-evidence
+          path: |
+            ${{ runner.temp }}/r07/evidence/
+          retention-days: 7
+          if-no-files-found: warn
