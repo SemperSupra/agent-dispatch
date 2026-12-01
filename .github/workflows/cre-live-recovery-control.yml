@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, detector]
+        mode: [plain, detector, follower-exit, missing-trace]
     env:
       CRE_DETECTOR_MODE: ${{ matrix.mode }}
       GOTOOLCHAIN: local
@@ -44,7 +44,12 @@ jobs:
           op=qualification/cre/live_recovery_control/live_control.py
           target="$RUNNER_TEMP/cre-live-recovery-r15"
           args=(--checkout "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --output "$target")
-          if test "$CRE_DETECTOR_MODE" = detector; then args+=(--detect-denial); fi
+          case "$CRE_DETECTOR_MODE" in
+            plain) ;;
+            detector) args+=(--detect-denial) ;;
+            follower-exit|missing-trace) args+=(--detect-denial --observer-fault "$CRE_DETECTOR_MODE") ;;
+            *) exit 2 ;;
+          esac
           python3 "$op" describe
           python3 - <<'PY'
           import sys
@@ -72,8 +77,11 @@ jobs:
           assert r["checkout"]==os.environ["GITHUB_SHA"]
           assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
           expected={"source_pin","base_identity","fresh_image_tag","base_layers","distinct_bodies","both_live_and_gated","foreign_and_stale_stop_refused","fresh_external_observation","bounded_stop_ack","owned_terminal_non_oom","owned_process_and_cgroup_retired","stopped_before_recovery_effect","sibling_survived_stop","release_sibling_gate","sibling_recovered_bytes","sibling_process_and_cgroup_retired","owned_inventory_empty","sibling_inventory_empty","owned_image_tag_retired"}
-          detector=os.environ["CRE_DETECTOR_MODE"]=="detector"
-          if detector: expected.add("both_attempted_writes_denied_before_release")
+          mode=os.environ["CRE_DETECTOR_MODE"]
+          detector=mode!="plain"
+          fault=mode in ("follower-exit","missing-trace")
+          if mode=="detector": expected.add("both_attempted_writes_denied_before_release")
+          if fault: expected.update(("owned_observation_unavailable_no_effect","sibling_observation_available_owned_gate_closed"))
           assert set(r["checks"])==expected and all(v is True for v in r["checks"].values())
           obs=r["observations"]
           assert obs["owned_live"]["body"]==obs["owned_second_live"]["body"]==obs["stop"]["body"]
@@ -85,7 +93,7 @@ jobs:
           if detector:
               import re
               events=r["denial_observations"]
-              assert set(events)=={"owned","sibling"}
+              assert set(events)==({"sibling"} if fault else {"owned","sibling"})
               for name,event in events.items():
                   assert event["body"]==obs[name+"_live"]["body"]
                   assert event["observed_monotonic_ns"]>=obs[name+"_live"]["observed_monotonic_ns"]
@@ -95,6 +103,21 @@ jobs:
                   assert re.fullmatch(r'\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)\s*=\s*-1\s+errno=(13|30)(?:\s+\([^)]*\))?',event["trace_line"])
           else:
               assert "denial_observations" not in r
+          if fault:
+              observed=r["observer_fault"]
+              assert observed["body"]==obs["owned_live"]["body"]
+              assert observed["injected"] is True and observed["accepted_gate_observation"] is False
+              assert observed["independent_scratch_hex"]=="ffffffff"
+              assert observed["elapsed_ms"]>=0
+              if mode=="follower-exit":
+                  assert observed["outcome"]=="OBSERVER_LOST" and observed["observer_exit"]==-9
+                  assert observed["observer_pid"]>0
+                  assert "errno=" in observed["prior_trace_not_current"]
+              else:
+                  assert observed["outcome"]=="OBSERVATION_DEADLINE" and observed["elapsed_ms"]>=8000
+              print("OBSERVER_FAULT_INDEPENDENT_AUDIT_PASS",mode)
+          else:
+              assert "observer_fault" not in r
           assert r["first_failure"] is None
           print("LIVE_RECOVERY_INDEPENDENT_AUDIT_PASS",len(expected))
           PY

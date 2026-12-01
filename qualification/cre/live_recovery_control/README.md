@@ -50,3 +50,20 @@ host-kernel audit, event hold, causal intent inference or additional
 enforcement. It does not broaden permissions. The sibling is a separate
 fresh body, not a restored checkpoint. The two public CI matrix arms
 exercise the original mode and the detector mode separately.
+
+## Observer-failure qualification
+
+The fixed qualification-only options `--detect-denial --observer-fault follower-exit`
+and `--detect-denial --observer-fault missing-trace` exercise different
+failure mechanisms. The former establishes an actual Docker log-follow
+process, observes a real denial trace, terminates that owned observer and
+confirms its exit; the stale observation is not accepted as a current gate.
+The latter starts the owned guest without tracing and observes a real
+missing-evidence deadline, while the independent sibling is still traced.
+In both arms the owned FIFO remains unreleased, scratch bytes unchanged,
+and the existing scoped STOP and retirement checks run. The healthy
+sibling must retain independent denial evidence, recover and retire.
+The receipt distinguishes the intentionally injected fault from unexpected
+qualification failures. These are bounded scenario tests, not automatic
+monitoring recovery, observer failover, a universal provider deadline,
+actual syscall hold, or hostile containment. No authority is added.
