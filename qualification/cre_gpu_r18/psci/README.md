@@ -1,0 +1,7 @@
+# R18 — native Tegra diagnostic EL3 query monitor
+
+Reuses the exact R17-confirmed 2048 MiB board profile, the original public GPL Nano L4T 4.9 Image/DTB, the qualified original BPMP power/reset handoff, and R13's pinned native probe. R17 reproduced the paging panic at 1024 MiB and observed the kernel reaching `psci: probing for conduit method from DT.` at 2048 MiB. The original L4T source `drivers/firmware/psci.c` (OE4T/linux-tegra-4.9@6944a5ce1dae5947ff24ada6b6592d9e3062d38c, blob 286cd8009a4b8fcce41b09f74e6443a2fc1b9fd5) reads the DT conduit and queries PSCI_VERSION for >=0.2. This workcell independently verifies the actual DT conduit and observes the real SMC64 exception at EL3, including first/last ID, syndrome, result and count through independent QMP physical RAM readback.
+
+**Diagnostic query only.** VERSION response 0.2 is an experimental injection, not a claim of PSCI compliance; conflict arm returns 0.1 and should trigger the original Linux conflict path. All other calls return -1/NOT_SUPPORTED and make no power or platform changes. No CPU_ON/OFF, suspend, reset, secure-world service, vendor firmware or production monitor is implemented. No physical silicon equivalence, boot completion, nvgpu or CRE live assurance is claimed. Preserve both negative no-CAR/no-kernel-branch controls and full raw UART/QMP evidence. Unknown or unexpected exceptions are recorded, not silently handled as valid.
+
+Source adjacent workflow runs on standard free public GHA only. No private inputs, secrets, original proprietary binaries or host/hardware modifications.
