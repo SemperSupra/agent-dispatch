@@ -54,6 +54,18 @@ jobs:
           curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/tegrax1.c" "$root/hw/arm/tegra2/tegrax1.c"
           test "$(git hash-object "$RUNNER_TEMP/r08/src/generic-loader.c")" = ea8628b89269b4a2599c4bf7a90cbb99de6c0d9b
           test "$(git hash-object "$RUNNER_TEMP/r08/src/tegrax1.c")" = f31c03fb8a9eadddc16139302bcfd732458a19fd
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/cpu-reset.c" "$root/hw/arm/tegra2/cpu/reset.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/sb.h" "$root/hw/arm/tegra2/ahb/sb/sb.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/iomap.h" "$root/hw/arm/tegra2/include/iomap.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r08/src/sb.c" "$root/hw/arm/tegra2/ahb/sb/sb.c"
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/cpu-reset.c")" = 6d3b98847190971bf046780e53964ca6bde9091e
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/sb.h")" = 19128348a08d3d1e16726dc6b2b41fd9d379fd0b
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/iomap.h")" = 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+          test "$(git hash-object "$RUNNER_TEMP/r08/src/sb.c")" = 0ed9f61b6d28c577a2b23475bfb57f05d75d95cd
+          grep -q '^#define AA64_RESET_LOW_OFFSET 0x30' "$RUNNER_TEMP/r08/src/sb.h"
+          grep -q 'TEGRA_SB_BASE.*0x6000C200' "$RUNNER_TEMP/r08/src/iomap.h"
+          grep -q 'tegra_sb_get_cpu_reset_vector' "$RUNNER_TEMP/r08/src/cpu-reset.c"
+          grep -q 'value & 0x1' "$RUNNER_TEMP/r08/src/cpu-reset.c"
           binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
           test -s "$binary"
           test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
@@ -78,10 +90,12 @@ jobs:
           assert d['schema']=='cre.gpu.r08.a57-diagnostic-execution/1'
           assert d['a57_executed_own_instruction_witness']
           assert d['not_a_real_boot_chain'] and d['not_original_l4t_kernel'] and d['not_nvgpu_driver']
-          a,b=d['results']
-          assert a['mode']=='cpu0' and a['memory_effect_seen']
+          a,direct,b=d['results']
+          assert a['mode']=='reset_vector' and a['memory_effect_seen']
+          assert direct['mode']=='cpu0' and not direct['memory_effect_seen']
           assert b['mode']=='no_cpu_num' and not b['memory_effect_seen']
-          assert len(a['observations'])==len(b['observations'])==3
+          assert len(a['observations'])==len(direct['observations'])==len(b['observations'])==3
+          assert any(x['reset_vector_low']==0x80010001 for x in a['observations'])
           assert a['source_diagnostic_loader'] and b['source_diagnostic_loader']
           assert not a['linux_kernel_booted'] and not a['unmodified_nvgpu_driver_executed']
           assert all(x['cpu0'] for x in a['observations'])
