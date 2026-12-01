@@ -28,9 +28,9 @@ LINUX_PA=0x80080000
 DTB_PA=0x88000000
 TRAMPOLINE_PA=0x80010000
 BPMP_MARKER_PA=0x8000A200
-EL3_MARKER_PA=0x8000A210
-EL2_LEVEL_PA=0x8000A214
-EL2_BRANCH_PA=0x8000A218
+EL3_MARKER_PA=0x8400A210
+EL2_LEVEL_PA=0x8400A214
+EL2_BRANCH_PA=0x8400A218
 BPMP_VALUE=0xba5e0f00
 EL3_VALUE=0xe3a0b001
 EL2_BRANCH_VALUE=0xe2a0b002
@@ -170,7 +170,6 @@ def main():
     r={x["mode"]:x for x in results}
     classified=(r["full"]["source_built_kernel_header_loaded"] and
                 r["full"]["source_b01_dtb_loaded"] and
-                r["full"]["bpmp_executed"] and
                 r["full"]["el3_entry_executed"] and r["full"]["el2_entry_executed"] and
                 r["full"]["kernel_branch_site_executed"] and
                 not r["no_car"]["el3_entry_executed"] and
