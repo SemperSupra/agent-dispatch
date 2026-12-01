@@ -1,0 +1,206 @@
+name: CRE GPU R23 native idle and SMP two-factor diagnostic
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r23-idle-smp-differential.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate immutable remote memory-probe source without changing its branch
+        uses: actions/checkout@v4
+        with:
+          ref: 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          path: r13-source
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          test "$(git -C r13-source rev-parse HEAD)" = 4d85c4867fb73522a77c3d8400a6f26f0188a857
+          test "$(git hash-object r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py)" = e5717b495c37ace4fe85bdc8162cba325548f538
+          test "$(git hash-object r13-source/qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(git hash-object qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S)" = 539ab224b49382639958db1bebdede98a8526a5c
+          test "$(git hash-object qualification/cre_gpu_r18/psci/diagnostic_monitor.S)" = 7657671bbcb1b6d4dddbe89b1973046079623d37
+          python3 -m py_compile r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r23/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r23/evidence/executing-source.txt"
+          git -C r13-source rev-parse HEAD > "$RUNNER_TEMP/r23/evidence/probe-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu device-tree-compiler
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r23/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r23/bpmp.o" "$RUNNER_TEMP/r23/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r23/bpmp.o" > "$RUNNER_TEMP/r23/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r23/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r23/bpmp-no-car.o" "$RUNNER_TEMP/r23/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r23/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r23/entry.o" "$RUNNER_TEMP/r23/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 qualification/cre_gpu_r18/psci/diagnostic_monitor.S \
+            -o "$RUNNER_TEMP/r23/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r23/entry-no-branch.o" "$RUNNER_TEMP/r23/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r23/entry.o" > "$RUNNER_TEMP/r23/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r23/entry-no-branch.o" > "$RUNNER_TEMP/r23/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r23/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r23/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/payload/Image | cut -d' ' -f1)" = f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5
+          test "$(sha256sum original/payload/board.dtb | cut -d' ' -f1)" = 15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/kernel.config
+          grep -q '^CONFIG_GK20A=m' original/kernel.config
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/payload/Image original/payload/board.dtb \
+            > "$RUNNER_TEMP/r23/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r23/evidence/original-driver-selection.txt"
+      - name: Pin original source controls and exact matched build
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r23/evidence"
+          test "$(sha256sum original/payload/nvgpu.ko | cut -d' ' -f1)" = 2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18
+          test -s original/System.map
+          base=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          curl --fail --silent --show-error --location "$base/kernel/sched/idle.c" -o "$RUNNER_TEMP/r23/idle.c"
+          curl --fail --silent --show-error --location "$base/kernel/smp.c" -o "$RUNNER_TEMP/r23/smp.c"
+          test "$(git hash-object "$RUNNER_TEMP/r23/idle.c")" = cf75f00f7037701bef7b2d7afadf08295032e5a5
+          test "$(git hash-object "$RUNNER_TEMP/r23/smp.c")" = 238535f5d4d0e6877f73e02a0dd199a0acf712bc
+          grep -F '__setup("nohlt", cpu_idle_poll_setup)' "$RUNNER_TEMP/r23/idle.c"
+          grep -F 'early_param("maxcpus", maxcpus)' "$RUNNER_TEMP/r23/smp.c"
+          sha256sum "$RUNNER_TEMP/r23/"{idle.c,smp.c} > "$e/source-controls.txt"
+          fdtget -t s original/payload/board.dtb /chosen bootargs > "$e/original-bootargs.txt"
+          dtc -q -I dtb -O dts -s original/payload/board.dtb | grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' > "$e/original-other.dts"
+          cp r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py "$RUNNER_TEMP/r23/probe-base.py"
+      - name: Execute native two-factor differential without altering original kernel or monitor
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r23/evidence"
+          probe=r13-source/qualification/cre_gpu_r12/l4t_entry/probe.py
+          for variant in baseline poll single both; do
+            suffix=""
+            case "$variant" in
+              poll) suffix=" nohlt";;
+              single) suffix=" maxcpus=1";;
+              both) suffix=" nohlt maxcpus=1";;
+            esac
+            dtb="$e/$variant.dtb"
+            cp original/payload/board.dtb "$dtb"
+            fdtput -t s "$dtb" /chosen bootargs "$(cat "$e/original-bootargs.txt") keep_bootcon nokaslr initcall_debug ignore_loglevel$suffix"
+            fdtget -t s "$dtb" /chosen bootargs > "$e/$variant-bootargs.txt"
+            dtc -q -I dtb -O dts -s "$dtb" | grep -v -E '^[[:space:]]*bootargs[[:space:]]*=' > "$RUNNER_TEMP/r23/other.dts"
+            cmp "$e/original-other.dts" "$RUNNER_TEMP/r23/other.dts"
+            python3 - "$probe" "$dtb" <<'PY'
+          import hashlib,os,pathlib,sys
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"r23"
+          p=pathlib.Path(sys.argv[1])
+          d=pathlib.Path(sys.argv[2])
+          s=(root/"probe-base.py").read_text()
+          replacements=[
+              ('LINUX_SHA="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4"','LINUX_SHA="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"'),
+              ('B01_DTB_SHA="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b"','B01_DTB_SHA="'+hashlib.sha256(d.read_bytes()).hexdigest()+'"'),
+              ('for seconds in (.2,.6,1.4,3.0):','for seconds in ((.2,.6,1.4,3.0,5.0,8.0,10.0) if mode=="full" else (.2,.6,1.4,3.0)):'),
+              ('("kernel_magic",LINUX_PA+0x38),("dtb_magic",DTB_PA)):', '("kernel_magic",LINUX_PA+0x38),("dtb_magic",DTB_PA),("smc_count",0x8400a220),("smc_first",0x8400a224),("smc_last",0x8400a230),("smc_last_result",0x8400a238)):'),
+              ('"at_seconds":seconds,"physical_memory":observed,','"at_seconds":seconds,"uart_raw_bytes":uart.stat().st_size if uart.exists() else 0,"physical_memory":observed,')
+          ]
+          for a,b in replacements:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
+            cp "$probe" "$e/$variant-derived-probe.py"
+            python3 "$probe" \
+              --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+              --kernel "$GITHUB_WORKSPACE/original/payload/Image" \
+              --dtb "$dtb" \
+              --bpmp "$RUNNER_TEMP/r23/bpmp.bin" \
+              --bpmp-no-car "$RUNNER_TEMP/r23/bpmp-no-car.bin" \
+              --trampoline "$RUNNER_TEMP/r23/entry.bin" \
+              --trampoline-no-branch "$RUNNER_TEMP/r23/entry-no-branch.bin" \
+              --ram-mib 2048 --out "$e/guest-$variant"
+          done
+      - name: Independently classify equal-window UART and actual CPU and PSCI observations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import bisect,hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r23/evidence"
+          symbols=sorted((int(f[0],16),f[2]) for line in pathlib.Path("original/System.map").read_text().splitlines() if len(f:=line.split())==3 and f[1] in ("t","T","w","W"))
+          addresses=[v[0] for v in symbols]
+          profiles={}
+          for variant in ("baseline","poll","single","both"):
+              p=e/f"guest-{variant}"
+              d=json.loads((p/"original-l4t49-handoff.json").read_text())
+              assert d["original_kernel_sha256"]=="f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5"
+              assert d["original_board_dtb_sha256"]==hashlib.sha256((e/f"{variant}.dtb").read_bytes()).hexdigest()
+              assert d["qemu_binary_sha256"]=="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e"
+              assert d["source_built_kernel_staged_and_entry_handoff_qualified"] and d["qemu_ram_mib"]==2048
+              assert all(not (p/f"{n}-uart.txt").read_bytes() for n in ("no_car","no_branch"))
+              raw=(p/"full-uart.txt").read_bytes()
+              uart=raw.decode(errors="replace")
+              assert "Linux version 4.9." in uart and len(raw)<=262144
+              cmd=next((x for x in uart.splitlines() if "Kernel command line:" in x),"")
+              assert cmd and ("nohlt" in cmd)==(variant in ("poll","both")) and ("maxcpus=1" in cmd)==(variant in ("single","both"))
+              full=next(x for x in d["results"] if x["mode"]=="full")
+              samples=[]
+              for sample in full["observations"]:
+                  m=re.search(r"\bPC\s*=\s*(?:0x)?([0-9a-f]+)",sample["hmp_register_excerpt"],re.I)
+                  pc=int(m.group(1),16) if m else None
+                  candidate=None
+                  if pc is not None and addresses[0]<=pc<=addresses[-1]:
+                      j=bisect.bisect_right(addresses,pc)-1
+                      candidate={"symbol":symbols[j][1],"offset":pc-addresses[j]}
+                  fields={k:sample["physical_memory"][k]["word"] for k in ("smc_count","smc_first","smc_last","smc_last_result")}
+                  samples.append({"sleep_interval_s":sample["at_seconds"],"uart_bytes":sample["uart_raw_bytes"],"pc":hex(pc) if pc is not None else None,"nearest_text_symbol_unconfirmed":candidate,**fields})
+              assert len(samples)==7
+              assert samples[-1]["smc_count"] is not None
+              faults=[x for x in uart.splitlines() if re.search(r"kernel BUG at|Kernel panic|Unable to handle|Internal error: Oops",x,re.I)]
+              item={"uart_bytes":len(raw),"uart_sha256":hashlib.sha256(raw).hexdigest(),"last_uart_lines":uart.splitlines()[-15:],"first_fault":faults[0] if faults else None,"initcall_observed":bool(re.search(r"calling\s+\S+.*@",uart)),"smp_completion_observed":"SMP: Total of" in uart,"cpu_online_messages":[x for x in uart.splitlines() if "CPU" in x and ("boot" in x or "online" in x)],"samples":samples}
+              profiles[variant]=item
+              print("IDLE_SMP_PROFILE",variant,json.dumps(item,sort_keys=True))
+          assert len({hashlib.sha256((e/f"{v}.dtb").read_bytes()).hexdigest() for v in profiles})==4
+          r={"schema":"cre.gpu.r23.idle-smp-native-differential/1","profiles":profiles,"same_kernel":True,"diagnostic_only":True,"root_cause_confirmed":False,"driver_initialized":False,"full_boot_qualified":False}
+          (e/"differential.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("IDLE_SMP_DIFFERENTIAL_COMPLETE")
+          PY
+      - name: Retain native diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r23-native-idle-smp-differential
+          path: ${{ runner.temp }}/r23/evidence/
+          retention-days: 7
+          if-no-files-found: warn
