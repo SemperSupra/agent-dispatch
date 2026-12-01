@@ -103,19 +103,23 @@ def verify(raw, digest, run_id, attempt, checkout):
          all(type(r["bundle_bytes"]) is int and r["bundle_bytes"] == size for r in (c, p)),
          "bundle reconciliation")
     seals = c["effective_seals"]
-    need(type(seals) is int and seals & 15 == 15, "required seals")
+    need(type(seals) is int and 0 <= seals <= 0x7fffffff and seals & 15 == 15,
+         "required seals or invalid kernel seal domain")
     expected = {"bytes": size, "sha256": bundle, "seals": seals}
     for phase in ("before", "after"):
         observed = g[phase]
-        need(type(observed["bytes"]) is int and type(observed["seals"]) is int and
+        need(type(observed) is dict and type(observed["bytes"]) is int and
+             type(observed["seals"]) is int and
              observed == expected, "parent/witness protection mismatch")
     need(all(g[k] is True for k in ("unsealed_refused", "wrong_expected_refused",
                                      "original_preserved", "closed_refused")), "parent controls")
     manifest = a["source_sha256"]
-    need(set(manifest) in (SOURCE_PATHS, SOURCE_PATHS | {VERIFIER}) and
+    need(type(manifest) is dict and
+         set(manifest) in (SOURCE_PATHS, SOURCE_PATHS | {VERIFIER}) and
          all(hex_id(v, 64) for v in manifest.values()), "source manifest shape")
     pins = p["member_sha256"]
-    need(set(pins) == {"recover.S", "recover-mips", "LICENSE", "Dockerfile.workcell"} and
+    need(type(pins) is dict and
+         set(pins) == {"recover.S", "recover-mips", "LICENSE", "Dockerfile.workcell"} and
          all(hex_id(v, 64) for v in pins.values()), "producer member identities")
     need(manifest["qualification/cre/protected_recovery/recover.S"] ==
          pins["recover.S"] == SOURCE and
@@ -139,12 +143,13 @@ def verify(raw, digest, run_id, attempt, checkout):
               "protected_input_unchanged", "output_scope", "owned_inventory_empty"}
     count = 0
     for case, (name, rc, output) in zip(cases, expect):
-        need(type(case["exit"]) is int and
+        need(type(case) is dict and type(case["exit"]) is int and
              (case["case"], case["exit"], case["output"]) == (name, rc, output), "case oracle")
         keys = common | ({"guest_malformed_refusal", "scratch_preserved"} if rc == 42 else
                          {"guest_success_and_denial_path", "independent_recovered_bytes"})
         checks = case["checks"]
-        need(set(checks) == keys and all(v is True for v in checks.values()), "runtime controls")
+        need(type(checks) is dict and set(checks) == keys and
+             all(v is True for v in checks.values()), "runtime controls")
         count += len(checks)
     need(type(a["native_runtime_controls"]) is int and a["native_runtime_controls"] == count == 27,
          "runtime control total")
@@ -212,7 +217,25 @@ def self_test(directory, run_id, attempt, checkout):
     changed[PREFIX + "audit.json"] = b'{"schema":"duplicate",' + changed[PREFIX + "audit.json"].lstrip()[1:]
     dup_json = pack(changed)
     refuse("duplicate_json_key", dup_json, sha(dup_json))
+    # Contradictory but mutually matching kernel observations must be refused.
+    for impossible in (-1, 0x8000000f):
+        changed = dict(members)
+        for name in ("consumer", "parent"):
+            key = PREFIX + name + ".json"
+            value = record(changed[key])
+            if name == "consumer":
+                value["effective_seals"] = impossible
+            else:
+                for phase in ("before", "after"):
+                    value[phase]["seals"] = impossible
+            changed[key] = json.dumps(value).encode()
+        bad_seals = pack(changed)
+        refuse("impossible_seals_" + str(impossible), bad_seals, sha(bad_seals))
     changes = [
+        ("nonobject_manifest", "audit", lambda x: x.update(source_sha256=list(x["source_sha256"]))),
+        ("nonobject_member_pins", "producer", lambda x: x.update(member_sha256=list(x["member_sha256"]))),
+        ("nonobject_runtime_checks", "consumer", lambda x: x["fresh_runtime_cases"][0].update(
+            checks=list(x["fresh_runtime_cases"][0]["checks"]))),
         ("false_parent_seal", "parent", lambda x: x["after"].update(seals=0)),
         ("wrong_source", "producer", lambda x: x["member_sha256"].update({"recover.S": "0"*64})),
         ("bad_case_output", "consumer", lambda x: x["fresh_runtime_cases"][0].update(output="ffffffff")),
