@@ -1,0 +1,115 @@
+name: CRE GPU R34 official Nano artifact and rights admission census
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r34-official-manifest.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  documented-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rehydrate existing official HEAD-only origin evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r03-nvidia-official-origin-metadata
+          run-id: 46479008267
+          github-token: ${{ github.token }}
+          path: origins
+      - name: Verify actual official documentation and release license metadata
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r34/evidence"
+          mkdir -p "$e"
+          git rev-parse HEAD > "$e/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,html,html.parser,json,os,pathlib,re,unicodedata,urllib.request,urllib.parse
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r34/evidence"
+          manifest="https://docs.nvidia.com/jetson/archives/l4t-archived/l4t-3276/Tegra%20Linux%20Driver%20Package%20Development%20Guide/manifest_jetson_nano.html"
+          release="https://developer.nvidia.com/embedded/linux-tegra-r3276"
+          license_url="https://developer.download.nvidia.com/embedded/L4T/r32_Release_v7.6/T186/Tegra_Software_License_Agreement-Tegra-Linux.txt"
+          allowed={manifest,release,license_url}
+          class ExactDocsOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  if newurl not in allowed: raise ValueError("unapproved document redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          opener=urllib.request.build_opener(ExactDocsOnly())
+          def fetch(url,kind):
+              assert url in allowed and urllib.parse.urlsplit(url).scheme=="https"
+              req=urllib.request.Request(url,headers={"User-Agent":"CRE public documentation metadata verification"})
+              with opener.open(req,timeout=35) as f:
+                  assert f.status==200 and f.geturl() in allowed
+                  content_type=f.headers.get_content_type()
+                  assert content_type==kind,(url,content_type)
+                  data=f.read(4*1024*1024+1)
+              assert 0<len(data)<=4*1024*1024
+              return data,{"url":url,"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"content_type":content_type}
+          m,mi=fetch(manifest,"text/html")
+          r,ri=fetch(release,"text/html")
+          lic,li=fetch(license_url,"text/plain")
+          norm=lambda s:" ".join("".join(c for c in unicodedata.normalize("NFKC",s) if unicodedata.category(c)!="Cf").split())
+          class Table(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True);self.cells=[];self.row=[];self.cell=None
+              def handle_starttag(self,tag,attrs):
+                  if tag=="tr": self.row=[]
+                  if tag in ("td","th"): self.cell=[]
+              def handle_data(self,data):
+                  if self.cell is not None:self.cell.append(data)
+              def handle_endtag(self,tag):
+                  if tag in ("td","th") and self.cell is not None:
+                      self.row.append(norm("".join(self.cell)));self.cell=None
+                  if tag=="tr" and self.row:self.cells.append(self.row);self.row=[]
+          p=Table();p.feed(m.decode("utf-8",errors="replace"))
+          names={row[0].replace(" ","") for row in p.cells if row}
+          required={
+            "tos-mon-only.img":("P0","bootloader","LICENSE.tos-mon-only.img.arm-trusted-firmware"),
+            "tos.img":("P0","bootloader","component-specific license unresolved"),
+            "nvtboot_cpu.bin":("P1","bootloader","component-specific license unresolved"),
+            "t210ref/nvtboot.bin":("P1","bootloader","component-specific license unresolved"),
+            "t210ref/cboot.bin":("P1","bootloader","t210ref/LICENSE.cboot"),
+            "t210ref/sc7entry-firmware.bin":("P2","bootloader","t210ref/LICENSE.sc7entry-firmware"),
+            "t210ref/warmboot.bin":("P2","bootloader","component-specific license unresolved"),
+            "lib/firmware/gm20b/fecs.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/gpccs.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/gpmu_ucode.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/gpmu_ucode_desc.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/gpmu_ucode_image.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/acr_ucode.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/pmu_bl.bin":("P1","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "lib/firmware/gm20b/NETB_img.bin":("P2","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "usr/lib/aarch64-linux-gnu/tegra/libcuda.so.1.1":("P2","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "usr/lib/aarch64-linux-gnu/tegra-egl/libEGL_nvidia.so.0":("P2","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+            "usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv2_nvidia.so.2":("P2","nv_tegra/nvidia_drivers.tbz2","component-specific license unresolved"),
+          }
+          assert set(required)<=names,sorted(set(required)-names)
+          for n in ("LICENSE.tos-mon-only.img.arm-trusted-firmware","t210ref/LICENSE.cboot","t210ref/LICENSE.sc7entry-firmware"):
+              assert n in names,n
+          assert b"32.7.6" in r and b"4.6.6" in r
+          lt=norm(lic.decode("utf-8",errors="replace")).lower()
+          restrictions={"platform_and_translation":("only use firmware in nvidia platforms" in lt and "may not translate firmware" in lt),"reverse_engineering":"may not reverse engineer, decompile, or disassemble" in lt,"binary_modification":"may not modify or create derivative works" in lt,"other_component_licenses":"components under other licenses" in lt}
+          assert all(restrictions.values()),restrictions
+          origin_files=list(pathlib.Path("origins").rglob("origin-head-receipt.json"))
+          assert len(origin_files)==1
+          ob=json.loads(origin_files[0].read_text())
+          assert ob["schema"]=="cre.gpu.r03.nvidia-origins/1" and ob["files_downloaded"]==0 and not ob["archive_sha256_verified"]
+          assert len(ob["observations"])==4
+          assert any(x["id"]=="l4t-t210-public-sources" and x["version"]=="32.7.6" for x in ob["observations"])
+          candidates=[{"documented_path":path,"priority":priority,"container":container,"license_evidence_pointer":license_ref,"state":"DOCUMENTED_CANDIDATE_RIGHTS_REVIEW_REQUIRED","raw_sha256":None,"content_manifest":None,"actual_file_observed":False,"payload_acquired":False,"public_executor_admitted":False,"reverse_engineering_admitted":False} for path,(priority,container,license_ref) in required.items()]
+          result={"schema":"cre.gpu.r34.official-nano-manifest-rights-census/1","release":"32.7.6","documents":[mi,ri,li],"release_license_observations":restrictions,"per_file_license_review_required":True,"candidates":candidates,"existing_origin_evidence_run":46479008267,"existing_origin_observations":ob["observations"],"proprietary_payload_bytes_acquired":0,"terms_accepted":False,"approval":False,"durable_custody":False}
+          (e/"receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("OFFICIAL_NANO_DOCUMENTED_ARTIFACT_CENSUS",len(candidates),"release/license verified; original payload bytes 0")
+          PY
+      - name: Retain metadata and review gates only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r34-official-nano-documented-candidates
+          path: ${{ runner.temp }}/r34/evidence/
+          retention-days: 7
+          if-no-files-found: warn
