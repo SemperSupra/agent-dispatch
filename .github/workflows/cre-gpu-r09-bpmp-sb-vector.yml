@@ -1,0 +1,104 @@
+name: CRE GPU R09 actual BPMP A32 writes Tegra A57 reset vector via SB MMIO
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r09-bpmp-sb-vector.yml"
+      - "qualification/cre_gpu_r09/bpmp_sb/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-bpmp-reset-vector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source-only original ARM and no-implied-firmware assertions
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r09/bpmp_sb/probe.py
+          grep -q 'str r1, \[r0\]' qualification/cre_gpu_r09/bpmp_sb/bootrom_reset.S
+          mkdir -p "$RUNNER_TEMP/r09/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r09/evidence/source-head.txt"
+      - name: Assemble bounded original ARMv7A BPMP code
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils-arm-none-eabi
+          arm-none-eabi-as -mcpu=cortex-r5 \
+            qualification/cre_gpu_r09/bpmp_sb/bootrom_reset.S \
+            -o "$RUNNER_TEMP/r09/boot.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text \
+            "$RUNNER_TEMP/r09/boot.o" "$RUNNER_TEMP/r09/boot.bin"
+          test "$(stat -c%s "$RUNNER_TEMP/r09/boot.bin")" -ge 16
+          test "$(stat -c%s "$RUNNER_TEMP/r09/boot.bin")" -le 4096
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r09/boot.o" |
+            tee "$RUNNER_TEMP/r09/evidence/original-a32-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r09/boot.bin" |
+            tee "$RUNNER_TEMP/r09/evidence/a32-payload-sha256.txt"
+      - name: Hydrate previously qualified GPL Tegra QEMU from standard public GHA
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify native QEMU and Security Boot machine sources
+        run: |
+          set -euo pipefail
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          mkdir -p "$RUNNER_TEMP/r09/refs"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r09/refs/sb.c" "$root/hw/arm/tegra2/ahb/sb/sb.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r09/refs/sb.h" "$root/hw/arm/tegra2/ahb/sb/sb.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r09/refs/iomap.h" "$root/hw/arm/tegra2/include/iomap.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r09/refs/reset.c" "$root/hw/arm/tegra2/cpu/reset.c"
+          test "$(git hash-object "$RUNNER_TEMP/r09/refs/sb.c")" = 0ed9f61b6d28c577a2b23475bfb57f05d75d95cd
+          test "$(git hash-object "$RUNNER_TEMP/r09/refs/sb.h")" = 19128348a08d3d1e16726dc6b2b41fd9d379fd0b
+          test "$(git hash-object "$RUNNER_TEMP/r09/refs/iomap.h")" = 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+          test "$(git hash-object "$RUNNER_TEMP/r09/refs/reset.c")" = 6d3b98847190971bf046780e53964ca6bde9091e
+          grep -q '^#define AA64_RESET_LOW_OFFSET 0x30' "$RUNNER_TEMP/r09/refs/sb.h"
+          grep -q 'TEGRA_SB_BASE.*0x6000C200' "$RUNNER_TEMP/r09/refs/iomap.h"
+          grep -q 'tegra_sb_get_cpu_reset_vector' "$RUNNER_TEMP/r09/refs/reset.c"
+          binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test -s "$binary"
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 "$binary"
+      - name: Run real ARM BPMP guest MMIO on native Tegra and independently read back SB
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r09/bpmp_sb/probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --bootloader "$RUNNER_TEMP/r09/boot.bin" \
+            --out "$RUNNER_TEMP/r09/evidence/qmp"
+          test -s "$RUNNER_TEMP/r09/evidence/qmp/bpmp-sb-reset-vector.json"
+      - name: Independent QMP Security Boot and RAM effects with absent-bootloader negative
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r09/evidence/qmp'
+          d=json.loads((p/'bpmp-sb-reset-vector.json').read_text())
+          assert d['schema']=='cre.gpu.r09.bpmp-aa64-resetvector/1'
+          assert d['external_qmp_ram_and_sb_witness']
+          assert d['mmio_base']=='0x6000c200' and d['aa64_reset_low_offset']=='0x30'
+          a,b=d['results']
+          assert a['label']=='bpmp' and a['ram_witness'] and a['sb_vector_witness']
+          assert b['label']=='absent' and not b['ram_witness'] and not b['sb_vector_witness']
+          assert len(a['observations'])==len(b['observations'])==3
+          assert all(x['cpu_count']>=1 for x in a['observations'])
+          assert not d['a57_released'] and not d['original_kernel_booted']
+          assert not d['original_firmware_reconstructed'] and not d['nvgpu_driver_initialized']
+          assert (p/'bpmp-stderr.txt').exists() and (p/'absent-stderr.txt').exists()
+          print('INDEPENDENT_REAL_TEGRA_BPMP_SB_VECTOR_PASS; A57 reset release NOT qualified')
+          PY
+      - name: Retain original source and independent QMP effects, not original binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r09-bpmp-security-vector-evidence
+          path: |
+            ${{ runner.temp }}/r09/evidence/
+          retention-days: 7
+          if-no-files-found: warn
