@@ -1,0 +1,517 @@
+name: ARM64 shared SPMI arbiter prototype R09
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-spmi-dual-bus-r09.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Acquire exact public reference and board input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15435934552/zip" -o hybrid.zip
+          echo 'dbfa969f28b5e9df691c36ef6087fd32fe5718e69fc51a56d9f08c934586fc87  hybrid.zip' | sha256sum -c
+          unzip -q hybrid.zip eureka-gic-timer-uart.dtb -d board
+          echo '4d30a4abdc2350b8fba38d32436078a34331e64bf425a5d53bc745580f834448  board/eureka-gic-timer-uart.dtb' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev device-tree-compiler
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/qemu-source.txt
+          cp qemu/COPYING out/
+      - name: Reuse exact qualified public PDC patch and add synthetic SPMI model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15445701947/zip" -o pdc.zip
+          echo '303366e63f08819d75b2e1f367961094573640867c58e5c6b397878777292a77  pdc.zip' | sha256sum -c
+          unzip -p pdc.zip gic-affinity-pdc.patch > out/prior-pdc.patch
+          git -C qemu apply --check ../out/prior-pdc.patch
+          git -C qemu apply ../out/prior-pdc.patch
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/spmi/spmi-pmic-arb.c -o out/spmi-source.c
+          test "$(git hash-object out/spmi-source.c)" = 874d3641d005a277c47b2dc738f88a6ba59c0bf5
+          cat > out/spmi-model.inc <<'EOF'
+          /* Synthetic v7 arbiter fixture. Physical PMIC contents, revision, owner
+           * tables and power-management behavior are deliberately NOT inferred.
+           * Source contract: public Meta spmi-pmic-arb.c, v7 ops and Eureka DTB. */
+          #define TYPE_RDTE_SPMI "rdte-spmi"
+          #define RDTE_APIDS 64
+          enum { RDTE_CORE, RDTE_WR, RDTE_OBS, RDTE_CFG0, RDTE_CFG1, RDTE_INTR0, RDTE_INTR1, RDTE_REGIONS };
+          typedef struct RDTESPMIState RDTESPMIState;
+          typedef struct RDTESPMIRegion {
+              RDTESPMIState *s;
+              MemoryRegion mr;
+              unsigned kind;
+          } RDTESPMIRegion;
+          typedef struct RDTESPMIChan {
+              uint32_t cmd, status, wdata[2], rdata[2];
+          } RDTESPMIChan;
+          struct RDTESPMIState {
+              SysBusDevice parent_obj;
+              RDTESPMIRegion regions[RDTE_REGIONS];
+              RDTESPMIChan wr[RDTE_APIDS], obs[RDTE_APIDS];
+              uint8_t bytes[RDTE_APIDS][256], irq[RDTE_APIDS];
+              bool enabled[RDTE_APIDS];
+              qemu_irq out[2];
+          };
+          static bool rdte_spmi_present(unsigned apid)
+          {
+              return apid == 0 || apid == 1 || apid == 32 || apid == 33;
+          }
+          static unsigned rdte_spmi_owner(unsigned apid)
+          {
+              return apid & 1;
+          }
+          static void rdte_spmi_refresh(RDTESPMIState *s, unsigned bus)
+          {
+              bool pending = false;
+              for (unsigned i = bus * 32; i < (bus + 1) * 32; i++) {
+                  pending |= rdte_spmi_present(i) && rdte_spmi_owner(i) == 0 &&
+                             s->enabled[i] && s->irq[i];
+              }
+              qemu_set_irq(s->out[bus], pending);
+          }
+          static void rdte_spmi_input(void *opaque, int apid, int level)
+          {
+              RDTESPMIState *s = opaque;
+              if (level && rdte_spmi_present(apid)) {
+                  s->irq[apid] |= 1; /* synthetic latched peripheral event 0 only */
+                  rdte_spmi_refresh(s, apid / 32);
+              }
+          }
+          static MemTxResult rdte_spmi_bad(RDTESPMIRegion *r, hwaddr off)
+          {
+              qemu_log_mask(LOG_UNIMP, "rdte-spmi: unsupported region %u offset 0x%" HWADDR_PRIx "\n",
+                            r->kind, off);
+              return MEMTX_ERROR;
+          }
+          static void rdte_spmi_cmd(RDTESPMIState *s, RDTESPMIChan *ch,
+                                   unsigned apid, bool observer, uint32_t cmd)
+          {
+              unsigned op = cmd >> 27, addr = (cmd >> 4) & 255, n = (cmd & 7) + 1;
+              ch->cmd = cmd;
+              ch->status = 1; /* DONE */
+              ch->rdata[0] = ch->rdata[1] = 0;
+              if (!rdte_spmi_present(apid) || addr + n > 256) {
+                  ch->status |= 2; /* FAILURE */
+              } else if (observer && op == 1) {
+                  for (unsigned i = 0; i < n; i++) {
+                      ch->rdata[i / 4] |= (uint32_t)s->bytes[apid][addr + i] << ((i % 4) * 8);
+                  }
+              } else if (!observer && op == 0) {
+                  if (rdte_spmi_owner(apid) != 0) {
+                      ch->status |= 4; /* DENIED */
+                      return;
+                  }
+                  for (unsigned i = 0; i < n; i++) {
+                      s->bytes[apid][addr + i] = ch->wdata[i / 4] >> ((i % 4) * 8);
+                  }
+              } else {
+                  ch->status |= 8; /* DROPPED: no non-data, auth, or unmodeled operation */
+              }
+          }
+          static MemTxResult rdte_spmi_read(void *opaque, hwaddr off, uint64_t *val,
+                                            unsigned size, MemTxAttrs attrs)
+          {
+              RDTESPMIRegion *r = opaque;
+              RDTESPMIState *s = r->s;
+              unsigned apid, reg;
+              RDTESPMIChan *ch;
+              *val = 0;
+              switch (r->kind) {
+              case RDTE_CORE:
+                  if (off == 0) { *val = 0x70000000; return MEMTX_OK; }
+                  if (off == 4 || off == 8) { *val = 32; return MEMTX_OK; }
+                  if (off >= 0x2000 && off < 0x2100) {
+                      apid = (off - 0x2000) / 4;
+                      /* Both buses deliberately use the same synthetic PPIDs f10/f11. */
+                      if (rdte_spmi_present(apid)) {
+                          *val = (1U << 24) | ((0xf10 + (apid & 1)) << 8);
+                      }
+                      return MEMTX_OK;
+                  }
+                  break;
+              case RDTE_CFG0:
+              case RDTE_CFG1:
+                  if (off < 128) {
+                      *val = rdte_spmi_owner(off / 4);
+                      return MEMTX_OK;
+                  }
+                  break;
+              case RDTE_INTR0:
+              case RDTE_INTR1:
+                  if (off == 0) {
+                      unsigned base = (r->kind - RDTE_INTR0) * 32;
+                      for (unsigned i = 0; i < 32; i++) {
+                          if (rdte_spmi_present(base+i) && !rdte_spmi_owner(base+i) &&
+                              s->irq[base+i]) {
+                              *val |= 1U << i;
+                          }
+                      }
+                      return MEMTX_OK;
+                  }
+                  break;
+              case RDTE_WR:
+              case RDTE_OBS:
+                  apid = off / (r->kind == RDTE_WR ? 0x1000 : 0x20);
+                  reg = off % (r->kind == RDTE_WR ? 0x1000 : 0x20);
+                  if (apid >= RDTE_APIDS) { break; }
+                  ch = r->kind == RDTE_WR ? &s->wr[apid] : &s->obs[apid];
+                  switch (reg) {
+                  case 0: *val = ch->cmd; return MEMTX_OK;
+                  case 8: *val = ch->status; return MEMTX_OK;
+                  case 0x10: *val = ch->wdata[0]; return MEMTX_OK;
+                  case 0x14: *val = ch->wdata[1]; return MEMTX_OK;
+                  case 0x18: *val = ch->rdata[0]; return MEMTX_OK;
+                  case 0x1c: *val = ch->rdata[1]; return MEMTX_OK;
+                  case 0x100: if (r->kind == RDTE_WR) { *val = s->enabled[apid]; return MEMTX_OK; } break;
+                  case 0x104: if (r->kind == RDTE_WR) { *val = s->irq[apid]; return MEMTX_OK; } break;
+                  default: break;
+                  }
+                  break;
+              default: break;
+              }
+              return rdte_spmi_bad(r, off);
+          }
+          static MemTxResult rdte_spmi_write(void *opaque, hwaddr off, uint64_t val,
+                                             unsigned size, MemTxAttrs attrs)
+          {
+              RDTESPMIRegion *r = opaque;
+              RDTESPMIState *s = r->s;
+              unsigned stride, apid, reg;
+              RDTESPMIChan *ch;
+              if (r->kind != RDTE_WR && r->kind != RDTE_OBS) {
+                  return rdte_spmi_bad(r, off);
+              }
+              stride = r->kind == RDTE_WR ? 0x1000 : 0x20;
+              apid = off / stride;
+              reg = off % stride;
+              if (apid >= RDTE_APIDS) { return rdte_spmi_bad(r, off); }
+              ch = r->kind == RDTE_WR ? &s->wr[apid] : &s->obs[apid];
+              switch (reg) {
+              case 0:
+                  rdte_spmi_cmd(s, ch, apid, r->kind == RDTE_OBS, val);
+                  return MEMTX_OK;
+              case 0x10:
+              case 0x14:
+                  if (r->kind == RDTE_WR) {
+                      ch->wdata[(reg-0x10)/4] = val;
+                      return MEMTX_OK;
+                  }
+                  break;
+              case 0x100:
+                  if (r->kind == RDTE_WR && rdte_spmi_present(apid) &&
+                      !rdte_spmi_owner(apid) && val <= 1) {
+                      s->enabled[apid] = val;
+                      rdte_spmi_refresh(s, apid / 32);
+                      return MEMTX_OK;
+                  }
+                  break;
+              case 0x108:
+                  if (r->kind == RDTE_WR && rdte_spmi_present(apid) &&
+                      !rdte_spmi_owner(apid)) {
+                      s->irq[apid] &= ~(uint8_t)val;
+                      rdte_spmi_refresh(s, apid / 32);
+                      return MEMTX_OK;
+                  }
+                  break;
+              default: break;
+              }
+              return rdte_spmi_bad(r, off);
+          }
+          static const MemoryRegionOps rdte_spmi_ops = {
+              .read_with_attrs = rdte_spmi_read,
+              .write_with_attrs = rdte_spmi_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static const hwaddr rdte_spmi_bases[] = {
+              0x0c400000, 0x0c500000, 0x0c440000, 0x0c42d000, 0x0c432000,
+              0x0c4c0000, 0x0c4d0000
+          };
+          static const hwaddr rdte_spmi_sizes[] = {
+              0x3000, 0x400000, 0x80000, 0x4000, 0x4000, 0x10000, 0x10000
+          };
+          static const char * const rdte_spmi_names[] = {
+              "rdte-spmi-core", "rdte-spmi-chnls", "rdte-spmi-obsrvr",
+              "rdte-spmi-cnfg0", "rdte-spmi-cnfg1", "rdte-spmi-intr0", "rdte-spmi-intr1"
+          };
+          static void rdte_spmi_reset_enter(Object *obj, ResetType type)
+          {
+              RDTESPMIState *s = (RDTESPMIState *)obj;
+              memset(s->wr, 0, sizeof(s->wr));
+              memset(s->obs, 0, sizeof(s->obs));
+              memset(s->bytes, 0, sizeof(s->bytes));
+              memset(s->irq, 0, sizeof(s->irq));
+              memset(s->enabled, 0, sizeof(s->enabled));
+          }
+          static void rdte_spmi_reset_hold(Object *obj)
+          {
+              RDTESPMIState *s = (RDTESPMIState *)obj;
+              qemu_set_irq(s->out[0], 0);
+              qemu_set_irq(s->out[1], 0);
+          }
+          static void rdte_spmi_init(Object *obj)
+          {
+              RDTESPMIState *s = (RDTESPMIState *)obj;
+              for (unsigned i = 0; i < RDTE_REGIONS; i++) {
+                  s->regions[i].s = s;
+                  s->regions[i].kind = i;
+                  memory_region_init_io(&s->regions[i].mr, obj, &rdte_spmi_ops,
+                                        &s->regions[i], rdte_spmi_names[i], rdte_spmi_sizes[i]);
+                  sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->regions[i].mr);
+              }
+              qdev_init_gpio_in(DEVICE(obj), rdte_spmi_input, RDTE_APIDS);
+              qdev_init_gpio_out(DEVICE(obj), s->out, 2);
+          }
+          static void rdte_spmi_class_init(ObjectClass *oc, void *data)
+          {
+              DEVICE_CLASS(oc)->user_creatable = false;
+              RESETTABLE_CLASS(oc)->phases.enter = rdte_spmi_reset_enter;
+              RESETTABLE_CLASS(oc)->phases.hold = rdte_spmi_reset_hold;
+          }
+          static const TypeInfo rdte_spmi_info = {
+              .name = TYPE_RDTE_SPMI,
+              .parent = TYPE_SYS_BUS_DEVICE,
+              .instance_size = sizeof(RDTESPMIState),
+              .instance_init = rdte_spmi_init,
+              .class_init = rdte_spmi_class_init,
+          };
+          static void rdte_spmi_register(void)
+          {
+              type_register_static(&rdte_spmi_info);
+          }
+          type_init(rdte_spmi_register);
+          static void rdte_create_spmi(VirtMachineState *vms)
+          {
+              Object *pdc = object_resolve_path("/machine/rdte-pdc", NULL);
+              DeviceState *dev;
+              if (!pdc) {
+                  error_report("RDTE SPMI requires native PDC profile");
+                  exit(EXIT_FAILURE);
+              }
+              dev = qdev_new(TYPE_RDTE_SPMI);
+              object_property_add_child(OBJECT(vms), "rdte-spmi", OBJECT(dev));
+              sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+              for (unsigned i = 0; i < RDTE_REGIONS; i++) {
+                  sysbus_mmio_map(SYS_BUS_DEVICE(dev), i, rdte_spmi_bases[i]);
+              }
+              qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(pdc), 1));
+              qdev_connect_gpio_out(dev, 1, qdev_get_gpio_in(DEVICE(pdc), 3));
+          }
+          
+          EOF
+          python3 - <<'PY'
+          import json,subprocess,pathlib
+          dtb='board/eureka.dtb'
+          def get(node,prop):return [int(x,16) for x in subprocess.check_output(['fdtget','-t','x',dtb,node,prop],text=True).split()]
+          a=get('/soc/qcom,spmi@c42d000','reg')
+          b=get('/soc/qcom,spmi@c432000','reg')
+          assert a==[0xc42d000,0x4000,0xc400000,0x3000,0xc500000,0x400000,0xc440000,0x80000,0xc4c0000,0x10000],a
+          assert b==[0xc432000,0x4000,0xc400000,0x3000,0xc500000,0x400000,0xc440000,0x80000,0xc4d0000,0x10000],b
+          p=pathlib.Path('qemu/hw/arm/virt.c');s=p.read_text()
+          anchor='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,pathlib.Path('out/spmi-model.inc').read_text()+'\n'+anchor)
+          anchor='        rdte_create_pdc(vms);\n    }'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'\n    if (g_strcmp0(g_getenv("RDTE_EUREKA_SPMI"), "1") == 0) {\n        rdte_create_spmi(vms);\n    }')
+          # Relocate the diagnostic generic platform-bus window to otherwise unused
+          # space, only for this opt-in profile; native SPMI ranges must not overlap.
+          anchor='    /*\n     * !highmem is exactly the same'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'    if (g_strcmp0(g_getenv("RDTE_EUREKA_SPMI"), "1") == 0) {\n        vms->memmap[VIRT_PLATFORM_BUS] = (MemMapEntry) { 0x14000000, 0x02000000 };\n    }\n\n'+anchor)
+          p.write_text(s)
+          pathlib.Path('out/spmi-profile.json').write_text(json.dumps({'bus0_reg':a,'bus1_reg':b,'synthetic_version':'0x70000000','synthetic_apid_counts':[32,32],'synthetic_mappings':{'0':{'ppid':0xf10,'owner':0},'1':{'ppid':0xf11,'owner':1},'32':{'ppid':0xf10,'owner':0},'33':{'ppid':0xf11,'owner':1}},'scope':'fixture-only PPIDs, not physical PMIC identification, real power behavior, or firmware ownership. No success for unimplemented commands.'},indent=2)+'\n')
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c > out/gic-affinity-pdc-spmi.patch
+      - name: Build exact modified public QEMU source
+        run: |
+          set -euo pipefail
+          mkdir -p qemu/build
+          cd qemu/build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system > ../../out/configure.log 2>&1 || { tail -100 ../../out/configure.log; exit 1; }
+          ninja -j"$(nproc)" qemu-system-aarch64 > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          ./qemu-system-aarch64 --version > ../../out/qemu-version.txt
+          sha256sum ./qemu-system-aarch64 > ../../out/qemu-binary.sha256
+          cp ./qemu-system-aarch64 ../../out/qemu-system-aarch64
+          ldd ./qemu-system-aarch64 > ../../out/qemu-binary-dependencies.txt
+          dpkg-query -W > ../../out/build-packages.txt
+      - name: Native dual-bus transactions, ownership, IRQ and reset qualification
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,socket,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          rows=[]
+          for name in ['spmi','spmi-repeat']:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1')
+              qt=pathlib.Path('qt-'+name+'.sock');qm=pathlib.Path('qm-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-serial','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-S','-qtest','unix:'+str(qt)+',server=on,wait=off','-qmp','unix:'+str(qm)+',server=on,wait=off','-action','reboot=reset,shutdown=poweroff','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'argv':args,'checks':[]}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(300):
+                          if qt.exists() and qm.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as m:
+                          s.settimeout(8);m.settimeout(8);s.connect(str(qt));m.connect(str(qm));f=s.makefile('rwb');g=m.makefile('rwb')
+                          def log(channel,direction,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'channel':channel,'direction':direction,'message':v})
+                          def test(req):
+                              log('qtest','send',req);f.write((req+'\n').encode());f.flush()
+                              while True:
+                                  raw=f.readline()
+                                  if not raw:raise EOFError('QTest EOF')
+                                  msg=raw.decode().strip();log('qtest','recv',msg)
+                                  if msg.startswith('IRQ '):continue
+                                  assert msg.startswith('OK'),msg
+                                  return msg.split()
+                          def recv():
+                              raw=g.readline()
+                              if not raw:raise EOFError('QMP EOF')
+                              z=json.loads(raw);log('qmp','recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('qmp','send',v);g.write((json.dumps(v)+'\n').encode());g.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          def read(a):return int(test('readl '+hex(a))[1],16)
+                          def write(a,v):test('writel '+hex(a)+' '+hex(v))
+                          def ck(label,actual,expected):
+                              r['checks'].append({'label':label,'actual':actual,'expected':expected})
+                              assert actual==expected,(label,actual,expected)
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          (o/(name+'.mtree')).write_text(cmd('human-monitor-command',{'command-line':'info mtree -f'}))
+                          core=0xc400000;wr=0xc500000;obs=0xc440000;cfg=[0xc42d000,0xc432000];intr=[0xc4c0000,0xc4d0000]
+                          ck('synthetic-version',read(core),0x70000000)
+                          ck('bus-counts',[read(core+4),read(core+8)],[32,32])
+                          for bus in (0,1):
+                              a=bus*32
+                              ck('map'+str(bus),[read(core+0x2000+4*(a+i)) for i in range(3)],[0x10f1000,0x10f1100,0])
+                              ck('owners'+str(bus),[read(cfg[bus]),read(cfg[bus]+4)],[0,1])
+                          def wc(apid,off,n,words,op=0):
+                              base=wr+0x1000*apid
+                              write(base+0x10,words[0]);write(base+0x14,words[1])
+                              write(base,(op<<27)|(off<<4)|(n-1))
+                              return read(base+8)
+                          def rc(apid,off,n,op=1):
+                              base=obs+0x20*apid
+                              write(base,(op<<27)|(off<<4)|(n-1))
+                              return read(base+8),[read(base+0x18),read(base+0x1c)]
+                          ck('bus0-write',wc(0,0x20,8,[0x12345678,0xabcdef01]),1)
+                          ck('bus1-empty',rc(32,0x20,8),(1,[0,0]))
+                          ck('bus1-write',wc(32,0x20,8,[0x87654321,0x10fedcba]),1)
+                          ck('bus0-read',rc(0,0x20,8),(1,[0x12345678,0xabcdef01]))
+                          ck('bus1-read',rc(32,0x20,8),(1,[0x87654321,0x10fedcba]))
+                          for a in (1,33):
+                              ck('deny-owner'+str(a),wc(a,0x20,8,[0xffffffff,0xffffffff]),5)
+                              ck('deny-no-write'+str(a),rc(a,0x20,8),(1,[0,0]))
+                          ck('unmapped',wc(2,0x20,4,[0xffffffff,0]),3)
+                          ck('cross-boundary',wc(0,0xfc,8,[0xffffffff,0xffffffff]),3)
+                          ck('unsupported-op',wc(0,0x20,4,[0xffffffff,0],7),9)
+                          ck('unchanged',rc(0,0x20,8),(1,[0x12345678,0xabcdef01]))
+                          # Actual arbiter output -> PDC pin 1/3 -> GIC pending bits, not CPU delivery.
+                          pdc=0xb220000;gic=0x17200000
+                          for bus,pin,spi in [(0,1,481),(1,3,483)]:
+                              apid=bus*32;irq=spi+32;mask=1<<(irq%32);bank=irq//32
+                              pend=gic+0x200+4*bank;clear=gic+0x280+4*bank
+                              write(pdc+0x110+4*pin,4);write(pdc+0x10,read(pdc+0x10)|(1<<pin))
+                              ck('pending-before'+str(bus),read(pend)&mask,0)
+                              test('set_irq_in /machine/rdte-spmi unnamed-gpio-in '+str(apid)+' 1')
+                              test('set_irq_in /machine/rdte-spmi unnamed-gpio-in '+str(apid)+' 0')
+                              ck('latched-disabled'+str(bus),read(wr+0x1000*apid+0x104),1)
+                              ck('gated'+str(bus),read(pend)&mask,0)
+                              write(wr+0x1000*apid+0x100,1)
+                              ck('owner-status'+str(bus),read(intr[bus]),1)
+                              ck('other-bus'+str(bus),read(intr[1-bus]),0)
+                              ck('propagated'+str(bus),read(pend)&mask,mask)
+                              write(wr+0x1000*apid+0x108,1)
+                              ck('cleared-status'+str(bus),read(intr[bus]),0)
+                              ck('cleared-pending'+str(bus),read(pend)&mask,0)
+                          write(core,0)
+                          ck('version-read-only',read(core),0x70000000)
+                          startseq=len(events);cmd('system_reset')
+                          while not any(e['seq']>startseq and e['channel']=='qmp' and isinstance(e['message'],dict) and e['message'].get('event')=='RESET' for e in events):recv()
+                          assert not cmd('query-status')['running']
+                          ck('reset-bus0',rc(0,0x20,8),(1,[0,0]))
+                          ck('reset-bus1',rc(32,0x20,8),(1,[0,0]))
+                          ck('reset-version',read(core),0x70000000)
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for path in (qt,qm):path.unlink(missing_ok=True)
+              trace=(o/(name+'.trace')).read_text(errors='replace') if (o/(name+'.trace')).exists() else ''
+              r['unsupported_trace']='rdte-spmi: unsupported region' in trace
+              r['pass']=r.get('exit')==0 and 'error' not in r and r['unsupported_trace'] and all(c['actual']==c['expected'] for c in r['checks'])
+              (o/(name+'.qtest-qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'spmi-mmio-results.json').write_text(json.dumps({'cases':rows,'scope':'Synthetic v7 fixture only: shared apertures, independent PPIDs/bus, ownership, transaction status, arbiter-latch to PDC and GIC pending; not actual PMIC values or physical device/driver qualification.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - name: Boot native PDC and SPMI source-address diagnostic variants
+        if: always()
+        run: |
+          set -euo pipefail
+          test -x qemu/build/qemu-system-aarch64
+          cp board/eureka-gic-timer-uart.dtb out/eureka-native-gic-timer-uart.dtb
+          fdtput -t x out/eureka-native-gic-timer-uart.dtb /soc/interrupt-controller@17200000 reg 17200000 10000 17260000 100000
+          python3 - <<'PY'
+          import json,os,pathlib,re,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          rows=[]
+          for name,enabled,dtb in [('generic-control',False,None),('spmi-control',False,'out/eureka-native-gic-timer-uart.dtb'),('spmi-native',True,'out/eureka-native-gic-timer-uart.dtb'),('spmi-native-repeat',True,'out/eureka-native-gic-timer-uart.dtb')]:
+              env=os.environ.copy();env.pop('RDTE_EUREKA_SPMI',None);env.update(RDTE_EUREKA_PDC='1',RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1')
+              if enabled:env['RDTE_EUREKA_SPMI']='1'
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-serial','file:out/'+name+'.serial','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              if dtb:args+=['-dtb',dtb]
+              start=time.monotonic()
+              with (o/(name+'.stderr')).open('wb') as f:
+                  try:rc=subprocess.run(args,env=env,stdout=f,stderr=f,timeout=45).returncode
+                  except subprocess.TimeoutExpired:rc=124
+              serial=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              row={'name':name,'argv':args,'exit':rc,'seconds':round(time.monotonic()-start,3),'ready':'RDTE_INIT_READY' in serial,'six_online':bool(re.search(r'Brought up .*6 CPUs|Total of 6 processors activated',serial,re.I)),'serial_bytes':len(serial.encode()),'pdc_stack':'qcom_pdc_init' in serial,'spmi_stack':'spmi_pmic_arb_probe' in serial}
+              row['pass']=bool(row['six_online'] and (row['ready'] and rc==0 if dtb is None else row['spmi_stack'] if not enabled else not row['spmi_stack']))
+              rows.append(row);print(row,flush=True)
+          (o/'spmi-boot-results.json').write_text(json.dumps({'cases':rows,'scope':'Diagnostic hybrid board still uses virtual timer and PL011; not stock readiness. SPMI progression and actual downstream failure independently classified. Synthetic PMIC fixture never claims actual PMIC identities.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-spmi-dual-bus-r09
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
