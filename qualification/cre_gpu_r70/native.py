@@ -18,10 +18,11 @@ def need(x, why):
 def model(name, enabled):
     n = r.Native("r70-" + name)
     if enabled:
-        n.argv += ["-global", "tegra.gpu.cre-r70-empty-runlist=on"]
+        n.argv += ["-global", "driver=tegra.gpu,property=cre-r70-empty-runlist,value=on"]
     return n
 def property_check(n, enabled):
-    need(n.cmd("qom-get", {"path": n.gpu, "property": "cre-r70-empty-runlist"}) is enabled, "opt-in property mismatch")
+    actual = n.cmd("qom-get", {"path": n.gpu, "property": "cre-r70-empty-runlist"})
+    need(actual is enabled, ("opt-in property mismatch", enabled, actual))
 def step(n, cases, key, reg, val, edges, fields=None):
     v = n.window(lambda: n.set(reg, val))
     cases[key] = v
