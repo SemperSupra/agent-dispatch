@@ -101,9 +101,11 @@ jobs:
           #include PROFILE
           #define R(o) (*(volatile uint32_t *)(RTC_BASE+(o)))
           #define G(o) (*(volatile uint32_t *)(GPIO_BASE+(o)))
-          #define ISER (*(volatile uint32_t *)0xe000e100u)
-          #define ICER (*(volatile uint32_t *)0xe000e180u)
-          #define ICPR (*(volatile uint32_t *)0xe000e280u)
+          #define NVIC_BANK (4u*(RTC_IRQ/32u))
+          #define NVIC_BIT (1u<<(RTC_IRQ%32u))
+          #define ISER (*(volatile uint32_t *)(0xe000e100u+NVIC_BANK))
+          #define ICER (*(volatile uint32_t *)(0xe000e180u+NVIC_BANK))
+          #define ICPR (*(volatile uint32_t *)(0xe000e280u+NVIC_BANK))
           #define PIN (1u<<5)
           static volatile uint32_t *const res=(volatile uint32_t *)0x20000000u;
           void Reset_Handler(void);void IRQ_Handler(void);void Fault_Handler(void);
@@ -124,14 +126,14 @@ jobs:
               for(unsigned i=0;i<8;i++)res[i]=0;
               G(G_DIRSET)=PIN;G(G_OUTCLR)=PIN;
               res[6]=G(G_DIR);
-              ICER=1u<<RTC_IRQ;ICPR=1u<<RTC_IRQ;
+              ICER=NVIC_BIT;ICPR=NVIC_BIT;
               R(R_TASKS_STOP)=1;R(R_TASKS_CLEAR)=1;R(R_EVENTS_COMPARE+4*CC_IDX)=0;
               R(R_PRESCALER)=0;R(R_CC+4*CC_IDX)=16;R(R_EVTENSET)=EVT_MASK;R(R_INTENCLR)=IRQ_MASK;
           #if PERIPH_ENABLE
               R(R_INTENSET)=IRQ_MASK;
           #endif
           #if NVIC_ENABLE
-              ISER=1u<<RTC_IRQ;
+              ISER=NVIC_BIT;
           #endif
               __asm volatile("cpsie i");
               res[0]=0x52445445u;
@@ -142,7 +144,7 @@ jobs:
           EOF
           for spec in 52820:0:positive:1:1 52820:1:highest:1:1 52833:2:highest:1:1 52833:2:repeat:1:1 52833:2:nvic-off:1:0 52820:0:rtc-off:0:1; do
             IFS=: read -r chip inst name periph nvic <<< "$spec"
-            arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -ffreestanding -fno-builtin -nostdlib -Os -Wl,--build-id=none -Wl,-T,out/"$chip".ld -Iout -DPROFILE="\"$chip-rtc$inst.h\"" -DPERIPH_ENABLE="$periph" -DNVIC_ENABLE="$nvic" out/fixture.c -o out/"$chip"-"$inst"-"$name".elf
+            arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Werror=shift-count-overflow -ffreestanding -fno-builtin -nostdlib -Os -Wl,--build-id=none -Wl,-T,out/"$chip".ld -Iout -DPROFILE="\"$chip-rtc$inst.h\"" -DPERIPH_ENABLE="$periph" -DNVIC_ENABLE="$nvic" out/fixture.c -o out/"$chip"-"$inst"-"$name".elf
             arm-none-eabi-objdump -d -h out/"$chip"-"$inst"-"$name".elf > out/"$chip"-"$inst"-"$name".disassembly
           done
           sha256sum out/*.elf > out/firmware.sha256
@@ -161,6 +163,7 @@ jobs:
                   lines.extend(['    '+var+'=    Execute Command    sysbus ReadDoubleWord '+hex(addr),'    Should Be Equal As Integers    $'+'{'+label+'.strip()}    '+hex(expected)])
               check('armed',0x20000000,0x52445445);check('before',0x20000004,0);check('gpio_before',0x50000504,0)
               check('dir',0x20000018,32)
+              check('nvic_enable',0xe000e100+4*(v['irq']//32),0 if name=='nvic-off' else 1<<(v['irq']%32))
               lines.extend(['    Execute Command    sysbus WriteDoubleWord 0x20000010 0x13572468','    Execute Command    emulation RunFor "0.02"'])
               check('started',0x2000000c,0x53544152);check('count',0x20000004,want);check('seen',0x20000008,want);check('event',addr,event);check('gpio_after',0x50000504,32*want);check('guest_gpio',0x20000014,32*want)
               lines.append('    Log    RDTE_RESULT '+chip+' RTC'+str(inst)+' '+name+' count=$'+'{count} event=$'+'{event} gpio=$'+'{gpio_after}')
