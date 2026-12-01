@@ -190,11 +190,19 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/.venv/bin:$PATH"
+          set +e
           ./renode/renode-test out/nrf52.robot --results-dir out/results 2>&1 | tee out/qualification.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/native-test-exit.txt
+          mkdir -p out/results
+          for p in robot_output.xml log.html report.html; do
+            if [ -f "$p" ]; then cp "$p" out/results/; fi
+          done
           python3 - <<'PY'
           import pathlib,xml.etree.ElementTree as ET,json
           o=pathlib.Path('out')
-          paths=list((o/'results').rglob('output.xml'))
+          paths=[o/'results/robot_output.xml'] if (o/'results/robot_output.xml').is_file() else list((o/'results').rglob('output.xml'))
           assert paths, 'missing Robot result'
           rows=[]
           for p in paths:
@@ -205,6 +213,7 @@ jobs:
           print(rows)
           (o/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
           assert len(rows)==5 and all(x['status']=='PASS' for x in rows)
+          assert (o/'native-test-exit.txt').read_text().strip()=='0'
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
