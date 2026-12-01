@@ -1,0 +1,124 @@
+name: CRE GPU R12 native original L4T 4.9 Nano B01 Image entry via BPMP A57 EL2
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r12-l4t49-native-entry.yml"
+      - "qualification/cre_gpu_r12/l4t_entry/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-l4t49:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source-only AArch64 entry and original release scope
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r12/l4t_entry/probe.py
+          grep -q 'eret' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x88000000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          grep -q '0x80080000' qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S
+          mkdir -p "$RUNNER_TEMP/r12/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r12/evidence/executing-source.txt"
+      - name: Assemble source-controlled BPMP and ARM64 original diagnostic kernel entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = 30e157e66513f41461ce32abe0a2a53efb4254f6
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r12/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r12/bpmp.o" "$RUNNER_TEMP/r12/bpmp.bin"
+          arm-none-eabi-objdump -d "$RUNNER_TEMP/r12/bpmp.o" > "$RUNNER_TEMP/r12/evidence/bpmp-disassembly.txt"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
+            -o "$RUNNER_TEMP/r12/bpmp-no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r12/bpmp-no-car.o" "$RUNNER_TEMP/r12/bpmp-no-car.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S \
+            -o "$RUNNER_TEMP/r12/entry.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r12/entry.o" "$RUNNER_TEMP/r12/entry.bin"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_KERNEL_BRANCH=1 qualification/cre_gpu_r12/l4t_entry/a57_linux_entry.S \
+            -o "$RUNNER_TEMP/r12/entry-no-branch.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r12/entry-no-branch.o" "$RUNNER_TEMP/r12/entry-no-branch.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r12/entry.o" > "$RUNNER_TEMP/r12/evidence/a57-entry-disassembly.txt"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r12/entry-no-branch.o" > "$RUNNER_TEMP/r12/evidence/a57-no-branch-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r12/"{bpmp.bin,bpmp-no-car.bin,entry.bin,entry-no-branch.bin} \
+            > "$RUNNER_TEMP/r12/evidence/source-raw-diagnostic-hashes.txt"
+      - name: Hydrate exact previously compiled GNU GPL L4T4.9 Image and original Nano B01 DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r05-l4t4.9-tegra-guest-first-failure
+          run-id: 46544224261
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact native source-built GPL Tegra system QEMU
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify actual original kernel/Image, B01 DTB and QEMU binary identities
+        run: |
+          set -euo pipefail
+          test "$(cat original/l4t-source-commit.txt)" = 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+          test "$(sha256sum original/gpl-l4t49-nano-Image | cut -d' ' -f1)" = 65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4
+          test "$(sha256sum original/gpl-l4t49-nano-b01.dtb | cut -d' ' -f1)" = 6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b
+          grep -q '^CONFIG_ARCH_TEGRA_210_SOC=y' original/gpu-config.txt
+          grep -q '^CONFIG_GK20A=m' original/gpu-config.txt
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum original/gpl-l4t49-nano-Image original/gpl-l4t49-nano-b01.dtb \
+            > "$RUNNER_TEMP/r12/evidence/original-gpl-binary-hashes.txt"
+          printf '%s\n' 'GPL original kernel CONFIG_GK20A=m: Linux module will not auto-initialize without source-built rootfs/modprobe' \
+            > "$RUNNER_TEMP/r12/evidence/original-driver-selection.txt"
+      - name: Attempt actual guest original L4T Linux entry on native Tegra without OEM firmware
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r12/l4t_entry/probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --kernel "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-Image" \
+            --dtb "$GITHUB_WORKSPACE/original/gpl-l4t49-nano-b01.dtb" \
+            --bpmp "$RUNNER_TEMP/r12/bpmp.bin" \
+            --bpmp-no-car "$RUNNER_TEMP/r12/bpmp-no-car.bin" \
+            --trampoline "$RUNNER_TEMP/r12/entry.bin" \
+            --trampoline-no-branch "$RUNNER_TEMP/r12/entry-no-branch.bin" \
+            --out "$RUNNER_TEMP/r12/evidence/guest"
+          test -s "$RUNNER_TEMP/r12/evidence/guest/original-l4t49-handoff.json"
+      - name: Independently classify original Image, DTB, EL2, branch and genuine Linux UART
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r12/evidence/guest'
+          d=json.loads((p/'original-l4t49-handoff.json').read_text())
+          assert d['schema']=='cre.gpu.r12.original-l4t49-native-entry/1'
+          assert d['source_built_kernel_staged_and_entry_handoff_qualified']
+          assert d['arm64_boot_protocol']['text_offset']==0x80000
+          assert d['original_kernel_sha256']=='65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4'
+          assert d['original_board_dtb_sha256']=='6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b'
+          full,off,branch=d['results']
+          assert full['source_built_kernel_header_loaded'] and full['source_b01_dtb_loaded']
+          assert full['bpmp_executed'] and full['el3_entry_executed'] and full['el2_entry_executed']
+          assert full['kernel_branch_site_executed']
+          assert not off['el3_entry_executed'] and not off['el2_entry_executed']
+          assert branch['el2_entry_executed'] and branch['kernel_branch_site_executed']
+          assert not d['real_nvgpu_driver_initialized'] and not d['firmware_chain_qualified']
+          assert all(x['physical_jetson_hil'] is False for x in d['results'])
+          assert (p/'full-uart.txt').exists()
+          assert (p/'full-stderr.txt').exists()
+          print('INDEPENDENT_ORIGINAL_L4T49_IMAGE_EL2_ENTRY_ATTEMPT_PASS',
+                'actual_linux_uart=',d['actual_linux_4_9_uart_observed'])
+          PY
+      - name: Retain original source/provenance and genuine guest UART/QMP effects only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r12-genuine-l4t49-entry-attempt-evidence
+          path: ${{ runner.temp }}/r12/evidence/
+          retention-days: 7
+          if-no-files-found: warn
