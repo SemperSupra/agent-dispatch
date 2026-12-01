@@ -1,0 +1,240 @@
+name: ARM64 Eureka console and actual driver inventory R12
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-eureka-console-binding-r12.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize exact qualified diagnostic baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out meta emu
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15447449420 meta.zip
+          fetch 15486582493 emu.zip
+          fetch 15454129557 diag.zip
+          echo '1fa7e6dd2a29cef23e2a99a7e3f32c27542a9338b6ea5e971ed3aafcac43f683  meta.zip' | sha256sum -c
+          echo 'd46039876afb2246f349c635ea553e726a86934f009481aeba362caf25553f3a  emu.zip' | sha256sum -c
+          echo '1dc89eea8076d933578121933d13e26e2b4e4a98ea13c56c717b7315d1fa8722  diag.zip' | sha256sum -c
+          unzip -q meta.zip kernel kernel.config System.map -d meta
+          unzip -q emu.zip qemu-system-aarch64 eureka-native-gic-timer-uart.dtb -d emu
+          unzip -q diag.zip diagnostic-initramfs.cpio.gz diagnostic-initramfs.sha256 -d meta
+          (cd meta && sed 's@out/@@' diagnostic-initramfs.sha256 | sha256sum -c)
+          echo '6020d9b5a51e1f08955e254cbaeedc636814949dd0e3805449bebbf33ae6dc2a  meta/kernel' | sha256sum -c
+          echo '3a284830c44aa6d9547775746f91d5cc97c6fcc8522c388e8d7836f6519a5699  emu/qemu-system-aarch64' | sha256sum -c
+          echo '9640ce41895d69179d703b549aacab89f3f58284f3ee1129451e4d7f79bc43c6  emu/eureka-native-gic-timer-uart.dtb' | sha256sum -c
+          chmod 755 emu/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+          cp meta/kernel.config out/
+      - name: Correct only malformed UART compatible and clock-name properties
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,pathlib,shutil,struct,subprocess
+          o=pathlib.Path('out')
+          old=pathlib.Path('emu/eureka-native-gic-timer-uart.dtb')
+          node='/rdte-pl011@9000000'
+          def parse(path):
+              b=path.read_bytes();magic,total,pos,strings,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              stack=[];nodes={};end=pos+sz
+              while pos<end:
+                  tok=struct.unpack_from('>I',b,pos)[0];pos+=4
+                  if tok==1:
+                      e=b.index(b'\0',pos,end);stack.append(b[pos:e].decode());pos=(e+4)&~3
+                      nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,pos);pos+=8;e=b.index(b'\0',strings+k,strings+ns)
+                      nodes['/'.join(stack) or '/'][b[strings+k:e].decode()]=b[pos:pos+n];pos=(pos+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          before=parse(old)
+          intended={'compatible':b'arm,pl011\0arm,primecell\0','clock-names':b'uartclk\0apb_pclk\0'}
+          assert all(before[node][k]!=v for k,v in intended.items())
+          receipts=[]
+          for name,keys in [('compatible-only',['compatible']),('uart-corrected',['compatible','clock-names'])]:
+              dst=o/(name+'.dtb');shutil.copyfile(old,dst)
+              for k in keys:
+                  subprocess.run(['fdtput','-t','s',str(dst),node,k,*intended[k].rstrip(b'\0').decode().split('\0')],check=True)
+              after=parse(dst)
+              assert before.keys()==after.keys()
+              diffs=[]
+              for p in before:
+                  for k in before[p].keys()|after[p].keys():
+                      if before[p].get(k)!=after[p].get(k):
+                          diffs.append([p,k])
+              assert set(map(tuple,diffs))=={(node,k) for k in keys},diffs
+              assert all(after[node][k]==intended[k] for k in keys)
+              receipts.append({'name':name,'sha256':hashlib.sha256(dst.read_bytes()).hexdigest(),'only_logical_changes':diffs,'old_hex':{k:before[node][k].hex() for k in keys},'new_hex':{k:after[node][k].hex() for k in keys}})
+          assert hashlib.sha256(old.read_bytes()).hexdigest()=='9640ce41895d69179d703b549aacab89f3f58284f3ee1129451e4d7f79bc43c6'
+          (o/'dtb-differential.json').write_text(json.dumps(receipts,indent=2)+'\n')
+          PY
+      - name: Build original bounded sysfs and console diagnostic initramfs
+        run: |
+          set -euo pipefail
+          cat > out/init.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdarg.h>
+          #include <stdint.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <dirent.h>
+          #include <string.h>
+          #include <termios.h>
+          #include <sys/mount.h>
+          #include <sys/reboot.h>
+          #include <sys/stat.h>
+          #include <sys/sysmacros.h>
+          #include <sys/utsname.h>
+          static int kfd=-1;
+          static void report(const char *fmt,...){
+            char b[1024];va_list ap;va_start(ap,fmt);int n=vsnprintf(b,sizeof b,fmt,ap);va_end(ap);
+            if(n>0&&n<(int)sizeof b){if(kfd>=0)write(kfd,b,n);}
+          }
+          static int readval(const char *path,char *b,size_t n){
+            int f=open(path,O_RDONLY);if(f<0)return -1;
+            ssize_t r=read(f,b,n-1);close(f);if(r<=0)return -1;
+            b[r]=0;b[strcspn(b,"\n")]=0;return 0;
+          }
+          static int linkval(const char *path,char *b,size_t n){
+            ssize_t r=readlink(path,b,n-1);if(r<0){strcpy(b,"absent");return -1;}b[r]=0;return 0;
+          }
+          static void inventory(const char *bus){
+            char path[512],p[1024],node[512],driver[512];
+            snprintf(path,sizeof path,"/sys/bus/%s/devices",bus);
+            DIR *d=opendir(path);if(!d){report("RDTE_R12_BUS %s absent\n",bus);return;}
+            unsigned total=0,bound=0,reported=0;struct dirent *e;
+            while((e=readdir(d))&&total<8192){
+              if(e->d_name[0]=='.')continue;
+              total++;
+              snprintf(p,sizeof p,"%s/%s/driver",path,e->d_name);int b=linkval(p,driver,sizeof driver)==0;bound+=b;
+              snprintf(p,sizeof p,"%s/%s/of_node",path,e->d_name);linkval(p,node,sizeof node);
+              if(reported<80&&(!strcmp(bus,"amba")||!strcmp(bus,"spmi")||strstr(node,"spmi@")||strstr(node,"interrupt-controller@b220000")||strstr(node,"rdte-pl011")||strstr(node,"power-controller@c300000")||strstr(node,"thermal-sensor@"))){
+                report("RDTE_R12_DEVICE bus=%s name=%s driver=%s of=%s\n",bus,e->d_name,driver,node);reported++;
+              }
+            }
+            closedir(d);report("RDTE_R12_BUS %s total=%u bound=%u reported=%u\n",bus,total,bound,reported);
+          }
+          int main(void){
+            char b[256],model[256];struct utsname u;
+            kfd=open("/dev/kmsg",O_WRONLY);
+            if(mount("proc","/proc","proc",0,NULL)||mount("sysfs","/sys","sysfs",0,NULL)||uname(&u)){
+              report("RDTE_R12_INIT_FAILED\n");reboot(RB_POWER_OFF);return 1;
+            }
+            readval("/sys/firmware/devicetree/base/model",model,sizeof model);
+            report("RDTE_R12_MODEL=%s kernel=%s\n",model,u.release);
+            if(readval("/sys/devices/system/cpu/online",b,sizeof b)==0)report("RDTE_R12_ONLINE=%s\n",b);
+            int devrc=mount("devtmpfs","/dev","devtmpfs",0,NULL);
+            report("RDTE_R12_DEVTMPFS=%d\n",devrc);
+            inventory("platform");inventory("amba");inventory("spmi");
+            if(readval("/proc/consoles",b,sizeof b)==0)report("RDTE_R12_PROC_CONSOLES=%s\n",b);
+            if(readval("/sys/class/tty/ttyAMA0/dev",b,sizeof b)==0){
+              unsigned maj,min;report("RDTE_R12_TTY_SYSFS=%s\n",b);
+              if(sscanf(b,"%u:%u",&maj,&min)==2&&access("/dev/ttyAMA0",F_OK)!=0)mknod("/dev/ttyAMA0",S_IFCHR|0600,makedev(maj,min));
+            }
+            int fd=open("/dev/ttyAMA0",O_WRONLY|O_NOCTTY|O_NONBLOCK);
+            if(fd>=0){
+              struct termios t;int tty=tcgetattr(fd,&t)==0;
+              const char mark[]="RDTE_R12_DIRECT_UART_BYTES_7A15C9\n";
+              ssize_t n=tty?write(fd,mark,sizeof mark-1):-1;
+              if(n==(ssize_t)(sizeof mark-1))tcdrain(fd);
+              report("RDTE_R12_TTY_WRITE_RESULT=%d,%zd\n",tty,n);
+              close(fd);
+            }else report("RDTE_R12_TTY_OPEN_ERROR=%d\n",errno);
+            report("RDTE_R12_INIT_READY\n");sync();reboot(RB_POWER_OFF);for(;;)pause();
+          }
+          EOF
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -o rootfs/init out/init.c
+          chmod 755 rootfs/init
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/initramfs.cpio.gz
+          sha256sum out/initramfs.cpio.gz > out/initramfs.sha256
+      - name: Native baseline and two-property console comparison
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('emu/qemu-system-aarch64').resolve())
+          cases=[('baseline-replay','emu/eureka-native-gic-timer-uart.dtb','meta/diagnostic-initramfs.cpio.gz'),('generic',None,'out/initramfs.cpio.gz'),('old-hybrid','emu/eureka-native-gic-timer-uart.dtb','out/initramfs.cpio.gz'),('compatible-only','out/compatible-only.dtb','out/initramfs.cpio.gz'),('corrected','out/uart-corrected.dtb','out/initramfs.cpio.gz'),('corrected-repeat','out/uart-corrected.dtb','out/initramfs.cpio.gz')]
+          rows=[]
+          for name,dtb,initrd in cases:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_TSENS='1')
+              sock=pathlib.Path('qmp-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel','meta/kernel','-initrd',initrd,'-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              if dtb:args+=['-dtb',dtb]
+              events=[];r={'name':name,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def log(d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('recv',z);return z
+                          recv()
+                          def cmd(op):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              log('send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running'];cmd('cont')
+                          deadline=time.monotonic()+20
+                          while time.monotonic()<deadline:
+                              final=cmd('query-status')
+                              if not final['running']:break
+                              time.sleep(.15)
+                          if final['running']:cmd('stop');final=cmd('query-status')
+                          r['final_status']=final
+                          r['shutdown_events']=[e['message'] for e in events if e['message'].get('event')=='SHUTDOWN']
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              s=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              r.update({'serial_bytes':len(s.encode()),'ready':('RDTE_R10_INIT_READY' if name=='baseline-replay' else 'RDTE_R12_INIT_READY') in s,'panic':'Kernel panic - not syncing' in s,'direct_uart':'RDTE_R12_DIRECT_UART_BYTES_7A15C9' in s,'tty_result':re.findall(r'RDTE_R12_TTY_(?:SYSFS|WRITE_RESULT|OPEN_ERROR)=[^\r\n]*',s),'inventory':re.findall(r'RDTE_R12_(?:BUS |DEVICE |PROC_CONSOLES=|DEVTMPFS=)[^\r\n]*',s),'guest_shutdown':any(e.get('data',{}).get('reason')=='guest-shutdown' for e in r.get('shutdown_events',[]))})
+              r['boot_pass']=bool(r['ready'] and r['guest_shutdown'] and not r['panic'] and r.get('exit')==0)
+              r['observation_pass']='error' not in r and bool(s) and not r.get('final_status',{}).get('running',True)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(json.dumps(r),flush=True)
+          (o/'console-binding-results.json').write_text(json.dumps({'cases':rows,'scope':'Same Meta source Image and diagnostic profiles. Actual direct tty write separate from printk; actual sysfs driver links, no assumed binding. PL011 is diagnostic, not native GENI; AOSS/TSENS unavailable. No stock or physical readiness.'},indent=2)+'\n')
+          assert rows[0]['boot_pass'] and rows[1]['boot_pass'] and all(r['observation_pass'] for r in rows)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-eureka-console-binding-r12
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
