@@ -37,6 +37,8 @@ def emit(value):
 def query(*command):
     try:
         return subprocess.check_output(command, cwd=ROOT, timeout=15, text=True,
+                                       env={**os.environ, "GOTOOLCHAIN": "local", "GOPROXY": "off",
+                                            "GOSUMDB": "off", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
                                        stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         raise Refused("prerequisite_query_failed:" + command[0]) from exc
@@ -44,10 +46,22 @@ def query(*command):
 
 def source_check(checkout):
     need(query("git", "rev-parse", "HEAD") == checkout, "checkout_mismatch")
-    need(not query("git", "status", "--porcelain", "--untracked-files=all", "--",
-                   REL, "qualification/cre/protected_recovery/",
-                   "qualification/cre/primitive_smoke/sealed/",
-                   ".github/workflows/cre-renewable-recovery.yml"), "source_scope_dirty")
+    scope = (REL, "qualification/cre/protected_recovery/",
+             "qualification/cre/primitive_smoke/sealed/", ".github/workflows/cre-renewable-recovery.yml")
+    need(not query("git", "status", "--porcelain", "--untracked-files=all", "--", *scope),
+         "source_scope_dirty")
+    # Git clean alone does not establish exact bytes when checkout filters apply.
+    entries = query("git", "ls-files", "--stage", "-z", "--", *scope).split("\0")
+    need(len(entries) > 1, "source_scope_empty")
+    for entry in entries:
+        if not entry:
+            continue
+        meta, name = entry.split("\t", 1)
+        mode, digest, stage = meta.split()
+        p = ROOT / name
+        need(stage == "0" and mode in ("100644", "100755") and p.is_file() and not p.is_symlink(),
+             "source_entry_not_regular")
+        need(query("git", "hash-object", "--no-filters", "--", name) == digest, "source_byte_mismatch")
 
 
 def preflight(args):
