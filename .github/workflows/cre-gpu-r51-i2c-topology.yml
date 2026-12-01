@@ -1,0 +1,58 @@
+name: CRE GPU R51 original Nano I2C board and native client topology
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r51-i2c-topology.yml"
+      - "qualification/cre_gpu_r51/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-and-topology:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate actual original matched board DTB
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: original
+      - name: Hydrate exact previously qualified native emulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Pin original source and native artifact identities
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r51"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b/hw/arm/tegra2
+          curl --retry 2 -fsSLo "$t/board.c" "$root/tegrax1.c"
+          curl --retry 2 -fsSLo "$t/iomap.h" "$root/include/iomap.h"
+          test "$(git hash-object "$t/board.c")" = f31c03fb8a9eadddc16139302bcfd732458a19fd
+          test "$(git hash-object "$t/iomap.h")" = 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          sha256sum "$t/"{board.c,iomap.h} > "$t/evidence/source-pins.txt"
+      - name: Execute paused native topology and original FDT crosswalk
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r51/topology.py
+      - name: Retain native topology evidence without binary payload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r51-native-i2c-topology
+          path: ${{ runner.temp }}/r51/evidence/
+          retention-days: 7
+          if-no-files-found: warn
