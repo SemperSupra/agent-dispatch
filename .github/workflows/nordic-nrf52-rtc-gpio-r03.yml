@@ -159,11 +159,11 @@ jobs:
               def check(label,addr,expected):
                   var='$'+'{'+label+'}'
                   lines.extend(['    '+var+'=    Execute Command    sysbus ReadDoubleWord '+hex(addr),'    Should Be Equal As Integers    $'+'{'+label+'.strip()}    '+hex(expected)])
-              check('armed',0x20000000,0x52445445);check('before',0x20000004,0);check('gpio-before',0x50000504,0)
+              check('armed',0x20000000,0x52445445);check('before',0x20000004,0);check('gpio_before',0x50000504,0)
               check('dir',0x20000018,32)
               lines.extend(['    Execute Command    sysbus WriteDoubleWord 0x20000010 0x13572468','    Execute Command    emulation RunFor "0.02"'])
-              check('started',0x2000000c,0x53544152);check('count',0x20000004,want);check('seen',0x20000008,want);check('event',addr,event);check('gpio-after',0x50000504,32*want);check('guest-gpio',0x20000014,32*want)
-              lines.append('    Log    RDTE_RESULT '+chip+' RTC'+str(inst)+' '+name+' count=$'+'{count} event=$'+'{event} gpio=$'+'{gpio-after}')
+              check('started',0x2000000c,0x53544152);check('count',0x20000004,want);check('seen',0x20000008,want);check('event',addr,event);check('gpio_after',0x50000504,32*want);check('guest_gpio',0x20000014,32*want)
+              lines.append('    Log    RDTE_RESULT '+chip+' RTC'+str(inst)+' '+name+' count=$'+'{count} event=$'+'{event} gpio=$'+'{gpio_after}')
               lines.append('    Execute Command    emulation RunFor "0.02"');check('repeat',0x20000004,want)
               lines.append('    Execute Command    mach clear')
               tests.append('\n'.join(lines))
