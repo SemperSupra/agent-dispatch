@@ -1,0 +1,214 @@
+name: ARM64 board serial census and virtual clock R15
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-dtb-serial-clock-r15.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  serial-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact original compiled DTB and diagnostic kernel configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15489812123/zip" -o config.zip
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          echo '1c0f8e5b32aaaa15360e6a5dd4716cd41099331430325628dafa69e7f508ce9a  config.zip' | sha256sum -c
+          unzip -q board.zip eureka.dtb -d out
+          unzip -q config.zip kernel.config -d out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler
+          dtc -I dtb -O dts out/eureka.dtb > out/eureka.dts 2> out/dtc.log
+          sha256sum out/eureka.dtb out/kernel.config > out/input.sha256
+      - name: Resolve aliases and dependencies from actual flattened tree
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, subprocess, re
+          o=pathlib.Path('out'); dtb=str(o/'eureka.dtb')
+          def get(node, prop, kind='s'):
+              p=subprocess.run(['fdtget','-t',kind,dtb,node,prop],capture_output=True,text=True)
+              return p.stdout.strip() if p.returncode==0 else None
+          def walk(node='/'):
+              yield node
+              for child in subprocess.check_output(['fdtget','-l',dtb,node],text=True).splitlines():
+                  yield from walk(node.rstrip('/')+'/'+child)
+          nodes=list(walk()); node_set=set(nodes)
+          aliases={}
+          for key in subprocess.check_output(['fdtget','-p',dtb,'/aliases'],text=True).splitlines():
+              if key.startswith(('serial','hsuart')):
+                  aliases[key]=get('/aliases',key)
+          assert aliases, 'no serial aliases'
+          assert all(v in node_set for v in aliases.values()), aliases
+          stdout=get('/chosen','stdout-path')
+          stdout_node=None
+          if stdout:
+              target=stdout.split(':',1)[0]
+              stdout_node=aliases.get(target,target)
+              assert stdout_node in node_set, stdout
+          configs={}
+          for line in (o/'kernel.config').read_text().splitlines():
+              if re.match(r'^(CONFIG_|# CONFIG_).*(GENI|QCOM_ICC|INTERCONNECT|SERIAL_CORE|SERIAL_EARLYCON)',line):
+                  key=line.split('=',1)[0].removeprefix('# ').removesuffix(' is not set')
+                  configs[key]=line.split('=',1)[1] if '=' in line else 'n'
+          drivers={'qcom,msm-geni-console':'CONFIG_SERIAL_MSM_GENI','qcom,msm-geni-serial-hs':'CONFIG_SERIAL_MSM_GENI','qcom,geni-debug-uart':'CONFIG_SERIAL_QCOM_GENI','qcom,geni-uart':'CONFIG_SERIAL_QCOM_GENI'}
+          serial=[]
+          for node in nodes:
+              compat=get(node,'compatible')
+              if node not in aliases.values() and node!=stdout_node and not (compat and any(c in compat.split() for c in drivers)):
+                  continue
+              parent=node.rsplit('/',1)[0] or '/'
+              selected=[drivers[c] for c in (compat or '').split() if c in drivers]
+              serial.append({'node':node,'aliases':[k for k,v in aliases.items() if v==node],
+                'compatible':compat,'status':get(node,'status') or 'okay (implicit)',
+                'reg':get(node,'reg','x'),'interrupts':get(node,'interrupts','x'),
+                'clock_names':get(node,'clock-names'),'clocks':get(node,'clocks','x'),
+                'interconnect_names':get(node,'interconnect-names'),'interconnects':get(node,'interconnects','x'),
+                'wrapper_core':get(node,'qcom,wrapper-core','x'),'parent':parent,'parent_compatible':get(parent,'compatible'),
+                'driver_configs':{c:configs.get(c,'unknown') for c in selected}})
+          assert serial and any(r['driver_configs'] for r in serial), 'no matching serial drivers'
+          result={'nodes':len(nodes),'aliases':aliases,'stdout_path':stdout,'stdout_node':stdout_node,'kernel_config':configs,'serial':serial,
+                  'scope':'Exact source-derived original DTB and diagnostic config, not physical board selection or driver binding.'}
+          (o/'serial-census.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-serial-census-r15
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  clock-rate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize exact previously built emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15499557210/zip" -o prior.zip
+          echo '7fef13e4f6f848aa9d9ca701cb47dc6c713e38fc36b748895c22e77d2c4fa4f4  prior.zip' | sha256sum -c
+          unzip -q prior.zip qemu-system-aarch64 -d out
+          echo 'c2d7a74251ece8f34d825ccf120118032872305689dcfee467c8ac9682ea93e3  out/qemu-system-aarch64' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
+      - name: Assemble original instruction-count timing probe
+        run: |
+          set -euo pipefail
+          cat > out/clock.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          .text
+          .global _start
+          _start:
+            ldr x19,=0x40400000
+            ldr x20,=0x17420000
+            ldr x21,=0x17421000
+            mov w0,#0x25
+            str w0,[x20,#0x40]
+            mrs x0,cntfrq_el0
+            str x0,[x19,#8]
+            ldr w0,[x21,#0x10]
+            str x0,[x19,#16]
+            ldr x22,=ITERATIONS
+            str x22,[x19,#24]
+            mrs x0,cntpct_el0
+            str x0,[x19,#32]
+            ldr w0,[x21,#0]
+            str x0,[x19,#40]
+          loop:
+            subs x22,x22,#1
+            b.ne loop
+            ldr w0,[x21,#0]
+            str x0,[x19,#48]
+            mrs x0,cntpct_el0
+            str x0,[x19,#56]
+            ldr x0,=0x52445445434c4b31
+            str x0,[x19]
+          done:
+            b done
+          EOF
+          for n in 1000000 2000000; do
+            aarch64-linux-gnu-as --defsym ITERATIONS=$n out/clock.S -o out/clock-$n.o
+            aarch64-linux-gnu-ld -Ttext=0x40080000 -e _start out/clock-$n.o -o out/clock-$n.elf
+            aarch64-linux-gnu-objdump -d out/clock-$n.elf > out/clock-$n.disasm
+          done
+          sha256sum out/*.elf > out/elf.sha256
+      - name: Measure counter against fixed TCG instruction-count interval
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve());rows=[]
+          for name,n in [('short',1000000),('long',2000000),('repeat',2000000)]:
+              sock=pathlib.Path(name+'.qmp');dest=(o/(name+'.bin')).resolve()
+              env=os.environ.copy();env.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_MTIMER='1')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-cpu','cortex-a76,cntfrq=19200000','-accel','tcg','-icount','shift=0,sleep=off','-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/clock-'+str(n)+'.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'iterations':n,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);events.append({'direction':'recv','message':z});return z
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          for _ in range(10):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40400000,'size':64,'filename':str(dest)})
+                              vals=struct.unpack('<8Q',dest.read_bytes())
+                              if vals[0]==0x52445445434c4b31:break
+                          magic,cpu_freq,mmio_freq,it,cpu0,mm0,mm1,cpu1=vals
+                          cpu=cpu1-cpu0;mm=(mm1-mm0)&0xffffffff
+                          nominal=2*n*19200000/1e9;approx=2*n/52
+                          r.update(magic=magic,cpu_freq=cpu_freq,mmio_freq=mmio_freq,guest_iterations=it,cpu_delta=cpu,mmio_delta=mm,nominal_ticks=nominal,approx_ticks=approx,
+                                   observed_approximation=abs(mm-approx)<=8 and abs(cpu-approx)<=8,
+                                   observed_nominal=abs(mm-nominal)<=8 and abs(cpu-nominal)<=8)
+                          r['pass']=magic==0x52445445434c4b31 and cpu_freq==mmio_freq==19200000 and it==n and (r['observed_approximation'] or r['observed_nominal'])
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5);r['pass']=r['pass'] and r['exit']==0
+                  except Exception as e:r.update(error=repr(e),**{'pass':False})
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'clock-results.json').write_text(json.dumps({'scope':'TCG icount shift=0 guest loop comparison, not calibrated physical or wall-clock timing. Eight-tick allowance for surrounding instructions and observation granularity. PASS means classifiable observation, not exact-rate qualification.','cases':rows},indent=2)+'\n')
+          raise SystemExit(0 if all(r.get('pass') for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-clock-rate-r15
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
