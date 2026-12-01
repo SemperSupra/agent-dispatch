@@ -280,6 +280,109 @@ def retired(body):
         scope = "ABSENT_AT_OBSERVED_PATH"
     return process_gone and scope != "POPULATED", scope
 
+def cleanup_body(arm, body, image, inject_identity=False):
+    """One bounded attempt on the exact created fixture, never a global sweep."""
+    record = {"arm": arm, "container": body["cid"], "owner": body["owner"],
+              "outcome": "UNKNOWN", "remove_ack": False}
+    try:
+        if inject_identity:
+            # Exercise the actual provider identity reader with a wrong label,
+            # on our own fixed body; no mutation follows the rejected lookup.
+            wrong = body["owner"][:-len(arm)] + ("sibling" if arm == "owned" else "owned")
+            try:
+                identity(body["cid"], wrong, image)
+            except RuntimeError as e:
+                require(str(e) == "fixture ownership or image mismatch",
+                        "unexpected injected identity result")
+                require(sample(body["cid"], body["owner"], image) == body["live"],
+                        "body changed during injected refusal")
+                record["outcome"] = "REFUSED_INJECTED"
+                record["reason"] = str(e)
+                return record
+            raise RuntimeError("injected identity unexpectedly accepted")
+        info = identity(body["cid"], body["owner"], image)
+        state = info["State"]
+        if state["Running"] and "live" in body:
+            require(sample(body["cid"], body["owner"], image) == body["live"],
+                    "cleanup incarnation mismatch")
+        if state["Paused"]:
+            require("live" in body and sample(body["cid"], body["owner"], image) == body["live"],
+                    "paused cleanup identity unknown")
+            record["paused_before"] = True
+            run("docker", "unpause", body["cid"], timeout=8)
+            thawed = wait_frozen(body["live"], 0)
+            require(thawed["body"] == body["live"], "cleanup thaw incarnation mismatch")
+            record["thawed"] = True
+        run("docker", "rm", "-f", body["cid"], timeout=15)
+        record["remove_ack"] = True
+        record["inventory_empty"] = not run("docker", "ps", "-aq", "--no-trunc",
+                                          "--filter", "label="+LABEL+"="+body["owner"])
+        require(record["inventory_empty"], "fixture container inventory not empty")
+        require("live" in body, "no captured process/cgroup incarnation")
+        deadline = time.monotonic() + 4
+        while True:
+            gone, scope = retired(body["live"])
+            if gone or time.monotonic() >= deadline:
+                break
+            time.sleep(.05)
+        record["process_cgroup_retired"] = gone
+        record["cgroup_after"] = scope
+        require(gone, "fixture process/cgroup retirement unconfirmed")
+        record["scratch_hex"] = body["output"].read_bytes().hex()
+        record["outcome"] = "CONFIRMED_ABSENT"
+    except Exception as e:
+        record["reason"] = type(e).__name__ + ": " + str(e)[:300]
+    return record
+
+
+def cleanup_fixture(bodies, image, tag, result):
+    """Independent body attempts; image removal depends on proven body retirement."""
+    attempts = []
+    final = {}
+    inject = result.get("cleanup_fault") is not None
+    for arm, body in bodies.items():
+        rec = cleanup_body(arm, body, image, inject_identity=inject and arm == "owned")
+        attempts.append(rec)
+        final[arm] = rec
+    # Retry only the deliberate, positively identified pre-mutation refusal.
+    # An ambiguous provider mutation or an unexpected real error is not retried.
+    if final.get("owned", {}).get("outcome") == "REFUSED_INJECTED":
+        rec = cleanup_body("owned", bodies["owned"], image)
+        attempts.append(rec)
+        final["owned"] = rec
+    all_bodies = all(r["outcome"] == "CONFIRMED_ABSENT" for r in final.values())
+    result["cleanup_observations"] = {"attempts": attempts, "image_tag": tag,
+                                      "image": "UNKNOWN"}
+    for arm, rec in final.items():
+        result["checks"][arm+"_inventory_empty"] = rec["outcome"] == "CONFIRMED_ABSENT"
+    if image and all_bodies:
+        try:
+            require(fixture.produce.inspect("image", tag)["Id"] == image,
+                    "owned image identity changed")
+            run("docker", "image", "rm", tag, timeout=20)
+            require(not run("docker", "image", "ls", "-q", "--filter", "reference="+tag),
+                    "fixture image tag still present")
+            result["cleanup_observations"]["image"] = "TAG_CONFIRMED_ABSENT"
+            result["checks"]["owned_image_tag_retired"] = True
+        except Exception as e:
+            result["cleanup_observations"]["image_reason"] = type(e).__name__ + ": " + str(e)[:300]
+            result["checks"]["owned_image_tag_retired"] = False
+    elif image:
+        result["cleanup_observations"]["image_reason"] = "dependent body retirement unknown"
+        result["checks"]["owned_image_tag_retired"] = False
+    complete = (set(final) == {"owned", "sibling"} and all_bodies
+                and result["cleanup_observations"]["image"] == "TAG_CONFIRMED_ABSENT")
+    if result["outcome"] == "PASS" and complete:
+        result["retirement"] = "FIXTURE_CONFIRMED_ABSENT"
+    elif inject and complete and attempts[0]["outcome"] == "REFUSED_INJECTED":
+        # The operation failed intentionally; only this fixture's retirement
+        # can be confirmed. Never promote the failed operation to PASS.
+        result["retirement"] = "FIXTURE_CONFIRMED_ABSENT"
+    elif not all_bodies or (image and result["cleanup_observations"]["image"] != "TAG_CONFIRMED_ABSENT"):
+        result["outcome"] = "RETIREMENT_UNKNOWN"
+        result["retirement_failure"] = "at least one scoped cleanup observation unknown"
+
+
 def source_scope(checkout):
     operate.source_check(checkout)
     paths = ("qualification/cre/live_recovery_control/",
@@ -301,6 +404,8 @@ def exercise(args):
     fault = "missing-trace" if args.missing_trace else args.observer_fault
     require(not (args.freeze_resume or fault) or args.detect_denial,
             "additional mode requires --detect-denial")
+    require(not args.cleanup_fault or not (args.detect_denial or args.freeze_resume or fault),
+            "cleanup fault is a separate fixed experiment")
     operate.preflight(args)
     source_scope(args.checkout)
     require(os.geteuid() != 65532, "host fixture writer must differ from guest uid")
@@ -373,6 +478,13 @@ def exercise(args):
         for arm in bodies:
             result["observations"][arm+"_live"] = call("observe", bodies[arm]["live"])
         check("both_live_and_gated", all(b["output"].read_bytes() == b"\xff"*4 for b in bodies.values()))
+        if args.cleanup_fault:
+            if args.cleanup_fault == "identity-paused":
+                result["observations"]["cleanup_pause"] = call("pause", sibling)
+                require(wait_frozen(sibling, 1)["body"] == sibling, "cleanup pause not confirmed")
+            result["cleanup_fault"] = {"kind": args.cleanup_fault, "injected": True,
+                                       "both_live_before_abort": True, "gate_released": False}
+            raise RuntimeError("injected exercise abort before gate release")
         if args.detect_denial:
             if fault:
                 fail_observer = (observe_then_lose_follower if fault == "follower-exit"
@@ -462,31 +574,21 @@ def exercise(args):
         result["outcome"] = "FAIL_OR_BLOCKED"
     finally:
         try:
-            # Keep still-gated input descriptors open until owned cleanup. If a
-            # failed freeze operation left a paused body, unpause only that
-            # verified incarnation before removal, never release fixture data.
-            for body in bodies.values():
-                info = identity(body["cid"], body["owner"], image)
-                if info["State"]["Paused"]:
-                    require("live" in body and sample(body["cid"], body["owner"], image) == body["live"],
-                            "paused cleanup identity unknown")
-                    run("docker", "unpause", body["cid"], timeout=8)
-                run("docker", "rm", "-f", body["cid"], timeout=15)
-                check(body["owner"].split("-")[-1]+"_inventory_empty",
-                      not run("docker", "ps", "-aq", "--no-trunc", "--filter", "label="+LABEL+"="+body["owner"]))
-            if image:
-                require(fixture.produce.inspect("image", tag)["Id"] == image, "owned image identity changed")
-                run("docker", "image", "rm", tag, timeout=20)
-                check("owned_image_tag_retired", not run("docker", "image", "ls", "-q", "--filter", "reference="+tag))
-            # Cleanup after failure is not a successful retirement proof unless all created identities were known.
-            if result["outcome"] == "PASS":
-                result["retirement"] = "FIXTURE_CONFIRMED_ABSENT"
+            # No fixture data is released in cleanup. Keep remaining gate
+            # descriptors open during all independent retirement attempts.
+            cleanup_fixture(bodies, image, tag, result)
         except Exception as e:
             result["retirement_failure"] = type(e).__name__ + ": " + str(e)[:300]
             result["outcome"] = "RETIREMENT_UNKNOWN"
+            result["retirement"] = "UNKNOWN"
         finally:
-            for fd in fds.values():
-                os.close(fd)
+            for arm, fd in fds.items():
+                try:
+                    os.close(fd)
+                except OSError as e:
+                    result.setdefault("gate_close_failures", {})[arm] = type(e).__name__
+                    result["retirement"] = "UNKNOWN"
+                    result["outcome"] = "RETIREMENT_UNKNOWN"
         with (out/"receipt.json").open("x") as f:
             json.dump(result, f, sort_keys=True, indent=2)
             f.write("\n")
@@ -510,6 +612,8 @@ def main():
                        help="alias for --observer-fault missing-trace")
     extra.add_argument("--observer-fault", choices=("follower-exit", "missing-trace"),
                        help="fixed detector qualification fault, never an arbitrary target")
+    x.add_argument("--cleanup-fault", choices=("identity", "identity-paused"),
+                   help="fixed pre-release abort and deliberate cleanup identity refusal")
     x.add_argument("--checkout", required=True)
     x.add_argument("--run-id", required=True)
     x.add_argument("--run-attempt", required=True)
@@ -522,6 +626,7 @@ def main():
               "optional_modes": ["--detect-denial --freeze-resume", "--detect-denial --missing-trace",
                                  "--detect-denial --observer-fault follower-exit"],
               "composable": "one fixed observer fault may be combined with sibling freeze/resume",
+              "cleanup_fault_modes": ["identity", "identity-paused"],
               "unsupported": ["arbitrary target", "host-wide containment", "remote control", "checkpoint restore", "private CRE"]})
         return 0
     try:
