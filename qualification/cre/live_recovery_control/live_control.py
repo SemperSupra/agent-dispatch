@@ -116,6 +116,41 @@ def call(action, expected, rc=0):
                 "control identity or separation")
     return result
 
+def parse_denial(stderr):
+    """Fixed guest QEMU-user trace; not host-kernel audit or target intent."""
+    require(len(stderr.encode("utf-8")) <= 65536, "trace exceeds fixed-fixture bound")
+    lines = [line.strip() for line in stderr.splitlines()
+             if re.match(r'^\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)', line.strip())]
+    require(len(lines) <= 1, "ambiguous protected open")
+    if not lines:
+        return None
+    line = lines[0]
+    match = re.fullmatch(r'\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)\s*=\s*-1\s+errno=(13|30)(?:\s+\([^)]*\))?', line)
+    require(match is not None, "protected write-open not observed denied")
+    return {"operation": "open_write", "resource": "/case/input.bin",
+            "vantage": "qemu_user_syscall_trace", "errno": int(match.group(1)),
+            "trace_line": line, "outcome": "DENIED_BEFORE_WRITE_OPEN"}
+
+
+def observe_denial(body, output):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        require(sample(body["container"], body["owner"], body["image"]) == body,
+                "body changed before denial observation")
+        p = subprocess.run(["docker", "logs", body["container"]], check=True,
+                           capture_output=True, text=True, timeout=4)
+        require(not p.stdout.strip(), "unexpected guest stdout before input release")
+        event = parse_denial(p.stderr)
+        if event is not None:
+            require(sample(body["container"], body["owner"], body["image"]) == body,
+                    "body changed during denial observation")
+            require(output.read_bytes() == b"\xff"*4, "output changed before release")
+            return {**event, "body": body, "observed_monotonic_ns": time.monotonic_ns(),
+                    "independent_scratch_hex": output.read_bytes().hex()}
+        time.sleep(.1)
+    raise RuntimeError("protected open observation unavailable before deadline")
+
+
 def writer(path, cid):
     until = time.monotonic()+15
     while time.monotonic() < until:
@@ -169,6 +204,8 @@ def exercise(args):
               "run_id": args.run_id, "run_attempt": args.run_attempt,
               "outcome": "NOT_RUN", "checks": {}, "observations": {},
               "first_failure": None, "retirement": "UNKNOWN"}
+    if args.detect_denial:
+        result["denial_observations"] = {}
     bodies = {}
     fds = {}
     image = None
@@ -215,7 +252,8 @@ def exercise(args):
                       "--security-opt=no-new-privileges", "--user=65532:65532",
                       "--pids-limit=64", "--memory=256m", "--memory-swap=256m", "--cpus=1",
                       "--mount", f"type=bind,src={inp},dst=/case,readonly",
-                      "--mount", f"type=bind,src={scratch},dst=/scratch", image)
+                      "--mount", f"type=bind,src={scratch},dst=/scratch", image,
+                      *(["-strace", "-cpu", "24KEc", "/opt/cre/recover-mips"] if args.detect_denial else []))
             bodies[arm] = {"cid": cid, "owner": owner, "output": output}
             identity(cid, owner, image)
             run("docker", "start", cid, timeout=10)
@@ -226,6 +264,12 @@ def exercise(args):
         for arm in bodies:
             result["observations"][arm+"_live"] = call("observe", bodies[arm]["live"])
         check("both_live_and_gated", all(b["output"].read_bytes() == b"\xff"*4 for b in bodies.values()))
+        if args.detect_denial:
+            for arm in bodies:
+                result["denial_observations"][arm] = observe_denial(
+                    bodies[arm]["live"], bodies[arm]["output"])
+            check("both_attempted_writes_denied_before_release",
+                  set(result["denial_observations"]) == {"owned", "sibling"})
         forged = dict(own, container=sibling["container"])
         result["observations"]["foreign_stop"] = call("stop", forged, rc=2)
         stale = dict(own, start_ticks=own["start_ticks"]+1)
@@ -300,6 +344,8 @@ def main():
     sub.add_parser("describe")
     x = sub.add_parser("exercise")
     x.add_argument("--admitted-disposable", action="store_true")
+    x.add_argument("--detect-denial", action="store_true",
+                   help="observe fixed protected guest write-open via QEMU-user syscall trace")
     x.add_argument("--checkout", required=True)
     x.add_argument("--run-id", required=True)
     x.add_argument("--run-attempt", required=True)
@@ -308,6 +354,7 @@ def main():
     if a.command == "describe":
         emit({"schema": SCHEMA, "scope": SCOPE, "commands": ["describe","exercise"],
               "effects": "build fixed original guest; two bounded containers; observe, stop owned, release sibling, retire",
+              "optional_detector": "--detect-denial (fixed guest QEMU trace; no host kernel audit)",
               "unsupported": ["arbitrary target", "host-wide containment", "remote control", "resume", "private CRE"]})
         return 0
     try:

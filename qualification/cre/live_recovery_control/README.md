@@ -32,3 +32,21 @@ recovery, resume, hostile containment or private CRE qualification.
 Live observation is independent of the blocked guest; recorded receipts
 are not live observations after the run. Exit 0: pass; 1: execution or
 retirement failed; 2: admission or control refused/unknown.
+
+## Optional attempted-access detector
+
+Append `--detect-denial` to the same admitted exercise command. It adds
+QEMU-user syscall trace to the unchanged, source-known guest and observes
+the actual denied write-open of the immutable input before either FIFO
+is released. The provider container, image, live PID/start/cgroup and
+scratch bytes are checked before accepting the observation. Missing,
+ambiguous or unexpected results are refused before input release. A
+separate retained observation per body records the guest syscall vantage,
+actual errno, bounded trace line, exact body identity and scratch oracle.
+The ordinary STOP and sibling success/retirement controls still run.
+
+This detects an already-denied attempted access; QEMU tracing is not a
+host-kernel audit, event hold, causal intent inference or additional
+enforcement. It does not broaden permissions. The sibling is a separate
+fresh body, not a restored checkpoint. The two public CI matrix arms
+exercise the original mode and the detector mode separately.
