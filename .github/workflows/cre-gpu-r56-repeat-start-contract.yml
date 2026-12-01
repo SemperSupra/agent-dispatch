@@ -1,0 +1,99 @@
+name: CRE GPU R56 repeat start contract and original PMIC selector behavior
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r56-repeat-start-contract.yml"
+permissions:
+  contents: read
+jobs:
+  source-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin bus core and original PMIC event and receive functions
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r56"
+          mkdir -p "$t/evidence"
+          git rev-parse HEAD > "$t/evidence/executing-source.txt"
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          curl --retry 2 -fsSLo "$t/core.c" "$root/hw/i2c/core.c"
+          curl --retry 2 -fsSLo "$t/pmic.c" "$root/hw/misc/max77xpmic.c"
+          curl --retry 2 -fsSLo "$t/controller.c" "$root/hw/arm/tegra2/apb/i2c/i2c.c"
+          test "$(git hash-object "$t/core.c")" = 4cf30b2c8638d39bb196ea729f4b28016662aac9
+          test "$(git hash-object "$t/pmic.c")" = e146b5b09b7a49496491e2457d9c0b4e6f300680
+          test "$(git hash-object "$t/controller.c")" = b5fd8a72155aeb29d595a9e9cfe25b9f1d2af657
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r56"
+          core=(t/"core.c").read_text();p=(t/"pmic.c").read_text();c=(t/"controller.c").read_text()
+          assert "without releasing the bus" in core and "we shouldn't rescan the bus" in core
+          assert "the caller must do it" in core.lower()
+          assert "sc->event(s, I2C_FINISH);" in core
+          assert "i2c_end_transfer(s->bus);" in c[c.index("static void tegra_i2c_xfer_done"):c.index("static void tegra_i2c_fill_rx")]
+          start=p.index("static uint8_t max77xpmic_recv")
+          end=p.index("static Property max77xpmic_properties",start)
+          fragment=p[start:end]
+          assert "if (event == I2C_START_SEND)" in fragment
+          assert "I2C_FINISH" not in fragment and "I2C_START_RECV" not in fragment
+          (t/"original-pmic.inc").write_text(fragment)
+          (t/"evidence/source-pins.json").write_text(json.dumps({x:hashlib.sha256((t/x).read_bytes()).hexdigest() for x in ("core.c","pmic.c","controller.c","original-pmic.inc")},sort_keys=True,indent=2)+"\n")
+          PY
+      - name: Execute actual unmodified PMIC receive and event functions with synthetic selector
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r56"
+          cat > "$t/fixture.c" <<'C'
+          /* Isolated test of exact original source functions. Synthetic bytes
+           * only, no physical bus, power commands or real register values. */
+          #include <stdint.h>
+          #include <assert.h>
+          #include <stdio.h>
+          typedef struct { int addr; uint8_t regs[128]; } MAX77XPMICState;
+          typedef MAX77XPMICState I2CSlave;
+          enum i2c_event { I2C_START_RECV,I2C_START_SEND,I2C_START_SEND_ASYNC,I2C_FINISH };
+          #define MAX77XPMIC(i) (i)
+          #define qemu_log_mask(...) ((void)0)
+          #include "original-pmic.inc"
+          int main(void) {
+              MAX77XPMICState s={0};
+              s.regs[0x58]=0x42; /* fixture value, not physical identity */
+              assert(max77xpmic_event(&s,I2C_START_SEND)==0 && s.addr==-1);
+              s.addr=0x58; /* synthetic injection of previously selected register */
+              assert(max77xpmic_event(&s,I2C_START_RECV)==0 && s.addr==0x58);
+              assert(max77xpmic_recv(&s)==0x42 && s.addr==0x59);
+              puts("{\"case\":\"repeated_start_selector_preserved\",\"pass\":true}");
+              assert(max77xpmic_event(&s,I2C_START_SEND)==0 && s.addr==-1);
+              s.addr=0x58;
+              assert(max77xpmic_event(&s,I2C_FINISH)==0 && s.addr==0x58);
+              assert(max77xpmic_event(&s,I2C_START_RECV)==0 && s.addr==0x58);
+              assert(max77xpmic_recv(&s)==0x42 && s.addr==0x59);
+              puts("{\"case\":\"stop_start_selector_preserved\",\"pass\":true}");
+              assert(max77xpmic_event(&s,I2C_START_SEND)==0 && s.addr==-1);
+              puts("{\"case\":\"new_write_resets_selector\",\"pass\":true}");
+              return 0;
+          }
+          C
+          gcc -std=gnu11 -O2 -Wall -Wextra "$t/fixture.c" -o "$t/fixture"
+          "$t/fixture" | tee "$t/evidence/cases.jsonl"
+          python3 - <<'PY'
+          import json,os,pathlib
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r56/evidence"
+          rows=[json.loads(l) for l in (e/"cases.jsonl").read_text().splitlines()]
+          assert len(rows)==3 and all(x["pass"] for x in rows)
+          assert {x["case"] for x in rows}=={"repeated_start_selector_preserved","stop_start_selector_preserved","new_write_resets_selector"}
+          r={"schema":"cre.gpu.r56.repeat-start-source-contract/1","cases":rows,"original_pmic_event_and_receive_executed":True,"selector_synthetically_set":True,"original_controller_unconditional_stop":True,"qemu_core_repeated_start_no_rescan":True,"repeat_start_failure_not_proven_for_pmic_selector":True,"native_bus_execution":False,"physical_mmio":False,"driver_initialized":False}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("PMIC_REPEAT_START_CONTRACT",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain isolated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r56-repeat-start-contract
+          path: ${{ runner.temp }}/r56/evidence/
+          retention-days: 7
+          if-no-files-found: warn
