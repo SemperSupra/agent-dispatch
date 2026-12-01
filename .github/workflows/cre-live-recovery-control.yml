@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, detector, freeze, follower_exit, missing_trace, freeze_follower_exit, freeze_missing_trace]
+        mode: [plain, detector, freeze, follower_exit, missing_trace, freeze_follower_exit, freeze_missing_trace, cleanup_identity, cleanup_identity_paused]
     env:
       CRE_DETECTOR_MODE: ${{ matrix.mode }}
       GOTOOLCHAIN: local
@@ -52,6 +52,8 @@ jobs:
             missing_trace) args+=(--detect-denial --missing-trace);;
             freeze_follower_exit) args+=(--detect-denial --freeze-resume --observer-fault follower-exit);;
             freeze_missing_trace) args+=(--detect-denial --freeze-resume --observer-fault missing-trace);;
+            cleanup_identity) args+=(--cleanup-fault identity);;
+            cleanup_identity_paused) args+=(--cleanup-fault identity-paused);;
             *) exit 2;;
           esac
           python3 "$op" describe
@@ -72,6 +74,60 @@ jobs:
           PY
           if python3 "$op" exercise "${args[@]}"; then exit 1; else test "$?" -eq 2; fi
           test ! -e "$target"
+          if [[ "$CRE_DETECTOR_MODE" == cleanup_* ]]; then
+            if python3 "$op" exercise --admitted-disposable "${args[@]}"; then exit 1; else test "$?" -eq 1; fi
+            python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"cre-live-recovery-r15"
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["outcome"]=="FAIL_OR_BLOCKED"
+          assert r["first_failure"]=="RuntimeError: injected exercise abort before gate release"
+          assert r["retirement"]=="FIXTURE_CONFIRMED_ABSENT"
+          assert r["checkout"]==os.environ["GITHUB_SHA"]
+          assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
+          mode=os.environ["CRE_DETECTOR_MODE"]
+          paused=mode=="cleanup_identity_paused"
+          assert r["cleanup_fault"]=={"kind":"identity-paused" if paused else "identity","injected":True,"both_live_before_abort":True,"gate_released":False}
+          assert r["checks"]["both_live_and_gated"] and r["checks"]["distinct_bodies"]
+          assert "release_sibling_gate" not in r["checks"] and "sibling_recovered_bytes" not in r["checks"]
+          assert "retirement_failure" not in r and "gate_close_failures" not in r
+          c=r["cleanup_observations"]
+          a=c["attempts"]
+          assert [(x["arm"],x["outcome"]) for x in a]==[("owned","REFUSED_INJECTED"),("sibling","CONFIRMED_ABSENT"),("owned","CONFIRMED_ABSENT")]
+          assert a[0]["remove_ack"] is False and a[0]["reason"]=="fixture ownership or image mismatch"
+          assert a[0]["container"]==a[2]["container"]!=a[1]["container"]
+          assert a[0]["owner"]==a[2]["owner"]!=a[1]["owner"]
+          assert a[1].get("paused_before",False)==paused and a[1].get("thawed",False)==paused
+          assert a[2].get("paused_before",False) is False
+          if paused:
+              assert r["observations"]["cleanup_pause"]["outcome"]=="PAUSE_ACK"
+          for rec in a[1:]:
+              arm=rec["arm"]
+              body=r["observations"][arm+"_live"]["body"]
+              assert rec["container"]==body["container"] and rec["owner"]==body["owner"]
+              assert rec["remove_ack"] and rec["inventory_empty"] and rec["process_cgroup_retired"]
+              assert rec["cgroup_after"] in ("EMPTY","ABSENT_AT_OBSERVED_PATH")
+              assert rec["scratch_hex"]=="ffffffff"
+              assert (p/arm/"scratch"/"result.bin").read_bytes()==bytes([255])*4
+              assert r["checks"][arm+"_inventory_empty"]
+              assert re.fullmatch(r"[a-f0-9]{32}-(owned|sibling)",rec["owner"])
+              assert not subprocess.check_output(["docker","ps","-aq","--no-trunc","--filter","label=cre.live-recovery.owner="+rec["owner"]],text=True).strip()
+              cg=pathlib.Path(body["cgroup"])
+              if cg.exists():
+                  assert "populated 0" in (cg/"cgroup.events").read_text().splitlines()
+              try:
+                  ticks=int((pathlib.Path("/proc")/str(body["pid"])/"stat").read_text().rsplit(")",1)[1].split()[19])
+              except FileNotFoundError:
+                  pass
+              else:
+                  assert ticks!=body["start_ticks"]
+          assert c["image"]=="TAG_CONFIRMED_ABSENT" and r["checks"]["owned_image_tag_retired"]
+          assert re.fullmatch(r"cre-live-recovery:[a-f0-9]{32}",c["image_tag"])
+          assert not subprocess.check_output(["docker","image","ls","-q","--filter","reference="+c["image_tag"]],text=True).strip()
+          print("INDEPENDENT_RETIREMENT_FAULT_AUDIT_PASS",mode)
+          PY
+            exit 0
+          fi
           python3 "$op" exercise --admitted-disposable "${args[@]}"
           python3 - <<'PY'
           import json, os, pathlib
@@ -141,6 +197,10 @@ jobs:
           else:
               assert "observer_fault" not in r
           assert "missing_observation" not in r
+          c=r["cleanup_observations"]
+          assert [(x["arm"],x["outcome"]) for x in c["attempts"]]==[("owned","CONFIRMED_ABSENT"),("sibling","CONFIRMED_ABSENT")]
+          assert c["image"]=="TAG_CONFIRMED_ABSENT"
+          assert all(x["inventory_empty"] and x["process_cgroup_retired"] and x["remove_ack"] for x in c["attempts"])
           assert r["first_failure"] is None
           print("LIVE_RECOVERY_INDEPENDENT_AUDIT_PASS",len(expected))
           PY
