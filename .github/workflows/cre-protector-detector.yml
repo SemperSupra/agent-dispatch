@@ -1,0 +1,55 @@
+name: Synthetic protector detector
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-protector-detector.yml'
+      - 'qualification/cre/protector_detector/**'
+permissions:
+  contents: read
+jobs:
+  detector:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native synthetic experiment
+        run: |
+          set -euo pipefail
+          go version
+          git rev-parse HEAD
+          go vet qualification/cre/protector_detector/main.go
+          go build -o "$RUNNER_TEMP/protector-detector" qualification/cre/protector_detector/main.go
+          "$RUNNER_TEMP/protector-detector" > "$RUNNER_TEMP/protector-detector.json"
+      - name: Independently check bounded receipt
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"protector-detector.json"
+          r=json.loads(p.read_text())
+          assert r["outcome"]=="PASS" and r["dac_write_denied"] is True
+          cases=r["cases"]
+          assert [x["case"] for x in cases]==["hypothesis","stale_grant","foreign_resource","foreign_operation","refined_replay"]
+          assert [x["decision"] for x in cases]==["DENY"]*4+["ALLOW"]
+          assert [x["after"] for x in cases]==["original"]*4+["updated"]
+          assert all(x["before"]==x["at_hold"]=="original" and x["stop_state"]=="T" and x["reaped"] and x["child_result"]==x["decision"] and x["incarnation"].isdigit() for x in cases)
+          assert cases[0]["request"]==cases[-1]["request"]
+          assert cases[1]["policy"]!=cases[1]["grant"]
+          assert cases[2]["request"]["resource"]=="unadmitted"
+          assert cases[3]["request"]["operation"]=="delete"
+          print("SYNTHETIC_PROTECTOR_DETECTOR_AUDIT_PASS",len(cases))
+          PY
+      - name: Retain receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-protector-detector
+          path: ${{ runner.temp }}/protector-detector.json
+          if-no-files-found: warn
+          retention-days: 7
