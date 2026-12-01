@@ -1,0 +1,197 @@
+name: Adaptive interrupt witness replay
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/adaptive-interrupt-witness-replay.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Materialize exact public synthetic native archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15453748810/zip" -o native.zip
+          echo 'cb7de72ec4e64db09dc1cf3bde2d2a4b1e85cbe3fe619691bda9a85cc07dd83f  native.zip' | sha256sum -c
+      - name: Compare fixed and adaptive witness selection on native replay
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          # SPDX-License-Identifier: MIT
+          # Original offline experiment; no device operations or external authority.
+          import json, pathlib, struct, time, zipfile
+          RUN=46580358441
+          CASES={
+              'bus0':(0,1,513,'DELIVERED'),
+              'bus1':(32,3,515,'DELIVERED'),
+              'bus1-repeat':(32,3,515,'DELIVERED'),
+              'arb-off':(0,1,513,'ARBITER_BLOCK'),
+              'pdc-off':(0,1,513,'PDC_BLOCK'),
+              'gic-off':(0,1,513,'GIC_BLOCK'),
+          }
+          def unique(pairs):
+              out={}
+              for k,v in pairs:
+                  if k in out: raise ValueError('duplicate JSON key')
+                  out[k]=v
+              return out
+          def load(raw):
+              return json.loads(raw,object_pairs_hook=unique)
+          def qtest_pairs(events):
+              pending=None; pairs=[]
+              assert isinstance(events,list) and len(events)<=2000
+              for i,e in enumerate(events,1):
+                  assert type(e['seq']) is int and e['seq']==i
+                  if e['channel']!='qtest': continue
+                  v=e['message']
+                  assert isinstance(v,str) and len(v)<=4096
+                  if e['direction']=='send':
+                      assert pending is None
+                      pending=(i,v.split())
+                  elif e['direction']=='recv':
+                      if v.startswith('IRQ '): continue
+                      assert pending is not None and v.split()[0]=='OK'
+                      pairs.append((pending[0],pending[1],v.split()[1:]))
+                      pending=None
+                  else: raise ValueError('invalid direction')
+              assert pending is None
+              return pairs
+          def read_bit(pairs,addr,mask,before=True):
+              hits=[]
+              pulse=False
+              for seq,cmd,reply in pairs:
+                  if cmd[0]=='set_irq_in': pulse=True
+                  if cmd[0]=='readl' and int(cmd[1],16)==addr and (not pulse)==before:
+                      assert len(reply)==1
+                      hits.append((seq,bool(int(reply[0],16)&mask)))
+              assert hits
+              if before: assert len(hits)==1
+              return hits[0]
+          def record(name,subject,seq,value):
+              return {'name':name,'run':RUN,'subject':subject,'epoch':1,'seq':seq,'value':value}
+          def project(z,name):
+              apid,pin,irq,expected=CASES[name]
+              events=load(z.read(name+'.qmp-qtest.json'))
+              pairs=qtest_pairs(events)
+              pre=struct.unpack('<16Q',z.read(name+'.before.bin'))
+              post=struct.unpack('<16Q',z.read(name+'.after.bin'))
+              assert pre[13]==0x5244544557444341 and pre[0]==0 and pre[9]==0
+              assert post[0]==0x5244544549525131 and post[1]==8 and post[3]==irq
+              assert post[9] in (0,1)
+              if post[9]: assert post[8]==irq
+              pulses=[(s,c) for s,c,_ in pairs if c[0]=='set_irq_in']
+              assert [int(c[-1]) for _,c in pulses]==[0,1,0]
+              assert all(int(c[-2])==apid for _,c in pulses)
+              mask=1<<(irq%32)
+              arb=read_bit(pairs,0x0c500100+0x1000*apid,1)
+              pdc=read_bit(pairs,0x0b220010+4*(pin//32),1<<(pin%32))
+              gic=read_bit(pairs,0x17200100+4*(irq//32),mask)
+              pending=read_bit(pairs,0x17200200+4*(irq//32),mask,False)
+              assert pending[0]>pulses[-1][0]
+              release=[s for s,c,_ in pairs if c[0]=='writeq' and int(c[1],16)==0x40400070]
+              assert len(release)==1 and pending[0]<release[0]
+              return [record(n,name,s,v) for n,(s,v) in [
+                  ('arb',arb),('pdc',pdc),('gic',gic),('pending',pending),
+                  ('count',(len(events)+1,post[9]))]]
+          def evaluate(records,subject,policy):
+              requests=[]
+              def get(name):
+                  requests.append(name)
+                  hits=[r for r in records if r['name']==name]
+                  if len(hits)!=1:return None
+                  r=hits[0]
+                  if r['subject']!=subject or r['run']!=RUN or r['epoch']!=1:return None
+                  if type(r['seq']) is not int or r['seq']<=0:return None
+                  v=r['value']
+                  if name=='count':return v if type(v) is int and v in (0,1) else None
+                  return v if type(v) is bool else None
+              count,pending=get('count'),get('pending')
+              def result(verdict):
+                  return {'verdict':verdict,'requests':requests,
+                          'upstream_reads':sum(k in ('arb','pdc','gic') for k in requests)}
+              if count is None or pending is None or (count==1 and not pending):
+                  return result('UNKNOWN')
+              if policy=='downstream':
+                  return result('DELIVERED' if count==1 else 'UNKNOWN')
+              if policy=='full':
+                  arb,pdc,gic=get('arb'),get('pdc'),get('gic')
+                  if None in (arb,pdc,gic):return result('UNKNOWN')
+                  if pending!=(arb and pdc) or bool(count)!=(arb and pdc and gic):
+                      return result('UNKNOWN')
+                  return result('DELIVERED' if count else
+                                'ARBITER_BLOCK' if not arb else
+                                'PDC_BLOCK' if not pdc else 'GIC_BLOCK')
+              assert policy=='adaptive'
+              if count==1:return result('DELIVERED')
+              if pending:
+                  gic=get('gic')
+                  return result('GIC_BLOCK' if gic is False else 'UNKNOWN')
+              arb=get('arb')
+              if arb is None:return result('UNKNOWN')
+              if not arb:return result('ARBITER_BLOCK')
+              pdc=get('pdc')
+              return result('PDC_BLOCK' if pdc is False else 'UNKNOWN')
+          t=time.monotonic_ns()
+          with zipfile.ZipFile('native.zip') as z:
+              members=z.infolist()
+              assert len(members)==54 and len({m.filename for m in members})==54
+              assert sum(m.file_size for m in members)<=8*1024*1024
+              assert z.testzip() is None
+              rows=[]
+              for name,case in CASES.items():
+                  expected=case[-1]
+                  records=project(z,name)
+                  arms={p:evaluate(records,name,p) for p in ('downstream','full','adaptive')}
+                  assert arms['full']['verdict']==arms['adaptive']['verdict']==expected,(name,arms)
+                  assert arms['downstream']['verdict']==('DELIVERED' if expected=='DELIVERED' else 'UNKNOWN')
+                  rows.append({'case':name,'records':records,'expected':expected,'arms':arms})
+          # Intentional replay faults, not native observer failures.
+          base=next(r['records'] for r in rows if r['case']=='pdc-off')
+          def change(name,**changes):
+              return [{**r,**changes} if r['name']==name else dict(r) for r in base]
+          negatives=[
+              ('missing-required',[r for r in base if r['name']!='pdc']),
+              ('duplicate-required',base+[next(r for r in base if r['name']=='pdc')]),
+              ('foreign-case',change('pdc',subject='bus0')),
+              ('foreign-run',change('pdc',run=0)),
+              ('stale-epoch',change('pdc',epoch=0)),
+              ('invalid-sequence',change('pdc',seq=0)),
+              ('invalid-type',change('pdc',value=0)),
+              ('contradictory-chain',change('pdc',value=True)),
+              ('missing-downstream',[r for r in base if r['name']!='count']),
+              ('contradictory-delivery',change('count',value=1)),
+          ]
+          controls=[]
+          for name,records in negatives:
+              verdict=evaluate(records,'pdc-off','adaptive')['verdict']
+              assert verdict=='UNKNOWN',(name,verdict)
+              controls.append({'control':name,'verdict':verdict})
+          totals={p:{'resolved':sum(r['arms'][p]['verdict']!='UNKNOWN' for r in rows),
+                     'upstream_reads':sum(r['arms'][p]['upstream_reads'] for r in rows),
+                     'all_reads':sum(len(r['arms'][p]['requests']) for r in rows)}
+                  for p in ('downstream','full','adaptive')}
+          assert totals=={'downstream':{'resolved':3,'upstream_reads':0,'all_reads':12},
+                          'full':{'resolved':6,'upstream_reads':18,'all_reads':30},
+                          'adaptive':{'resolved':6,'upstream_reads':4,'all_reads':16}},totals
+          receipt={'schema':'synthetic.interrupt.witness.replay/1','source_run':RUN,
+                   'source_artifact':15453748810,
+                   'source_sha256':'cb7de72ec4e64db09dc1cf3bde2d2a4b1e85cbe3fe619691bda9a85cc07dd83f',
+                   'scope':'Offline selection replay of six already-captured native synthetic cases. Counts are requested projected witnesses, NOT actual sensor acquisition, CPU, timing, security, independent physical truth or generic causal proof. DELIVERED is observed guest effect, not full gate verification. BLOCK labels are first observed blocking gate under the pinned fixture chain; unrequested gates are not qualified. Epoch is a fixture projection, not authenticated incarnation.',
+                   'rows':rows,'negative_controls':controls,'totals':totals,
+                   'elapsed_ns':time.monotonic_ns()-t}
+          pathlib.Path('out/receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print(json.dumps(totals,sort_keys=True));print('negative controls',len(controls))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: adaptive-interrupt-witness-replay
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
