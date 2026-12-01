@@ -1,4 +1,4 @@
-name: ARM64 kernel configuration bakeoff R05
+name: ARM64 kernel configuration bakeoff R06 corrective
 on:
   pull_request:
     paths:
@@ -91,6 +91,22 @@ jobs:
           git -C upstream diff -- kernel/sched/autogroup.c kernel/sched/core.c kernel/sched/sched.h drivers/clk/qcom/Makefile > out/compat.patch
           test -s out/compat.patch
           fi
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('upstream/drivers/tty/serial/Makefile')
+          s=p.read_text()
+          anchor='CFLAGS_msm_geni_serial.o := -D__DISABLE_TRACE_MMIO__'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,anchor+' -I$(src)'))
+          p=Path('upstream/drivers/thermal/thermal_core.c')
+          s=p.read_text()
+          anchor='#include <../base/base.h>'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,'#include "../base/base.h"'))
+          PY
+          git -C upstream diff --check
+          git -C upstream diff > out/compat.patch
+          test -s out/compat.patch
           if [ "$ROLE" = minimal ]; then
             printf '%s\n' 'Minimal generic configuration with previous recorded compatibility patches and actual Android thermal vendor hooks; not stock.' > out/source-scope.txt
             make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
