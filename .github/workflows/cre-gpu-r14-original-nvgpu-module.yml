@@ -1,0 +1,125 @@
+name: CRE GPU R14 source-built original ARM64 nvgpu module and matching kernel
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r14-original-nvgpu-module.yml"
+permissions:
+  contents: read
+jobs:
+  original-nvgpu-module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      L4T_REV: 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+      BOARD_DTS: nvidia/platform/t210/porg/kernel-dts/tegra210-p3448-0000-p3449-0000-b00.dts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install same cross toolchain family as prior source-built kernel
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r14/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r14/evidence/executing-source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu make bc bison flex pkg-config libssl-dev libelf-dev device-tree-compiler kmod
+          aarch64-linux-gnu-gcc --version > "$RUNNER_TEMP/r14/evidence/compiler-version.txt"
+          cat /etc/os-release > "$RUNNER_TEMP/r14/evidence/os-release.txt"
+      - name: Fetch and verify exact original public GPL kernel and integrated GPU source
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r14/kernel"
+          mkdir -p "$donor"
+          git init -q "$donor"
+          git -C "$donor" remote add origin https://github.com/OE4T/linux-tegra-4.9.git
+          git -C "$donor" fetch --depth=1 origin "$L4T_REV"
+          git -C "$donor" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$donor" rev-parse HEAD)" = "$L4T_REV"
+          test "$(git -C "$donor" hash-object arch/arm64/configs/tegra_defconfig)" = 8ab7fb986833b1229034ac4cb6dd77c80b13c3eb
+          test "$(git -C "$donor" hash-object "$BOARD_DTS")" = 217c07baff59f95cedbff864188513a624547935
+          test "$(git -C "$donor" hash-object nvidia/nvgpu/drivers/gpu/nvgpu/Makefile)" = 8c5b92e1cee583b1633d37f9d00eae8a80279cc5
+          test "$(git -C "$donor" hash-object nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c)" = ac62105bd2b6aecd898e943b05870995a14f0625
+          grep -F 'MODULE_LICENSE("GPL v2")' "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/os/linux/module.c"
+          grep -F 'obj-$(CONFIG_GK20A) := nvgpu.o' "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/Makefile"
+          git -C "$donor" rev-parse HEAD > "$RUNNER_TEMP/r14/evidence/l4t-source-commit.txt"
+          cp "$donor/COPYING" "$RUNNER_TEMP/r14/evidence/GPL-COPYING"
+          printf '%s\n' "https://github.com/OE4T/linux-tegra-4.9/tree/$L4T_REV" > "$RUNNER_TEMP/r14/evidence/corresponding-source.txt"
+      - name: Build authentic matching Image DTB and integrated kernel modules
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r14/kernel"
+          evidence="$RUNNER_TEMP/r14/evidence"
+          make -C "$donor" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- tegra_defconfig 2>&1 | tee "$evidence/defconfig.log"
+          grep -Fx CONFIG_GK20A=m "$donor/.config"
+          cp "$donor/.config" "$evidence/kernel.config"
+          make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" Image dtbs 2>&1 | tee "$evidence/kernel-build.log"
+          make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" modules 2>&1 | tee "$evidence/modules-build.log"
+          make -s -C "$donor" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease > "$evidence/kernel-release.txt"
+          module="$donor/drivers/gpu/nvgpu/nvgpu.ko"
+          echo "KBUILD_OUTPUT_MODULE=$module"
+          find "$donor" -type f -name nvgpu.ko -print > "$evidence/module-candidates.txt"
+          test "$(wc -l < "$evidence/module-candidates.txt")" -eq 1
+          test -s "$module"
+          test "$(cat "$evidence/module-candidates.txt")" = "$module"
+          test -s "$donor/Module.symvers"
+          test -s "$donor/vmlinux"
+          test -s "$donor/System.map"
+          sha256sum "$donor/vmlinux" "$donor/arch/arm64/boot/Image" > "$evidence/linked-kernel-hashes.txt"
+          cp "$donor/System.map" "$evidence/System.map"
+          aarch64-linux-gnu-objdump -d --disassemble=alloc_init_pmd "$donor/vmlinux" > "$evidence/alloc_init_pmd-disassembly.txt"
+          aarch64-linux-gnu-readelf -n "$donor/vmlinux" > "$evidence/vmlinux-notes.txt"
+          echo "KBUILD_MODULE_AND_KERNEL_OUTPUTS_LOCATED"
+          dtb="$(find "$donor" -type f -name tegra210-p3448-0000-p3449-0000-b00.dtb -print | sort | head -n1)"
+          test -s "$dtb"
+          mkdir -p "$evidence/payload"
+          cp "$donor/arch/arm64/boot/Image" "$evidence/payload/Image"
+          cp "$dtb" "$evidence/payload/board.dtb"
+          cp "$module" "$evidence/payload/nvgpu.ko"
+          cp "$donor/Module.symvers" "$evidence/Module.symvers"
+          modinfo "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-modinfo.txt"
+          modinfo -F vermagic "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-vermagic.txt"
+          modinfo -F depends "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-depends.txt"
+          aarch64-linux-gnu-readelf -h "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-elf-header.txt"
+          aarch64-linux-gnu-nm "$evidence/payload/nvgpu.ko" > "$evidence/nvgpu-symbols.txt"
+      - name: Independently verify matched build artifacts and refuse wrong identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,struct
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r14/evidence"
+          def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          image,dtb,mod=[e/"payload"/x for x in ("Image","board.dtb","nvgpu.ko")]
+          a,b,c=[p.read_bytes() for p in (image,dtb,mod)]
+          assert a[0x38:0x3c]==b"ARM\x64"
+          assert b[:4]==bytes.fromhex("d00dfeed")
+          assert b"nvidia,p3449-0000-b00+p3448-0000-b00" in b
+          assert c[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",c,18)[0]==183
+          assert struct.unpack_from("<H",c,16)[0]==1
+          release=(e/"kernel-release.txt").read_text().strip()
+          assert release.startswith("4.9.")
+          assert (e/"nvgpu-vermagic.txt").read_text().split()[0]==release
+          assert "CONFIG_GK20A=m" in (e/"kernel.config").read_text().splitlines()
+          assert "gk20a_probe" in (e/"nvgpu-symbols.txt").read_text()
+          assert "license:" in (e/"nvgpu-modinfo.txt").read_text()
+          assert "alloc_init_pmd" in (e/"alloc_init_pmd-disassembly.txt").read_text()
+          assert sha(image) in (e/"linked-kernel-hashes.txt").read_text()
+          files={p.name:{"sha256":sha(p),"bytes":p.stat().st_size} for p in (image,dtb,mod)}
+          def verify_module(data,expected):
+              if hashlib.sha256(data).hexdigest()!=expected:
+                  raise ValueError("module identity mismatch")
+          verify_module(c,files["nvgpu.ko"]["sha256"])
+          try: verify_module(c+b"\x00",files["nvgpu.ko"]["sha256"])
+          except ValueError: pass
+          else: raise AssertionError("altered module accepted")
+          result={"schema":"cre.gpu.r14.source-built-kernel-module/1","source_revision":os.environ["L4T_REV"],"kernel_release":release,"files":files,"matching_build":True,"module_loaded":False,"driver_initialized":False,"silicon_equivalence":False}
+          (e/"receipt.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("ORIGINAL_GPL_ARM64_NVGPU_MODULE_BUILD_VERIFIED",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain GPL build artifacts or first failure (no proprietary firmware)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          path: ${{ runner.temp }}/r14/evidence/
+          retention-days: 7
+          if-no-files-found: warn
