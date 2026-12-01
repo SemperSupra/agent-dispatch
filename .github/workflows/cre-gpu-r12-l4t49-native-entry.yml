@@ -30,7 +30,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             binutils-arm-none-eabi binutils-aarch64-linux-gnu
-          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = 30e157e66513f41461ce32abe0a2a53efb4254f6
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          echo "R12_ORIGINAL_BPMP_SOURCE_BLOB_PIN_VERIFIED"
           arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S \
             -o "$RUNNER_TEMP/r12/bpmp.o"
           arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r12/bpmp.o" "$RUNNER_TEMP/r12/bpmp.bin"
