@@ -1,0 +1,102 @@
+name: Public SDK dependency metadata resolution R03
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ncs-dependency-lock-r03.yml'
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and verify exact manifest bytes
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/nrfconnect/sdk-nrf/f0b8ad4c737745efc407b294d99fbc2279ea09a1/west.yml -o out/ncs-west.yml
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/nrfconnect/sdk-zephyr/9133dab6b066f9d43a04aa6f645473f499d97522/west.yml -o out/zephyr-west.yml
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/BabbleSim/bsim_west/a88d3353451387ca490a6a7f7c478a90c4ee05b7/west.yml -o out/bsim-west.yml
+          test "$(git hash-object out/ncs-west.yml)" = c9003d98e47cbabacc15840adcb1adc1ba4ada4a
+          test "$(git hash-object out/zephyr-west.yml)" = 5d58a6aed2095881ae5ec89b60bb5f5ed81ae7a0
+          test "$(git hash-object out/bsim-west.yml)" = db20842873d047ffe00481cab658cd88310889d1
+          python3 -c 'import yaml;print(yaml.__version__)' > out/parser-version.txt
+      - name: Inventory dependency projections and verify public commit metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import concurrent.futures,hashlib,json,os,pathlib,re,urllib.parse,urllib.request,urllib.error,yaml
+          o=pathlib.Path('out')
+          docs={k:yaml.safe_load((o/(k+'-west.yml')).read_text())['manifest'] for k in ('ncs','zephyr','bsim')}
+          n=docs['ncs'];z=docs['zephyr'];b=docs['bsim']
+          assert n['self']['path']=='nrf'
+          root={p['name']:p for p in n['projects']}
+          assert root['zephyr']['revision']=='ncs-v3.4.2'
+          assert root['bsim']['revision']=='a88d3353451387ca490a6a7f7c478a90c4ee05b7'
+          allow=set(root['zephyr']['import']['name-allowlist'])
+          assert allow<={p['name'] for p in z['projects']}
+          # Scope is an explicit metadata projection, not full west installation.
+          disabled=set()
+          for f in z.get('group-filter',[])+b.get('group-filter',[])+n.get('group-filter',[]):
+              if f[0]=='-':disabled.add(f[1:])
+              elif f[0]=='+':disabled.discard(f[1:])
+              else:raise ValueError(f)
+          rows=[]
+          for kind,manifest in docs.items():
+              remotes={r['name']:r['url-base'] for r in manifest.get('remotes',[])}
+              defaults=manifest.get('defaults',{})
+              for p in manifest['projects']:
+                  name=p['name']
+                  if kind=='zephyr' and name not in allow:continue
+                  if kind!='ncs' and name in root:continue
+                  url=p.get('url') or remotes[p.get('remote',defaults.get('remote'))].rstrip('/')+'/'+p.get('repo-path',name)
+                  path=p.get('path',name)
+                  if kind=='bsim':path=root['bsim']['import']['path-prefix']+'/'+path
+                  groups=p.get('groups',[])
+                  active=not groups or any(g not in disabled for g in groups)
+                  blocked=any(g in ('dragoon','doc-internal','find-my','libmodem','bsec') for g in groups)
+                  row={'manifest':kind,'name':name,'path':path,'url':url,'declared_revision':str(p.get('revision',defaults.get('revision','master'))),'groups':groups,'default_active_projection':active and not blocked,'restricted_or_internal_hold':blocked,'submodules':p.get('submodules',False),'nested_import':p.get('import',False)}
+                  rows.append(row)
+          assert len({r['name'] for r in rows})==len(rows)
+          assert len({r['path'] for r in rows})==len(rows)
+          # Only public GitHub commit metadata, never fetch SDK source, binaries or internal groups.
+          def resolve(r):
+              if r['restricted_or_internal_hold']:
+                  return {'status':'HELD_RESTRICTED_OR_INTERNAL'}
+              m=re.fullmatch(r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?',r['url'])
+              if not m:return {'status':'HELD_NON_GITHUB_REFERENCE'}
+              repo=m.group(1)
+              rev=r['declared_revision']
+              url='https://api.github.com/repos/'+repo+'/commits/'+urllib.parse.quote(rev,safe='')
+              try:
+                  request=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+os.environ['GH_TOKEN'],'User-Agent':'public-source-metadata-audit/1'})
+                  with urllib.request.urlopen(request,timeout=20) as f:
+                      v=json.load(f)
+                  sha=v['sha'];tree=v['commit']['tree']['sha']
+                  assert re.fullmatch('[a-f0-9]{40}',sha) and re.fullmatch('[a-f0-9]{40}',tree)
+                  if re.fullmatch('[a-f0-9]{40}',rev):assert sha==rev
+                  return {'status':'VERIFIED_PUBLIC_COMMIT_METADATA','exact_commit':sha,'tree':tree}
+              except urllib.error.HTTPError as e:return {'status':'UNRESOLVED_HTTP','http_status':e.code}
+              except Exception as e:return {'status':'UNRESOLVED','error_type':type(e).__name__}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+              for row,res in zip(rows,pool.map(resolve,rows)):row.update(res)
+          by_name={r['name']:r for r in rows}
+          expected={'zephyr':'9133dab6b066f9d43a04aa6f645473f499d97522','hal_nordic':'2a63cca4ebae128e77b02d735525645b701b1ebf','nrf_hw_models':'158b9710d6e10c57b2c623f8f4178f0bbc85c23f','bsim':'a88d3353451387ca490a6a7f7c478a90c4ee05b7'}
+          for k,v in expected.items():assert by_name[k].get('exact_commit')==v,(k,by_name[k])
+          for r in rows:
+              if r['restricted_or_internal_hold']:assert r['status']=='HELD_RESTRICTED_OR_INTERNAL'
+          counts={}
+          for r in rows:counts[r['status']]=counts.get(r['status'],0)+1
+          result={'root_commit':'f0b8ad4c737745efc407b294d99fbc2279ea09a1','manifest_hashes':{k:hashlib.sha256((o/(k+'-west.yml')).read_bytes()).hexdigest() for k in docs},'disabled_groups_projection':sorted(disabled),'rows':rows,'counts':counts,'scope':'Three exact root/import manifest metadata projections. No dependency source or binaries hydrated, no license or product clearance. Group filters interpreted for these observed manifests, nested imports and submodules remain unexpanded. Optional simulation group references retained separately from default active selection.'}
+          (o/'dependency-inventory.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({'counts':counts,'active':sum(r['default_active_projection'] for r in rows),'active_verified':sum(r['default_active_projection'] and r['status']=='VERIFIED_PUBLIC_COMMIT_METADATA' for r in rows),'core_pins':{k:by_name[k]['exact_commit'] for k in expected}},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-sdk-dependency-metadata-r03
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
