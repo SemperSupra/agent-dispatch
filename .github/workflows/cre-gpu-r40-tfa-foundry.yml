@@ -1,0 +1,99 @@
+name: CRE GPU R40 historical TF-A monitors existing Foundry adoption
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r40-tfa-foundry.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-content-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact previously built v2.8 source monitor and ELF
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r31-source-built-t210-bl31
+          run-id: 46646007978
+          github-token: ${{ github.token }}
+          path: v28
+      - name: Hydrate exact previously built v2.7 source monitor and ELF
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r36-source-built-v27-t210-bl31
+          run-id: 46648539350
+          github-token: ${{ github.token }}
+          path: v27
+      - name: Reuse immutable existing source-adoption adapter
+        uses: actions/checkout@v4
+        with:
+          ref: b898d61af35c840c8ce5959e915422f14f029413
+          path: adapter-source
+          persist-credentials: false
+      - name: Acquire exact existing public Foundry CLI
+        uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/model-artifact-foundry
+          ref: 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          path: foundry
+          persist-credentials: false
+      - name: Independently adopt exact already-verified historical TF-A monitor and ELF pairs
+        run: |
+          set -euo pipefail
+          test "$(git -C adapter-source rev-parse HEAD)" = b898d61af35c840c8ce5959e915422f14f029413
+          test "$(git hash-object adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py)" = a5d8ebdaa2d4bd2cd87572f39440121ff60eb98f
+          test "$(git -C foundry rev-parse HEAD)" = 6bc5750dcd947cbbf8b3a11e80afbabd81c19ed6
+          test "$(git hash-object foundry/tools/adopt_local_artifact.py)" = edcf527f567759f03725af2db86a0b8d00702418
+          mkdir -p "$RUNNER_TEMP/r40/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r40/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,importlib.util,json,os,pathlib,sys
+          spec=importlib.util.spec_from_file_location("existing_adapter","adapter-source/qualification/cre_jfl_r8/maf_local_adoption.py")
+          a=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(a)
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r40/evidence"
+          versions={
+              "v28":("9881bb93a3bc0a3ea37e9f093e09ab4b360a9e48",46646007978,15487892627,{"bl31.bin":(74695,"8f1feefefddb8e1f88de83543141e2c5bba836d84a545afbf1046ed56bd262e3"),"bl31.elf":(808352,"14a6c80469175f76c4ed4ec4bd01cedde316014cbabfab2d5c78b5d4bceac624")}),
+              "v27":("35f4c7295bafeb32c8bcbdfb6a3f2e74a57e732b",46648539350,15489895577,{"bl31.bin":(82887,"f33518076d631a8170640a6c0d746ffb01ea5405977cccd83d19eadfcab1adbe"),"bl31.elf":(816064,"2ac5cb3eadde0688c1f60ed08631208c0f3a0782d2e41583f5a12a52c7ce8b86")})
+          }
+          records={}
+          for version,(rev,run,artifact,files) in versions.items():
+              p=pathlib.Path(version)
+              r=json.loads((p/"receipt.json").read_text())
+              assert r["source_revision"]==rev and r["target_soc"]=="t210" and r["spd"]=="none"
+              assert not r["source_modified"] and not r["stock_nvidia_tos"]
+              assert "BSD-3-Clause" in (p/"upstream-license.rst").read_text()
+              for name,(size,digest) in files.items():
+                  assert r["files"][name]=={"bytes":size,"sha256":digest}
+                  kind=version+"-"+name
+                  logical="firmware/tfa/tegra210/"+version+"/sourcebuilt-"+name
+                  a.INPUTS[kind]={"logical_id":logical,"source_repository":"ARM-software/arm-trusted-firmware","source_revision":rev,"filename":name,"sha256":digest,"size":size,"source_run_id":run,"license":"TF-A BSD-3-Clause project license; other component terms retained in source; no automatic publication approval","license_ref":"https://github.com/ARM-software/arm-trusted-firmware/blob/"+rev+"/docs/license.rst"}
+                  sys.argv=["existing-adapter","--kind",kind,"--input",str(p/"payload"),"--foundry","foundry","--out",str(e/kind)]
+                  a.main()
+                  rec=json.loads((e/kind/"maf-identity.json").read_text())
+                  identity=json.loads((e/kind/"foundry-adoption.json").read_text())
+                  assert rec["pass"] and rec["repeat_adoption_byte_identical"]
+                  assert not rec["artifact_promoted_or_approved"] and not rec["selected_for_production"]
+                  assert identity["files"]==[{"path":name,"size_bytes":size,"sha256":digest}]
+                  assert identity["redistribution"]["public_publish_allowed"] is False
+                  material={"schema_version":1,"logical_id":identity["logical_id"],"upstream":identity["upstream"],"files":identity["files"]}
+                  expected="sha256:"+hashlib.sha256(json.dumps(material,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+                  assert identity["artifact_identity"]["digest"]==rec["foundry_digest"]==expected
+                  records[kind]={"logical_id":logical,"source_revision":rev,"source_run":run,"source_artifact":artifact,"manifest_digest":expected,"raw_sha256":digest,"size":size}
+          assert len(records)==len({r["manifest_digest"] for r in records.values()})==4
+          result={"schema":"cre.gpu.r40.historical-tfa-foundry/1","records":records,"state":"VERIFIED_LOCAL_CANDIDATE_NOT_APPROVED","durable_payload_custody":False,"production_selection":False,"stock_nvidia_tos":False}
+          (e/"tfa-foundry-receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("HISTORICAL_TFA_FOUNDry_CONTENT_MANIFESTS",json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain only identity records and evidence, no binary payload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r40-tfa-unapproved-foundry-identities
+          path: ${{ runner.temp }}/r29/evidence/
+          retention-days: 7
+          if-no-files-found: warn
