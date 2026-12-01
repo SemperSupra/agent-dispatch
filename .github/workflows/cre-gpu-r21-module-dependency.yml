@@ -1,0 +1,104 @@
+name: CRE GPU R21 matched module dependency and existing PID1 admission preflight
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r21-module-dependency.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  module-dependency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate exact matched original GPL build
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r14-original-nvgpu-module-build
+          run-id: 46579696444
+          github-token: ${{ github.token }}
+          path: matched
+      - name: Hydrate existing original JFL ARM64 PID1 rootfs
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r12-original-arm64-minirootfs
+          run-id: 46359517488
+          github-token: ${{ github.token }}
+          path: rootfs
+      - name: Install inspection tools and verify immutable original payload identities
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r21/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r21/evidence/executing-source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends kmod binutils-aarch64-linux-gnu cpio
+          test "$(sha256sum matched/payload/Image | cut -d' ' -f1)" = f9ec0db60be5a3be51cbbfaf70aa8ce592442530198a48cf90b9101175a516b5
+          test "$(sha256sum matched/payload/board.dtb | cut -d' ' -f1)" = 15824aaf873c1fa7c5bf76bad0b18c277af79a2b7377344af4d179863b35adcd
+          test "$(sha256sum matched/payload/nvgpu.ko | cut -d' ' -f1)" = 2eb560511d654ce14530bc9acede39c1b9eb5b4c59cfd9301de1f884c48dca18
+          test "$(sha256sum rootfs/initramfs.cpio.gz | cut -d' ' -f1)" = 1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6
+          gzip -t rootfs/initramfs.cpio.gz
+          gzip -dc rootfs/initramfs.cpio.gz | cpio -it --quiet > "$RUNNER_TEMP/r21/evidence/rootfs-entries.txt"
+          modinfo matched/payload/nvgpu.ko > "$RUNNER_TEMP/r21/evidence/module-info.txt"
+          modinfo -F depends matched/payload/nvgpu.ko > "$RUNNER_TEMP/r21/evidence/module-depends.txt"
+          modinfo -F vermagic matched/payload/nvgpu.ko > "$RUNNER_TEMP/r21/evidence/module-vermagic.txt"
+          aarch64-linux-gnu-nm -u matched/payload/nvgpu.ko > "$RUNNER_TEMP/r21/evidence/module-undefined.txt"
+      - name: Independently resolve actual undefined imports against same-build exports
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,struct
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r21/evidence"
+          m=pathlib.Path("matched")
+          r=json.loads((m/"receipt.json").read_text())
+          assert r["matching_build"] and not r["module_loaded"]
+          release=(m/"kernel-release.txt").read_text().strip()
+          assert release=="4.9.337+"
+          assert (e/"module-vermagic.txt").read_text().split()[0]==release
+          assert (e/"module-vermagic.txt").read_text()==(m/"nvgpu-vermagic.txt").read_text()
+          assert (e/"module-depends.txt").read_text()==(m/"nvgpu-depends.txt").read_text()
+          cfg=set((m/"kernel.config").read_text().splitlines())
+          assert {"CONFIG_GK20A=m","CONFIG_MODULES=y"}<=cfg
+          exports={}
+          for line in (m/"Module.symvers").read_text().splitlines():
+              f=line.split()
+              if len(f)>=3 and re.fullmatch(r"0x[0-9a-fA-F]+",f[0]):
+                  exports.setdefault(f[1],set()).add(f[2])
+          assert len(exports)>1000
+          strong=set()
+          weak=set()
+          for line in (e/"module-undefined.txt").read_text().splitlines():
+              f=line.split()
+              if len(f)==2:
+                  if f[0]=="U": strong.add(f[1])
+                  elif f[0] in ("w","v"): weak.add(f[1])
+          assert strong
+          declared=set(filter(None,(e/"module-depends.txt").read_text().strip().split(",")))
+          missing=sorted(strong-exports.keys())
+          non_builtin={s:sorted(exports[s]) for s in sorted(strong&exports.keys()) if "vmlinux" not in exports[s]}
+          providers=sorted({p for values in non_builtin.values() for p in values})
+          def verify(data,expected):
+              if hashlib.sha256(data).hexdigest()!=expected: raise ValueError("identity mismatch")
+          module=(m/"payload/nvgpu.ko").read_bytes()
+          verify(module,r["files"]["nvgpu.ko"]["sha256"])
+          try: verify(module+b"\x00",r["files"]["nvgpu.ko"]["sha256"])
+          except ValueError: pass
+          else: raise AssertionError("altered module accepted")
+          entries={v.removeprefix("./").lstrip("/") for v in (e/"rootfs-entries.txt").read_text().splitlines()}
+          assert "init" in entries
+          closure=not missing and not non_builtin and not declared
+          out={"schema":"cre.gpu.r21.same-build-module-admission/1","kernel_release":release,"matched_source_run":46579696444,"module_sha256":r["files"]["nvgpu.ko"]["sha256"],"strong_undefined_count":len(strong),"weak_undefined_count":len(weak),"unresolved_strong_imports":missing,"declared_module_dependencies":sorted(declared),"non_builtin_symbol_providers":providers,"non_builtin_imports":non_builtin,"single_module_export_closure":closure,"initramfs_supported":"CONFIG_BLK_DEV_INITRD=y" in cfg,"existing_jfl_rootfs_sha256":"1bc1bb503972d63b0c90399b35e878e443ba07a14f788ea6886b3fcc2070bdb6","existing_rootfs_init_entry_present":True,"module_load_attempted":False,"driver_initialized":False,"guest_boot_qualified":False}
+          (e/"dependency-receipt.json").write_text(json.dumps(out,sort_keys=True,indent=2)+"\n")
+          summary={k:v for k,v in out.items() if k!="non_builtin_imports"}
+          print("MATCHED_MODULE_DEPENDENCY_CENSUS",json.dumps(summary,sort_keys=True))
+          PY
+      - name: Retain metadata and exact source evidence references only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r21-module-dependency-census
+          path: ${{ runner.temp }}/r21/evidence/
+          retention-days: 7
+          if-no-files-found: warn
