@@ -79,10 +79,21 @@ def execute(binary,stub,label,out):
                     words=re.findall(r"0x([0-9a-fA-F]{1,8})\b",read)
                     observed=int(words[-1],16) if words else None
                     cpus=qmp_command(stream,{"execute":"query-cpus-fast"})
-                    # QMP cpu_index=0 is the target A57. CPU fields are
-                    # provider-native; preserve rather than invent decoded PC.
+                    # Capture the generic loader's actual bytes and CPU state,
+                    # distinguishing a missing load from a powered-off CPU.
+                    loaded=qmp_command(stream,{"execute":"human-monitor-command",
+                       "arguments":{"command-line":f"xp /4wx 0x{LOAD_PA:x}"}})
+                    regs=qmp_command(stream,{"execute":"human-monitor-command",
+                       "arguments":{"command-line":"info registers"}})
+                    cpu_list=qmp_command(stream,{"execute":"human-monitor-command",
+                       "arguments":{"command-line":"info cpus"}})
+                    # QMP CPU identity is source-owned. HMP registration is a
+                    # diagnostic vantage, never an authenticated execution.
                     zero=[c for c in cpus if c.get("cpu-index")==0]
                     samples.append({"memory_value":observed,"host_readback":read[:240],
+                                    "loader_ram_bytes":loaded[:700],
+                                    "cpu0_registers":regs[:2500],
+                                    "all_cpu_register_status":cpu_list[:1800],
                                     "cpu0":zero[:1]})
                 status=qmp_command(stream,{"execute":"query-status"})
                 stream.close()
