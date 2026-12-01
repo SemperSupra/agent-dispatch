@@ -1,0 +1,129 @@
+name: CRE GPU R11 actual A57 EL3 to nonsecure EL2h ERET and CurrentEL observation
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r11-a57-eret.yml"
+      - "qualification/cre_gpu_r11/eret/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-bpmp-to-a57:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate original diagnostics and source identity boundaries
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r11/eret/probe.py
+          grep -q '0x60006454' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
+          grep -q '0x7000e430' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
+          grep -q '0x6000c230' qualification/cre_gpu_r10/a57_release/bpmp_handoff.S
+          mkdir -p "$RUNNER_TEMP/r11/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r11/evidence/source-head.txt"
+      - name: Assemble source-owned BPMP and A57 ERET instructions with three independent negative variants
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          base=qualification/cre_gpu_r10/a57_release
+          for variant in complete omit_pmc omit_car; do
+            case "$variant" in
+              complete) mode="" ;;
+              omit_pmc) mode="--defsym OMIT_PMC=1" ;;
+              omit_car) mode="--defsym OMIT_CAR=1" ;;
+            esac
+            arm-none-eabi-as -mcpu=cortex-r5 $mode "$base/bpmp_handoff.S" -o "$RUNNER_TEMP/r11/bpmp-$variant.o"
+            arm-none-eabi-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r11/bpmp-$variant.o" "$RUNNER_TEMP/r11/bpmp-$variant.bin"
+            arm-none-eabi-objdump -d "$RUNNER_TEMP/r11/bpmp-$variant.o" > "$RUNNER_TEMP/r11/evidence/$variant-disassembly.txt"
+            test "$(stat -c%s "$RUNNER_TEMP/r11/bpmp-$variant.bin")" -ge 16
+            test "$(stat -c%s "$RUNNER_TEMP/r11/bpmp-$variant.bin")" -le 4096
+            sha256sum "$RUNNER_TEMP/r11/bpmp-$variant.bin" > "$RUNNER_TEMP/r11/evidence/$variant-raw-sha256.txt"
+          done
+          aarch64-linux-gnu-as -mcpu=cortex-a57 qualification/cre_gpu_r11/eret/a57_eret.S -o "$RUNNER_TEMP/r11/a57.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r11/a57.o" "$RUNNER_TEMP/r11/a57.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r11/a57.o" > "$RUNNER_TEMP/r11/evidence/a57-disassembly.txt"
+          aarch64-linux-gnu-as -mcpu=cortex-a57 --defsym OMIT_ERET=1 qualification/cre_gpu_r11/eret/a57_eret.S -o "$RUNNER_TEMP/r11/a57-no-eret.o"
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text "$RUNNER_TEMP/r11/a57-no-eret.o" "$RUNNER_TEMP/r11/a57-no-eret.bin"
+          aarch64-linux-gnu-objdump -d "$RUNNER_TEMP/r11/a57-no-eret.o" > "$RUNNER_TEMP/r11/evidence/a57-no-eret-disassembly.txt"
+          sha256sum "$RUNNER_TEMP/r11/a57-no-eret.bin" > "$RUNNER_TEMP/r11/evidence/a57-no-eret-sha256.txt"
+          sha256sum "$RUNNER_TEMP/r11/a57.bin" > "$RUNNER_TEMP/r11/evidence/a57-sha256.txt"
+          test "$(stat -c%s "$RUNNER_TEMP/r11/a57.bin")" -ge 8
+          test "$(stat -c%s "$RUNNER_TEMP/r11/a57.bin")" -le 4096
+      - name: Rehydrate known GPL Tegra QEMU from standard public runner
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Verify native device source for SB PMC and CAR reset/power semantics
+        run: |
+          set -euo pipefail
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          mkdir -p "$RUNNER_TEMP/r11/refs"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/pmc.c" "$root/hw/arm/tegra2/apb/pmc/pmc.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/pmc.h" "$root/hw/arm/tegra2/apb/pmc/pmc.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/car.c" "$root/hw/arm/tegra2/ppsb/car/car.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/car.h" "$root/hw/arm/tegra2/ppsb/car/car.h"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/reset.c" "$root/hw/arm/tegra2/cpu/reset.c"
+          curl --retry 2 --connect-timeout 10 --max-time 60 -fsSLo "$RUNNER_TEMP/r11/refs/iomap.h" "$root/hw/arm/tegra2/include/iomap.h"
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/pmc.c")" = 77a237f9863ad4422cfe9598c8ac41f39efdd4ba
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/pmc.h")" = dc584af5ba074ffdb189fd17963ba89d53714a5f
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/car.c")" = 26edcb69b2a7da98d18b133d242e444cf60626e6
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/car.h")" = a8948532455eab4219662fc016dee83dfa9102ba
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/reset.c")" = 6d3b98847190971bf046780e53964ca6bde9091e
+          test "$(git hash-object "$RUNNER_TEMP/r11/refs/iomap.h")" = 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+          grep -q '^#define PWRGATE_TOGGLE_OFFSET 0x30' "$RUNNER_TEMP/r11/refs/pmc.h"
+          grep -q '^#define RST_CPU_CMPLX_CLR_TEGRAX1_OFFSET 0x454' "$RUNNER_TEMP/r11/refs/car.h"
+          grep -q 'tegra_cpu_reset_deassert(TEGRA_CCPLEX_CORE0, 0)' "$RUNNER_TEMP/r11/refs/car.c"
+          grep -q 'tegra_cpu_unpowergate(cpu_id)' "$RUNNER_TEMP/r11/refs/pmc.c"
+          binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test -s "$binary"
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 "$binary"
+      - name: Execute original BPMP sequence and A57 code with independent QMP effects
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_gpu_r11/eret/probe.py \
+            --binary "$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64" \
+            --a57 "$RUNNER_TEMP/r11/a57.bin" \
+            --a57-no-eret "$RUNNER_TEMP/r11/a57-no-eret.bin" \
+            --bpmp-complete "$RUNNER_TEMP/r11/bpmp-complete.bin" \
+            --bpmp-omit-pmc "$RUNNER_TEMP/r11/bpmp-omit_pmc.bin" \
+            --bpmp-omit-car "$RUNNER_TEMP/r11/bpmp-omit_car.bin" \
+            --out "$RUNNER_TEMP/r11/evidence/qmp"
+          test -s "$RUNNER_TEMP/r11/evidence/qmp/a57-handoff.json"
+      - name: Independent CPU0 A64 effect, source MMIO, omission and no-firmware critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r11/evidence/qmp'
+          d=json.loads((p/'a57-handoff.json').read_text())
+          assert d['schema']=='cre.gpu.r11.a57-eret-el2/1'
+          assert d['qualified_el3_to_nonsecure_el2h_eret'] and d['currentel_observed_value']==0x8
+          assert d['qemu_binary_sha256']=='41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e'
+          assert not d['actual_secure_boot_chain'] and not d['original_linux_boot'] and not d['original_nvgpu_driver_init']
+          a,b,c,eret,n=d['results']
+          assert [x['mode'] for x in d['results']]==['complete','omit_pmc','omit_car','omit_eret','absent']
+          assert a['a57_executed'] and a['el2_recorded'] and a['bpmp_executed'] and a['security_vector_staged']
+          assert not any(z['a57_executed'] or z['el2_recorded'] for z in (b,c,eret,n))
+          assert not n['bpmp_executed'] and not n['security_vector_staged']
+          assert len(a['observations'])==len(b['observations'])==len(c['observations'])==len(eret['observations'])==len(n['observations'])==3
+          assert all(x['memory']['current_el']['word']==8 for x in a['observations'])
+          assert all(x['cpu_count']==6 for x in a['observations'])
+          assert (p/'complete-stderr.txt').exists()
+          print('INDEPENDENT_A57_EL3_TO_EL2_ERET_PASS: real BPMP A57 EL2 CurrentEL=8 and 4 adverse controls')
+          PY
+      - name: Retain original source/bounded guest-QMP evidence, not proprietary binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r11-a57-el2-eret-evidence
+          path: ${{ runner.temp }}/r11/evidence/
+          retention-days: 7
+          if-no-files-found: warn
