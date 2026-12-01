@@ -1,0 +1,73 @@
+name: CRE native Linux ARM64 sealed input
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-sealed-arm64.yml'
+      - 'qualification/cre/primitive_smoke/sealed/**'
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Observe actual ARM64 ABI and run native tests
+        working-directory: qualification/cre/primitive_smoke/sealed
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cre-arm64-sealed"
+          mkdir "$out"
+          {
+            git rev-parse HEAD
+            uname -smr
+            go version
+            go env GOOS GOARCH
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = aarch64
+            test "$(go env GOOS)/$(go env GOARCH)" = linux/arm64
+            sha256sum *.go go.mod
+            test -z "$(gofmt -l *.go)"
+          } | tee "$out/source-and-platform.log"
+          cat > "$RUNNER_TEMP/cre-arm64-abi.c" <<'C'
+          #define _GNU_SOURCE
+          #include <fcntl.h>
+          #include <linux/memfd.h>
+          #include <sys/syscall.h>
+          #include <stdio.h>
+          #if !defined(__aarch64__)
+          #error native AArch64 compiler required
+          #endif
+          _Static_assert(SYS_memfd_create == 279, "memfd_create ABI");
+          _Static_assert(F_ADD_SEALS == 1033 && F_GET_SEALS == 1034, "fcntl seal ABI");
+          _Static_assert((MFD_CLOEXEC | MFD_ALLOW_SEALING) == 3, "memfd flags");
+          _Static_assert((F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) == 15, "seal mask");
+          int main(void) {
+              printf("ARM64_UAPI_PASS memfd=%ld add=%d get=%d flags=%u seals=%d\n",
+                  (long)SYS_memfd_create, F_ADD_SEALS, F_GET_SEALS,
+                  (unsigned)(MFD_CLOEXEC | MFD_ALLOW_SEALING),
+                  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+              return 0;
+          }
+          C
+          gcc -std=c11 -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/cre-arm64-abi.c" -o "$RUNNER_TEMP/cre-arm64-abi"
+          "$RUNNER_TEMP/cre-arm64-abi" | tee "$out/kernel-uapi.log"
+          timeout 240 go test -race -count=2 -v ./... 2>&1 | tee "$out/native-tests.log"
+          timeout 60 go vet ./...
+          GOOS=windows GOARCH=arm64 timeout 60 go build ./...
+          printf '%s\n' 'native Go race tests and vet PASS; Windows ARM64 compile-only PASS' | tee "$out/result.log"
+      - name: Retain native ARM64 evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-native-linux-arm64-sealed-evidence
+          path: ${{ runner.temp }}/cre-arm64-sealed/
+          if-no-files-found: error
+          retention-days: 7
