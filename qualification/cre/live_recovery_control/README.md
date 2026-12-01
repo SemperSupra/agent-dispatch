@@ -85,8 +85,36 @@ output/retirement oracle. Missing trace and follower termination use one
 `observer_fault` record, including configured `deadline_ms=2000` for missing
 trace; historical R18 receipts remain immutable and scoped to their original
 source. A failing run is not promoted; cleanup uncertainty remains explicit.
-CI runs seven modes: plain, detector, freeze, follower_exit, missing_trace,
+CI retains seven success modes: plain, detector, freeze, follower_exit, missing_trace,
 freeze_follower_exit, and freeze_missing_trace. The compound arms are separate
 actual executions, not inferred compositions of earlier evidence.
 No additional host policy, arbitrary target, remote control service or new
 execution authority is provided.
+
+## Scoped retirement after an injected pre-release abort
+
+On the same admitted disposable venue, run the base exercise with
+`--cleanup-fault identity` or `--cleanup-fault identity-paused` instead
+of the detector and observer flags. Both real FIFO-gated bodies are
+observed before an intentional abort. The second mode first pauses the
+same sibling incarnation. No input record is released to either body.
+
+The controller deliberately supplies an incorrect fixture owner to the
+actual identity reader for its own first body. This pre-mutation refusal
+is retained, the independent sibling is safely retired (after confirmed
+thaw if paused), and the first body is retried once with its original
+identity. A real ambiguous provider mutation is not retried. Each body
+has a separate attempt receipt with inventory and observed process/cgroup
+retirement checks; the exact image tag is removed only after the known
+dependent bodies are independently retired. Gate descriptors stay open
+through all cleanup attempts. Failure is never converted to success:
+the exercise exits 1 with FAIL_OR_BLOCKED, while independently
+confirmed fixture retirement is recorded separately.
+
+CI qualifies both fault modes on actual fixed workloads and checks the
+attempt order, identity, unchanged scratch bytes, container inventory,
+observed process/cgroup absence and exact image-tag absence independently.
+The identity refusal is intentionally induced, not a spontaneous provider
+failure. Unexpected incomplete acquisition, ambiguous mutation, missing
+identity or unsuccessful retirement remain unqualified; no host-wide,
+controller-crash or generic workload cleanup claim is made.
