@@ -52,7 +52,14 @@ def execute(binary,stub,label,out):
     if socket_path.exists():socket_path.unlink()
     argv=[str(binary),"-M","tegrax1","-m","1024","-audio","driver=none",
           "-nodefaults","-display","none","-serial","none","-monitor","none",
-          "-device",option,"-qmp",f"unix:{socket_path},server=on,wait=off"]
+          "-device",option]
+    if label=="reset_vector":
+        # The real modeled Tegra SB controller exposes the AArch64 vector at
+        # SB_BASE 0x6000c200 + AA64_RESET_LOW 0x30. Bit0 is the selector.
+        # This source-bound diagnostic writes the register at machine reset;
+        # it does NOT replace NVIDIA secure-boot firmware.
+        argv.extend(("-device","loader,addr=0x6000c230,data=0x80010001,data-len=4"))
+    argv.extend(("-qmp",f"unix:{socket_path},server=on,wait=off"))
     stderr=out/f"{label}-stderr.txt"
     samples=[]
     with stderr.open("wb") as errorlog:
@@ -83,6 +90,10 @@ def execute(binary,stub,label,out):
                     # distinguishing a missing load from a powered-off CPU.
                     loaded=qmp_command(stream,{"execute":"human-monitor-command",
                        "arguments":{"command-line":f"xp /4wx 0x{LOAD_PA:x}"}})
+                    reset_low=qmp_command(stream,{"execute":"human-monitor-command",
+                       "arguments":{"command-line":"xp /1wx 0x6000c230"}})
+                    rvwords=re.findall(r"0x([0-9a-fA-F]{1,8})\b",reset_low)
+                    vector=int(rvwords[-1],16) if rvwords else None
                     regs=qmp_command(stream,{"execute":"human-monitor-command",
                        "arguments":{"command-line":"info registers"}})
                     cpu_list=qmp_command(stream,{"execute":"human-monitor-command",
@@ -92,6 +103,8 @@ def execute(binary,stub,label,out):
                     zero=[c for c in cpus if c.get("cpu-index")==0]
                     samples.append({"memory_value":observed,"host_readback":read[:240],
                                     "loader_ram_bytes":loaded[:700],
+                                    "reset_vector_low":vector,
+                                    "reset_register_raw":reset_low[:240],
                                     "cpu0_registers":regs[:2500],
                                     "all_cpu_register_status":cpu_list[:1800],
                                     "cpu0":zero[:1]})
@@ -129,14 +142,15 @@ def main():
         raise ValueError("invalid bounded A64 executable")
     a.out.mkdir(parents=True,exist_ok=False)
     results=[]
-    for mode in ("cpu0","no_cpu_num"):
+    for mode in ("reset_vector","cpu0","no_cpu_num"):
         try:
             results.append(execute(a.binary,a.stub,mode,a.out))
         except Exception as e:
             (a.out/f"{mode}-failure.txt").write_text(f"{type(e).__name__}: {e}\n")
             raise
-    positive,negative=results
-    outcome=positive["memory_effect_seen"] and not negative["memory_effect_seen"]
+    positive,cpu_direct,negative=results
+    outcome=(positive["memory_effect_seen"] and not cpu_direct["memory_effect_seen"]
+             and not negative["memory_effect_seen"])
     record={"schema":"cre.gpu.r08.a57-diagnostic-execution/1",
             "source_generic_loader_blob":GENERIC_LOADER_BLOB,
             "source_machine_blob":MACHINE_SOURCE_BLOB,
