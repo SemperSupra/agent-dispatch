@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, detector, freeze, follower_exit, missing_trace, freeze_follower_exit, freeze_missing_trace, cleanup_identity, cleanup_identity_paused]
+        mode: [plain, detector, freeze, follower_exit, missing_trace, freeze_follower_exit, freeze_missing_trace, cleanup_identity, cleanup_identity_paused, cleanup_transport]
     env:
       CRE_DETECTOR_MODE: ${{ matrix.mode }}
       GOTOOLCHAIN: local
@@ -54,6 +54,7 @@ jobs:
             freeze_missing_trace) args+=(--detect-denial --freeze-resume --observer-fault missing-trace);;
             cleanup_identity) args+=(--cleanup-fault identity);;
             cleanup_identity_paused) args+=(--cleanup-fault identity-paused);;
+            cleanup_transport) args+=(--cleanup-fault transport);;
             *) exit 2;;
           esac
           python3 "$op" describe
@@ -87,14 +88,27 @@ jobs:
           assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
           mode=os.environ["CRE_DETECTOR_MODE"]
           paused=mode=="cleanup_identity_paused"
-          assert r["cleanup_fault"]=={"kind":"identity-paused" if paused else "identity","injected":True,"both_live_before_abort":True,"gate_released":False}
+          transport=mode=="cleanup_transport"
+          kind="transport" if transport else ("identity-paused" if paused else "identity")
+          assert r["cleanup_fault"]=={"kind":kind,"injected":True,"both_live_before_abort":True,"gate_released":False}
           assert r["checks"]["both_live_and_gated"] and r["checks"]["distinct_bodies"]
           assert "release_sibling_gate" not in r["checks"] and "sibling_recovered_bytes" not in r["checks"]
           assert "retirement_failure" not in r and "gate_close_failures" not in r
           c=r["cleanup_observations"]
           a=c["attempts"]
-          assert [(x["arm"],x["outcome"]) for x in a]==[("owned","REFUSED_INJECTED"),("sibling","CONFIRMED_ABSENT"),("owned","CONFIRMED_ABSENT")]
-          assert a[0]["remove_ack"] is False and a[0]["reason"]=="fixture ownership or image mismatch"
+          refusal="TRANSPORT_REFUSED_INJECTED" if transport else "REFUSED_INJECTED"
+          assert [(x["arm"],x["outcome"]) for x in a]==[("owned",refusal),("sibling","CONFIRMED_ABSENT"),("owned","CONFIRMED_ABSENT")]
+          assert a[0]["remove_ack"] is False
+          if transport:
+              import errno
+              assert a[0]["reason"]=="disconnected read-only lookup"
+              t=a[0]["transport"]
+              assert set(t)=={"socket_errno","client_exit","operation","mutation_issued","endpoint"}
+              assert t["socket_errno"]==errno.ECONNREFUSED and type(t["client_exit"]) is int and t["client_exit"]>0
+              assert t["operation"]=="read_only_inspect" and t["mutation_issued"] is False
+              assert t["endpoint"]=="isolated_non_listening_unix_socket"
+          else:
+              assert a[0]["reason"]=="fixture ownership or image mismatch" and "transport" not in a[0]
           assert a[0]["container"]==a[2]["container"]!=a[1]["container"]
           assert a[0]["owner"]==a[2]["owner"]!=a[1]["owner"]
           assert a[1].get("paused_before",False)==paused and a[1].get("thawed",False)==paused

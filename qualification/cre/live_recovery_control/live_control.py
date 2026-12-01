@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import subprocess
+import tempfile
 import sys
 import time
 import uuid
@@ -280,11 +282,45 @@ def retired(body):
         scope = "ABSENT_AT_OBSERVED_PATH"
     return process_gone and scope != "POPULATED", scope
 
-def cleanup_body(arm, body, image, inject_identity=False):
+def observe_disconnected_transport(body):
+    """Fixed, private non-listening Unix socket; read-only client request only.
+
+    The default provider is never changed or stopped. No daemon receives this
+    deliberately disconnected lookup, and no mutating request is attempted.
+    """
+    with tempfile.TemporaryDirectory(prefix="cre-transport-") as directory:
+        endpoint = Path(directory)/"socket"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(endpoint))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(2)
+            observed_errno = probe.connect_ex(str(endpoint))
+        require(observed_errno == errno.ECONNREFUSED, "expected refused Unix connection not observed")
+        p = subprocess.run(["docker", "--host", "unix://"+str(endpoint), "inspect",
+                            "--type", "container", body["cid"]],
+                           capture_output=True, text=True, timeout=5)
+        require(p.returncode > 0 and p.stdout.strip() in ("", "[]"),
+                "unexpected disconnected Docker lookup response")
+        require("cannot connect" in p.stderr.lower() or "connection refused" in p.stderr.lower(),
+                "Docker transport refusal not established")
+        return {"socket_errno": observed_errno, "client_exit": p.returncode,
+                "operation": "read_only_inspect", "mutation_issued": False,
+                "endpoint": "isolated_non_listening_unix_socket"}
+
+
+def cleanup_body(arm, body, image, inject_identity=False, inject_transport=False):
     """One bounded attempt on the exact created fixture, never a global sweep."""
     record = {"arm": arm, "container": body["cid"], "owner": body["owner"],
               "outcome": "UNKNOWN", "remove_ack": False}
     try:
+        if inject_transport:
+            evidence = observe_disconnected_transport(body)
+            require(sample(body["cid"], body["owner"], image) == body["live"],
+                    "body changed during disconnected transport")
+            record["outcome"] = "TRANSPORT_REFUSED_INJECTED"
+            record["reason"] = "disconnected read-only lookup"
+            record["transport"] = evidence
+            return record
         if inject_identity:
             # Exercise the actual provider identity reader with a wrong label,
             # on our own fixed body; no mutation follows the rejected lookup.
@@ -339,14 +375,20 @@ def cleanup_fixture(bodies, image, tag, result):
     """Independent body attempts; image removal depends on proven body retirement."""
     attempts = []
     final = {}
-    inject = result.get("cleanup_fault") is not None
+    fault_kind = result.get("cleanup_fault", {}).get("kind")
+    inject = fault_kind is not None
     for arm, body in bodies.items():
-        rec = cleanup_body(arm, body, image, inject_identity=inject and arm == "owned")
+        rec = cleanup_body(arm, body, image,
+                           inject_identity=fault_kind in ("identity", "identity-paused") and arm == "owned",
+                           inject_transport=fault_kind == "transport" and arm == "owned")
         attempts.append(rec)
         final[arm] = rec
     # Retry only the deliberate, positively identified pre-mutation refusal.
     # An ambiguous provider mutation or an unexpected real error is not retried.
-    if final.get("owned", {}).get("outcome") == "REFUSED_INJECTED":
+    pre_mutation_refusal = {"identity": "REFUSED_INJECTED",
+                            "identity-paused": "REFUSED_INJECTED",
+                            "transport": "TRANSPORT_REFUSED_INJECTED"}.get(fault_kind)
+    if pre_mutation_refusal and final.get("owned", {}).get("outcome") == pre_mutation_refusal:
         rec = cleanup_body("owned", bodies["owned"], image)
         attempts.append(rec)
         final["owned"] = rec
@@ -374,7 +416,7 @@ def cleanup_fixture(bodies, image, tag, result):
                 and result["cleanup_observations"]["image"] == "TAG_CONFIRMED_ABSENT")
     if result["outcome"] == "PASS" and complete:
         result["retirement"] = "FIXTURE_CONFIRMED_ABSENT"
-    elif inject and complete and attempts[0]["outcome"] == "REFUSED_INJECTED":
+    elif inject and complete and attempts[0]["outcome"] == pre_mutation_refusal:
         # The operation failed intentionally; only this fixture's retirement
         # can be confirmed. Never promote the failed operation to PASS.
         result["retirement"] = "FIXTURE_CONFIRMED_ABSENT"
@@ -612,8 +654,8 @@ def main():
                        help="alias for --observer-fault missing-trace")
     extra.add_argument("--observer-fault", choices=("follower-exit", "missing-trace"),
                        help="fixed detector qualification fault, never an arbitrary target")
-    x.add_argument("--cleanup-fault", choices=("identity", "identity-paused"),
-                   help="fixed pre-release abort and deliberate cleanup identity refusal")
+    x.add_argument("--cleanup-fault", choices=("identity", "identity-paused", "transport"),
+                   help="fixed pre-release abort and deliberate identity or disconnected read-only lookup refusal")
     x.add_argument("--checkout", required=True)
     x.add_argument("--run-id", required=True)
     x.add_argument("--run-attempt", required=True)
@@ -626,7 +668,7 @@ def main():
               "optional_modes": ["--detect-denial --freeze-resume", "--detect-denial --missing-trace",
                                  "--detect-denial --observer-fault follower-exit"],
               "composable": "one fixed observer fault may be combined with sibling freeze/resume",
-              "cleanup_fault_modes": ["identity", "identity-paused"],
+              "cleanup_fault_modes": ["identity", "identity-paused", "transport"],
               "unsupported": ["arbitrary target", "host-wide containment", "remote control", "checkpoint restore", "private CRE"]})
         return 0
     try:
