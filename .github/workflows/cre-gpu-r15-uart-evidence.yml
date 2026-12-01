@@ -1,0 +1,76 @@
+name: CRE GPU R15 retained native Linux UART causal boundary audit
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r15-uart-evidence.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  retained-uart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rehydrate exact prior native Tegra experiment evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r12-genuine-l4t49-entry-attempt-evidence
+          run-id: 46547148159
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Independently classify raw positive and negative UART and first visible failure
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r15/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r15/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,copy
+          root=pathlib.Path("replay/guest")
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"r15/evidence"
+          d=json.loads((root/"original-l4t49-handoff.json").read_text())
+          def verify_identity(data):
+              if data["schema"]!="cre.gpu.r12.original-l4t49-native-entry/1" or data["original_kernel_sha256"]!="65039e930c46ddef66b1b6d088a78ec89a08449af9fe66e5bcaa753453788ab4" or data["original_board_dtb_sha256"]!="6d6a343e6368859abcfc88b4fadcdaa54f45cc14dcf62a693c01c2c9456cfc2b" or data["qemu_binary_sha256"]!="41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e":
+                  raise ValueError("unexpected evidence identity")
+          verify_identity(d)
+          bad=copy.deepcopy(d)
+          bad["original_kernel_sha256"]="0"*64
+          try: verify_identity(bad)
+          except ValueError: pass
+          else: raise AssertionError("altered kernel identity accepted")
+          result={"schema":"cre.gpu.r15.retained-uart-audit/1","source_run":46547148159,"source_artifact":15437514937,"fresh_native_execution":False,"cases":{}}
+          cases={v["mode"]:v for v in d["results"]}
+          assert set(cases)=={"full","no_car","no_branch"}
+          pattern=re.compile(r"Kernel panic|Unable to handle|Oops:|Internal error:|Unhandled fault|not syncing|BUG:|Synchronous Abort",re.I)
+          for mode in ("full","no_car","no_branch"):
+              raw=(root/f"{mode}-uart.txt").read_bytes()
+              err=(root/f"{mode}-stderr.txt").read_bytes()
+              assert len(raw)<=262144 and len(err)<=262144
+              uart=(root/f"{mode}-uart.txt").read_text(errors="replace")
+              marker=bool(re.search(r"\bLinux version 4\.9\.",uart))
+              assert marker==cases[mode]["actual_linux_version_4_9_uart_observed"]
+              assert len(uart)==cases[mode]["uart_bytes"]
+              assert marker==(mode=="full")
+              assert len(uart)==(3144 if mode=="full" else 0)
+              lines=uart.splitlines()
+              faults=[{"line":i+1,"text":v} for i,v in enumerate(lines) if pattern.search(v)]
+              result["cases"][mode]={"uart_bytes":len(raw),"normalized_uart_characters":len(uart),"uart_sha256":hashlib.sha256(raw).hexdigest(),"stderr_bytes":len(err),"stderr_sha256":hashlib.sha256(err).hexdigest(),"kernel_version_observed":marker,"first_explicit_fault_marker":faults[0] if faults else None,"last_observed_uart_lines":lines[-12:]}
+              (out/f"{mode}-uart.txt").write_bytes(raw)
+              (out/f"{mode}-stderr.txt").write_bytes(err)
+          result["root_cause"]="UNKNOWN_FROM_RETAINED_UART_ALONE"
+          result["driver_initialized"]=False
+          result["full_guest_boot_qualified"]=False
+          (out/"receipt.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("ORIGINAL_LINUX_UART_INDEPENDENT_REPLAY_PASS")
+          print(json.dumps(result,sort_keys=True))
+          PY
+      - name: Retain independent classification and raw bounded UART
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r15-retained-uart-audit
+          path: ${{ runner.temp }}/r15/evidence/
+          retention-days: 7
+          if-no-files-found: warn
