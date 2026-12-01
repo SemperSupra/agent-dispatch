@@ -1,4 +1,4 @@
-name: ARM64 kernel configuration bakeoff R06 corrective
+name: ARM64 kernel configuration bakeoff R07 corrective
 on:
   pull_request:
     paths:
@@ -103,14 +103,25 @@ jobs:
           anchor='#include <../base/base.h>'
           assert s.count(anchor)==1
           p.write_text(s.replace(anchor,'#include "../base/base.h"'))
+          p=Path('upstream/drivers/platform/msm/Makefile')
+          s=p.read_text()
+          anchor='CFLAGS_msm-geni-se.o := -D__DISABLE_TRACE_MMIO__'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,anchor+' -I$(src)'))
+          p=Path('upstream/drivers/staging/qcacld-3.0/Kbuild')
+          s=p.read_text()
+          anchor='PATCH_LONG_PATH := $(srctree)/drivers/staging/qcacld-3.0'
+          assert s.count(anchor)==1
+          assert Path('upstream/drivers/staging/qcacld-3.0/configs/qca6490_defconfig').is_file()
+          p.write_text(s.replace(anchor,'PATCH_LONG_PATH := $(abspath $(srctree)/drivers/staging/qcacld-3.0)'))
           PY
           git -C upstream diff --check
           git -C upstream diff > out/compat.patch
           test -s out/compat.patch
           if [ "$ROLE" = minimal ]; then
-            printf '%s\n' 'Minimal generic configuration with previous recorded compatibility patches and actual Android thermal vendor hooks; not stock.' > out/source-scope.txt
+            printf '%s\n' 'Minimal generic diagnostic configuration, previous recorded compatibility patches, Android thermal hooks, optional Apple HID and Qualcomm SDHCI disabled only in minimal lane; not stock.' > out/source-scope.txt
             make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang defconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
-            upstream/scripts/config --file upstream/.config -d SCHED_AUTOGROUP -d CGROUPS -e ANDROID -e FTRACE -e TRACING -e ANDROID_VENDOR_HOOKS
+            upstream/scripts/config --file upstream/.config -d SCHED_AUTOGROUP -d CGROUPS -d HID_APPLE -d MMC_SDHCI_MSM -e ANDROID -e FTRACE -e TRACING -e ANDROID_VENDOR_HOOKS
           else
             printf '%s\n' 'Meta-published Anorak defconfig plus Eureka fragment; direct-boot diagnostic options; not recovered stock .config or production signed kernel.' > out/source-scope.txt
             cp upstream/arch/arm64/configs/vendor/oculus_anorak_defconfig out/
@@ -122,13 +133,16 @@ jobs:
           cp upstream/.config out/kernel.config
           grep -E '^(CONFIG_(HZOS_EXT|ANDROID_VENDOR_HOOKS|CGROUPS|CFI_CLANG|META_SAMPLE_PGO|SERIAL_AMBA_PL011_CONSOLE|BLK_DEV_INITRD)=|# CONFIG_(HZOS_EXT|ANDROID_VENDOR_HOOKS|CGROUPS) is not set)' out/kernel.config | tee out/selected-config.txt
           grep -Fx CONFIG_ANDROID_VENDOR_HOOKS=y out/kernel.config
+          if [ "$ROLE" = minimal ]; then
+            ! grep -Eq '^CONFIG_(HID_APPLE|MMC_SDHCI_MSM)=[ym]' out/kernel.config
+          fi
           if [ "$ROLE" != minimal ]; then grep -Fx CONFIG_CGROUPS=y out/kernel.config; fi
           set +e
           timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image > out/build.log 2>&1
           rc=$?
           set -e
           echo "$rc" > out/build-exit.txt
-          grep -n -m 20 -E 'error:|Error [0-9]|undefined reference' out/build.log || true
+          grep -n -m 20 -E 'error:|Error [0-9]|undefined reference|No rule to make target|No such file or directory' out/build.log || true
           tail -80 out/build.log
           test "$rc" = 0
           cp upstream/arch/arm64/boot/Image out/kernel
