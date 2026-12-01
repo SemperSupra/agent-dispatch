@@ -1,0 +1,35 @@
+name: Native file protector experiment
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-native-file-protector.yml'
+      - 'qualification/cre/native_file_protector/**'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and exercise fixed native fixture
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          uname -srmo
+          cc -std=c11 -O2 -Wall -Wextra -Werror qualification/cre/native_file_protector/launcher.c -o "$RUNNER_TEMP/native-protector"
+          python3 qualification/cre/native_file_protector/exercise.py --describe
+          python3 qualification/cre/native_file_protector/exercise.py --launcher "$RUNNER_TEMP/native-protector" --output "$RUNNER_TEMP/native-file-protector.json"
+      - name: Receipt consistency audit
+        run: python3 qualification/cre/native_file_protector/audit.py "$RUNNER_TEMP/native-file-protector.json"
+      - name: Retain receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-file-protector
+          path: ${{ runner.temp }}/native-file-protector.json
+          if-no-files-found: warn
+          retention-days: 7
