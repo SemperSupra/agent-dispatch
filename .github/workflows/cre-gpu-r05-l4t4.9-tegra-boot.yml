@@ -1,0 +1,149 @@
+name: CRE GPU R05 actual source-built L4T 4.9 Nano B01 kernel on Tegra QEMU
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r05-l4t4.9-tegra-boot.yml"
+      - "qualification/cre_gpu_r05/guest_boot/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-original-guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      L4T_KERNEL_REV: 6944a5ce1dae5947ff24ada6b6592d9e3062d38c
+      BOARD_DTS: nvidia/platform/t210/porg/kernel-dts/tegra210-p3448-0000-p3449-0000-b00.dts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Python source audit and safe no-device workcell
+        run: |
+          set -euo pipefail
+          python3 -m py_compile qualification/cre_gpu_r05/guest_boot/try_stock_kernel.py
+          mkdir -p "$RUNNER_TEMP/r05-kernel/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r05-kernel/evidence/test-source-revision.txt"
+      - name: Install source-only GPL ARM64 Linux kernel toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu make bc bison flex pkg-config libssl-dev libelf-dev \
+            device-tree-compiler python3
+          aarch64-linux-gnu-gcc --version > "$RUNNER_TEMP/r05-kernel/evidence/compiler-version.txt"
+          cat /etc/os-release > "$RUNNER_TEMP/r05-kernel/evidence/os-release.txt"
+      - name: Fetch exact GPL L4T 4.9 T210 source and B01 board description
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05-kernel/kernel"
+          mkdir -p "$donor"
+          git init -q "$donor"
+          git -C "$donor" remote add origin https://github.com/OE4T/linux-tegra-4.9.git
+          git -C "$donor" fetch --depth=1 origin "$L4T_KERNEL_REV"
+          git -C "$donor" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$donor" rev-parse HEAD)" = "$L4T_KERNEL_REV"
+          test "$(git -C "$donor" hash-object arch/arm64/configs/tegra_defconfig)" = 8ab7fb986833b1229034ac4cb6dd77c80b13c3eb
+          test "$(git -C "$donor" hash-object "$BOARD_DTS")" = 217c07baff59f95cedbff864188513a624547935
+          test "$(git -C "$donor" hash-object Makefile)" = a4c7e03fc3a0a19e07983b73e3f88e2dc4cc8056
+          test -s "$donor/nvidia/nvgpu/drivers/gpu/nvgpu/Makefile"
+          test -s "$donor/COPYING"
+          git -C "$donor" rev-parse HEAD > "$RUNNER_TEMP/r05-kernel/evidence/l4t-source-commit.txt"
+          sha256sum "$donor/$BOARD_DTS" > "$RUNNER_TEMP/r05-kernel/evidence/b01-board-dts-sha256.txt"
+      - name: Build genuine GPL L4T 4.9 ARM64 kernel Image and B01 device tree
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/r05-kernel/kernel"
+          evidence="$RUNNER_TEMP/r05-kernel/evidence"
+          make -C "$donor" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- tegra_defconfig |
+            tee "$evidence/defconfig.log"
+          grep -E '^CONFIG_(ARCH_TEGRA_210_SOC|GK20A)=' "$donor/.config" |
+            tee "$evidence/gpu-config.txt"
+          make -C "$donor" -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-error=shift-negative-value -Wno-error=header-guard" Image dtbs 2>&1 |
+            tee "$evidence/kernel-build.log"
+          echo "L4T49_IMAGE_AND_DTBS_MAKE_RETURNED_ZERO"
+          kernel="$donor/arch/arm64/boot/Image"
+          if ! test -s "$kernel"; then
+            echo "::error::Actual L4T Image missing after make"; exit 1
+          fi
+          echo "L4T49_IMAGE_EXISTS bytes=$(stat -c%s "$kernel")"
+          find "$donor" -name 'tegra210-p3448-0000-p3449-0000-b00.dtb' -type f -print | sort |
+            tee "$evidence/b01-dtb-candidates.txt"
+          candidate_count="$(wc -l < "$evidence/b01-dtb-candidates.txt")"
+          echo "L4T49_B01_DTB_CANDIDATES=$candidate_count"
+          if [ "$candidate_count" -lt 1 ]; then
+            echo "::error::Original B01 DTB missing after source build"; exit 1
+          fi
+          dtb="$(head -n1 "$evidence/b01-dtb-candidates.txt")"
+          cp "$dtb" "$RUNNER_TEMP/r05-kernel/board.dtb"
+          cp "$kernel" "$evidence/gpl-l4t49-nano-Image"
+          cp "$RUNNER_TEMP/r05-kernel/board.dtb" "$evidence/gpl-l4t49-nano-b01.dtb"
+          cp "$donor/COPYING" "$evidence/GPL-COPYING"
+          printf '%s\n' "GPL original source tree: https://github.com/OE4T/linux-tegra-4.9/tree/$L4T_KERNEL_REV" \
+            > "$evidence/corresponding-gpl-source.txt"
+          sha256sum "$kernel" > "$evidence/kernel-image-sha256.txt"
+          sha256sum "$RUNNER_TEMP/r05-kernel/board.dtb" > "$evidence/board-dtb-sha256.txt"
+          python3 - <<'PY'
+          import os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'r05-kernel'
+          kernel=(root/'kernel/arch/arm64/boot/Image').read_bytes()
+          dtb=(root/'board.dtb').read_bytes()
+          assert len(kernel)>1000000 and kernel[0x38:0x3c]==b'ARM\x64'
+          assert dtb[:4]==bytes.fromhex('d00dfeed')
+          assert b'nvidia,p3449-0000-b00+p3448-0000-b00' in dtb
+          print("SOURCE_BUILT_L4T4_9_NANO_B01_IMAGE_AND_DTB_VERIFIED")
+          PY
+      - name: Hydrate previously qualified public GPL T210 QEMU system binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Attempt actual original L4T kernel boot on source-qualified Tegra QEMU
+        run: |
+          set -euo pipefail
+          binary="$GITHUB_WORKSPACE/replay/tegra-qemu-system-aarch64"
+          test -s "$binary"
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod +x "$binary"
+          python3 qualification/cre_gpu_r05/guest_boot/try_stock_kernel.py \
+            --binary "$binary" \
+            --image "$RUNNER_TEMP/r05-kernel/kernel/arch/arm64/boot/Image" \
+            --dtb "$RUNNER_TEMP/r05-kernel/board.dtb" \
+            --out "$RUNNER_TEMP/r05-kernel/evidence/qemu-guest"
+          test -s "$RUNNER_TEMP/r05-kernel/evidence/qemu-guest/native-guest-attempt.json"
+      - name: Independent first-failure and no-false-driver claim critic
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'r05-kernel/evidence'
+          d=json.loads((root/'qemu-guest/native-guest-attempt.json').read_text())
+          assert d['schema']=='cre.gpu.r05.original-l4t4.9-t210-attempt/1'
+          assert d['kernel_source_revision']=='6944a5ce1dae5947ff24ada6b6592d9e3062d38c'
+          assert d['qemu_sha256']=='41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e'
+          assert d['fidelity']=='BOUNDED_NATIVE_QEMU_BOOT_ATTEMPT_NOT_JETSON_OR_GPU_QUALIFICATION'
+          assert not d['gpu_driver_initialized']
+          assert not d['positive']['physical_hardware']
+          assert not d['positive']['full_jetson_driver_initialized']
+          assert not d['wrong_kernel_negative']['linux_4_9_uart_marker_observed']
+          assert not d['wrong_kernel_negative']['nvgpu_driver_init_marker_observed']
+          # R06 already proved this machine ignores -kernel bytes. Treat that
+          # limitation as an identified boot boundary, NOT a Linux failure.
+          assert not d['actual_source_built_kernel_executed']
+          assert (root/'qemu-guest/original/uart.txt').exists()
+          assert (root/'qemu-guest/original/stderr.txt').exists()
+          print('INDEPENDENT_ORIGINAL_T210_KERNEL_BOOT_ATTEMPT_CLASSIFIED',
+                d['actual_source_built_kernel_executed'],
+                'nvgpu-driver-initialized=false')
+          PY
+      - name: Retain immutable build and first native guest-failure evidence, no source/payload binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r05-l4t4.9-tegra-guest-first-failure
+          path: ${{ runner.temp }}/r05-kernel/evidence/
+          retention-days: 7
+          if-no-files-found: warn
