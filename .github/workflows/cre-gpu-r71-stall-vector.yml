@@ -1,0 +1,109 @@
+name: CRE GPU R71 actual experimental stall vector
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r71-stall-vector.yml'
+      - 'qualification/cre_gpu_r71/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest-vector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact prior compiled experimental R70 binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r71"
+          mkdir "$t"
+          cd "$t"
+          mkdir evidence
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15548977917/zip" -o prior.zip
+          echo 'ba3e84bb960edafcd5c4a12485490d51ad4d2ea290ed58434293b7ca34ef0561  prior.zip' | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,pathlib,hashlib
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          b=z.read("tegra-qemu-system-aarch64")
+          assert hashlib.sha256(b).hexdigest()=="5b6759a3de1ab5b3d157996a4c368de6674ab8890852c42ca12786696dd257ac"
+          assert "b7eb86df3962c847089ce12af7f16b302f16fbd8d477abfe415dea717147c82c" in z.read("candidate-source-sha256.txt").decode()
+          pathlib.Path("qemu").write_bytes(b)
+          pathlib.Path("evidence/binary-sha256.txt").write_text(hashlib.sha256(b).hexdigest()+"\n")
+          PY
+          chmod 700 qemu
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/.github/workflows/cre-gpu-r66-r67-cpu-irq-contract.yml")" = 9e0438771fa3d9594205ffe15b9a14f645511368
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/qualification/cre_gpu_r10/a57_release/bpmp_handoff.S")" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          curl --retry 2 -fsSL "$q/hw/intc/arm_gic.c" -o gic.c
+          curl --retry 2 -fsSL "$q/hw/arm/tegra2/include/irqs-t21x.h" -o irq.h
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$PWD/gic.c")" = b1a7c58326253defde71e44585720313409478c2
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$PWD/irq.h")" = 2b9a2189a5714b93f0707e5f1b1052ccf1dd7c36
+          grep -F 'irq += GIC_INTERNAL;' gic.c
+          grep -E 'INT_GPU_STALL[[:space:]]+\(INT_QUINT_BASE \+ 29\)' irq.h
+          sha256sum gic.c irq.h > evidence/source-pins.txt
+      - name: Assemble freestanding CPU diagnostic and independent omission variants
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r71"
+          missing=0
+          for tool in arm-none-eabi-as arm-none-eabi-objcopy aarch64-linux-gnu-as aarch64-linux-gnu-objcopy aarch64-linux-gnu-objdump; do command -v "$tool" >/dev/null || missing=1; done
+          if test "$missing" -eq 1; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          fi
+          src="$GITHUB_WORKSPACE/qualification/cre_gpu_r10/a57_release/bpmp_handoff.S"
+          arm-none-eabi-as -mcpu=cortex-r5 "$src" -o bpmp.o
+          arm-none-eabi-objcopy -O binary --only-section=.text bpmp.o bpmp.bin
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 "$src" -o no-car.o
+          arm-none-eabi-objcopy -O binary --only-section=.text no-car.o no-car.bin
+          src="$GITHUB_WORKSPACE/qualification/cre_gpu_r71/stall_irq.S"
+          cp "$src" evidence/stall_irq.S
+          for v in full no_trigger no_gic masked no_mc_enable no_mc_mask no_fifo unsupported; do
+            flags=()
+            case "$v" in
+              no_trigger) flags=(--defsym OMIT_TRIGGER=1);;
+              no_gic) flags=(--defsym OMIT_GIC=1);;
+              masked) flags=(--defsym OMIT_UNMASK=1);;
+              no_mc_enable) flags=(--defsym OMIT_MC_ENABLE=1);;
+              no_mc_mask) flags=(--defsym OMIT_MC_MASK=1);;
+              no_fifo) flags=(--defsym OMIT_FIFO=1);;
+              unsupported) flags=(--defsym UNSUPPORTED=1);;
+            esac
+            aarch64-linux-gnu-as -mcpu=cortex-a57 "${flags[@]}" "$src" -o "$v.o"
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$v.o" "$v.bin"
+            aarch64-linux-gnu-objdump -d "$v.o" > "evidence/$v-disassembly.txt"
+            test "$(stat -c%s "$v.bin")" -le 4096
+          done
+          sha256sum *.bin > evidence/input-sha256.txt
+      - name: Execute candidate GPU stall event at actual guest CPU vector
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r71"
+          PYTHONPYCACHEPREFIX="$PWD/cache" python3 -m py_compile "$GITHUB_WORKSPACE/qualification/cre_gpu_r71/probe.py"
+          python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r71/probe.py"
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path("evidence")
+          r=json.loads((p/"r71-receipt.json").read_text())
+          assert len(r["profiles"])==10 and all(v["pass"] for v in r["profiles"].values())
+          assert r["actual_cpu_irq"] and not r["linux_driver"] and not r["physical_equivalence"]
+          expected={"executing-source.txt","binary-sha256.txt","source-pins.txt","stall_irq.S","input-sha256.txt","r71-receipt.json"}
+          expected|={k+"-stderr.txt" for k in r["profiles"]}
+          expected|={k+"-disassembly.txt" for k in r["profiles"] if k not in ("no_car","default_off")}
+          assert {x.name for x in p.iterdir()}==expected
+          print("exact evidence member set",len(expected))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r71-native-stall-vector
+          path: ${{ runner.temp }}/r71/evidence/
+          retention-days: 7
+          if-no-files-found: error
