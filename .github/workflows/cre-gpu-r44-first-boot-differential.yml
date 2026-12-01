@@ -1,0 +1,90 @@
+name: CRE GPU R44 independent first-boot version differential
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r44-first-boot-differential.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-first-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Hydrate retained exact v2.8 baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r39-native-i2c-frontier
+          run-id: 46663457712
+          github-token: ${{ github.token }}
+          path: v28
+      - name: Hydrate retained exact v2.7 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-gpu-r41-native-v27-linux
+          run-id: 46664017257
+          github-token: ${{ github.token }}
+          path: v27
+      - name: Independently match per-boot initcalls and first-panic evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r44/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/r44/evidence/executing-source.txt"
+          python3 - <<'PY'
+          import collections,hashlib,json,os,pathlib,re
+          e=pathlib.Path(os.environ["RUNNER_TEMP"])/"r44/evidence"
+          pins={"v28":(46663457712,15496935587,76889,"01ba52d6bef2c8aa97bc356e5197c3f2b3d59d4e5c202da4ab9b03b3a2decb47"),"v27":(46664017257,15495483104,119609,"42511d8baf321546e5d94b3aa9e604e3ce29827288182d812bcc57c6ae0c39bb")}
+          def parse(lines):
+              pending=collections.defaultdict(collections.deque)
+              complete=[];calls=[];orphans=[]
+              for i,l in enumerate(lines,1):
+                  m=re.search(r"calling\s+(\S+)\s+@\s+(\d+)",l)
+                  if m:
+                      row={"line":i,"symbol":m[1],"pid":int(m[2]),"text":l}
+                      pending[m[1]].append(row);calls.append(row)
+                  m=re.search(r"initcall\s+(\S+)\s+returned\s+(-?\d+)",l)
+                  if m:
+                      if pending[m[1]]:
+                          row=pending[m[1]].popleft()
+                          complete.append({"call":row,"return_line":i,"result":int(m[2])})
+                      else:orphans.append({"line":i,"symbol":m[1]})
+              return {"calls":calls,"complete":complete,"pending":[x for q in pending.values() for x in q],"orphan_returns":orphans}
+          # Independent adversarial control: repeated symbols must pair one at a time.
+          test=parse(["calling  a+0x0/0x4 @ 1","initcall a+0x0/0x4 returned 0","calling  a+0x0/0x4 @ 1"])
+          assert len(test["complete"])==len(test["pending"])==1
+          profiles={}
+          for version,(run,art,size,digest) in pins.items():
+              p=pathlib.Path(version)/"native"
+              raw=(p/"full-uart.txt").read_bytes()
+              assert len(raw)==size and hashlib.sha256(raw).hexdigest()==digest
+              assert all(not (p/f"{n}-uart.txt").read_bytes() for n in ("no_car","no_branch"))
+              lines=raw.decode(errors="replace").splitlines()
+              panics=[i for i,l in enumerate(lines) if "Kernel panic - not syncing:" in l]
+              assert panics and "softlockup: hung tasks" in lines[panics[0]]
+              first=panics[0]
+              boot_starts=[i for i,l in enumerate(lines) if "Linux version 4.9." in l]
+              assert boot_starts and boot_starts[0]<first
+              assert len([i for i in boot_starts if i<first])==1
+              x=parse(lines[:first])
+              assert len(x["pending"])==1 and x["pending"][0]["symbol"].startswith("tegra_i2c_init_driver+")
+              assert not x["orphan_returns"]
+              watchdog=[{"line":i+1,"text":l} for i,l in enumerate(lines[:first]) if "soft lockup" in l.lower()]
+              warnings=[{"line":i+1,"text":l} for i,l in enumerate(lines[:first]) if "WARNING: CPU:" in l]
+              profiles[version]={"source_run":run,"source_artifact":art,"uart_sha256":digest,"first_panic_line":first+1,"first_panic":lines[first],"boot_starts":[i+1 for i in boot_starts],"initcall_entries_before_first_panic":len(x["calls"]),"paired_returns_before_first_panic":len(x["complete"]),"unmatched_calls":x["pending"],"nonzero_returns":[r for r in x["complete"] if r["result"]!=0],"watchdog":watchdog,"warnings":warnings}
+          assert profiles["v28"]["initcall_entries_before_first_panic"]==207
+          assert profiles["v28"]["paired_returns_before_first_panic"]==206
+          r={"schema":"cre.gpu.r44.first-boot-version-differential/1","profiles":profiles,"same_unfinished_initcall":True,"same_first_panic_class":True,"root_cause_confirmed":False,"fresh_native_execution":False,"driver_initialized":False}
+          (e/"first-boot-differential.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print("FIRST_BOOT_DIFFERENTIAL",json.dumps(r,sort_keys=True))
+          PY
+      - name: Retain bounded replay classification
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r44-first-boot-differential
+          path: ${{ runner.temp }}/r44/evidence/
+          retention-days: 7
+          if-no-files-found: warn
