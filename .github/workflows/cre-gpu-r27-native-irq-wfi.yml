@@ -1,0 +1,138 @@
+name: CRE GPU R27 actual native EL1 IRQ and WFI wakeup
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cre-gpu-r27-native-irq-wfi.yml"
+      - "qualification/cre_gpu_r27/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  timer-ppi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin source-defined physical timer and GIC mapping
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/r27/evidence"
+          mkdir -p "$e" "$RUNNER_TEMP/r27/refs"
+          git rev-parse HEAD > "$e/executing-source.txt"
+          root=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          for pair in "tegrax1.c:hw/arm/tegra2/tegrax1.c" "irq_dispatcher.c:hw/arm/tegra2/irq_dispatcher.c" "iomap.h:hw/arm/tegra2/include/iomap.h" "bsa.h:include/hw/arm/bsa.h"; do
+            curl --fail --silent --show-error --location "$root/${pair#*:}" -o "$RUNNER_TEMP/r27/refs/${pair%%:*}"
+          done
+          test "$(git hash-object "$RUNNER_TEMP/r27/refs/tegrax1.c")" = f31c03fb8a9eadddc16139302bcfd732458a19fd
+          test "$(git hash-object "$RUNNER_TEMP/r27/refs/irq_dispatcher.c")" = 254e9b0ec790fad88863979677c1afd668fa8a3f
+          test "$(git hash-object "$RUNNER_TEMP/r27/refs/iomap.h")" = 05cc2e0341c2cf514bf0a78c6de1b09a62a73c58
+          test "$(git hash-object "$RUNNER_TEMP/r27/refs/bsa.h")" = 8eaab603c03ac5f5febbc759dfea19588122a7d6
+          grep -E 'TEGRA_ARM_PERIF_BASE[[:space:]]+0x50040000' "$RUNNER_TEMP/r27/refs/iomap.h"
+          grep -E 'ARCH_TIMER_NS_EL1_IRQ[[:space:]]+30' "$RUNNER_TEMP/r27/refs/bsa.h"
+          grep -F '[GTIMER_PHYS] = ARCH_TIMER_NS_EL1_IRQ' "$RUNNER_TEMP/r27/refs/tegrax1.c"
+          sha256sum "$RUNNER_TEMP/r27/refs/"* > "$e/source-pins.txt"
+      - name: Assemble original diagnostics and independent omission variants
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi binutils-aarch64-linux-gnu
+          t="$RUNNER_TEMP/r27"
+          test "$(git hash-object qualification/cre_gpu_r10/a57_release/bpmp_handoff.S)" = f6f233442f2d8d43d8e21236777287f2d5007eef
+          arm-none-eabi-as -mcpu=cortex-r5 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/bpmp.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/bpmp.o" "$t/bpmp.bin"
+          arm-none-eabi-as -mcpu=cortex-r5 --defsym OMIT_CAR=1 qualification/cre_gpu_r10/a57_release/bpmp_handoff.S -o "$t/no-car.o"
+          arm-none-eabi-objcopy -O binary --only-section=.text "$t/no-car.o" "$t/no-car.bin"
+          for variant in full no_timer no_gic masked; do
+            flags=()
+            case "$variant" in
+              no_timer) flags=(--defsym OMIT_TIMER=1);;
+              no_gic) flags=(--defsym OMIT_GIC=1);;
+              masked) flags=(--defsym OMIT_UNMASK=1);;
+            esac
+            aarch64-linux-gnu-as -mcpu=cortex-a57 "${flags[@]}" qualification/cre_gpu_r27/irq_wfi.S -o "$t/$variant.o"
+            aarch64-linux-gnu-objcopy -O binary --only-section=.text "$t/$variant.o" "$t/$variant.bin"
+            aarch64-linux-gnu-objdump -d "$t/$variant.o" > "$t/evidence/$variant-disassembly.txt"
+            test "$(stat -c%s "$t/$variant.bin")" -le 4096
+          done
+          sha256sum "$t/"*.bin > "$t/evidence/diagnostic-hashes.txt"
+      - name: Hydrate exact previously qualified native GPL emulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cre-jfl-r3-tegra-qemu-native
+          run-id: 46332654474
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Actual CPU IRQ and WFI differential with independent QMP readback
+        run: |
+          set -euo pipefail
+          test "$(sha256sum replay/tegra-qemu-system-aarch64 | cut -d' ' -f1)" = 41ae53fc25a9ebc0c38621ca392bd9eb5f8e8f40e29fdf6fdf7d2414ef751c2e
+          chmod 700 replay/tegra-qemu-system-aarch64
+          test "$(git hash-object qualification/cre_gpu_r07/bpmp_boot/qmp_probe.py)" = b9c5d450f907eceb685285d59c767bf4a3d66425
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,socket,subprocess,sys,time
+          sys.path.insert(0,"qualification/cre_gpu_r07/bpmp_boot")
+          from qmp_probe import qmp_command
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])/"r27"
+          e=t/"evidence"
+          records={}
+          for variant in ("full","no_timer","no_gic","masked","no_car"):
+              sock=t/f"{variant}.sock"
+              a=t/("full.bin" if variant=="no_car" else f"{variant}.bin")
+              b=t/("no-car.bin" if variant=="no_car" else "bpmp.bin")
+              cmd=["./replay/tegra-qemu-system-aarch64","-M","tegrax1","-m","1024","-audio","driver=none","-nodefaults","-display","none","-serial","none","-monitor","none","-device",f"loader,file={a},addr=0x80010000,force-raw=on","-bootloader",str(b),"-qmp",f"unix:{sock},server=on,wait=off"]
+              with (e/f"{variant}-stderr.txt").open("wb") as err:
+                  child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err,start_new_session=True)
+                  try:
+                      deadline=time.monotonic()+10
+                      while not sock.exists() and child.poll() is None and time.monotonic()<deadline: time.sleep(.05)
+                      assert sock.exists(),f"missing QMP for {variant}"
+                      with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+                          conn.settimeout(4)
+                          conn.connect(str(sock))
+                          stream=conn.makefile("rwb",buffering=0)
+                          assert "QMP" in json.loads(stream.readline())
+                          qmp_command(stream,{"execute":"qmp_capabilities"})
+                          samples=[]
+                          for delay in (.15,.2,.3,.7,1.0,1.0):
+                              time.sleep(delay)
+                              raw=qmp_command(stream,{"execute":"human-monitor-command","arguments":{"command-line":"xp /31wx 0x8000a300"}})
+                              words=[]
+                              for line in raw.splitlines():
+                                  if ":" in line: words.extend(int(v,16) for v in re.findall(r"0x([0-9a-fA-F]{1,8})\b",line.split(":",1)[1]))
+                              assert len(words)==31,raw
+                              samples.append({"raw":raw,"words":words})
+                          stream.close()
+                  finally:
+                      if child.poll() is None: child.terminate()
+                      try: child.wait(timeout=4)
+                      except subprocess.TimeoutExpired: child.kill();child.wait(timeout=4)
+              w=samples[-1]["words"]
+              u64=lambda i:w[i]|(w[i+1]<<32)
+              item={"entered":w[0]==0x54494d45,"completed":w[14]==0x54494d44,"el3":w[1],"el1":w[2],"frequency":w[3],"counter_delta":u64(6)-u64(4) if w[14]==0x54494d44 else None,"timer_ctl_at_handler":w[8],"expected_wfi_return_pc":u64(16),"wfi_armed":w[18]==0x57464931,"irq_count":w[19],"iar":w[20],"irq_return_pc":u64(22),"saved_pstate":u64(24),"unexpected_exception":w[30]!=0,"pending_after_ack":w[13],"precompletion_wfi_sample":any(s["words"][18]==0x57464931 and s["words"][19]==0 for s in samples),"samples":samples}
+              records[variant]=item
+              print("IRQ_WFI_PROFILE",variant,json.dumps({k:v for k,v in item.items() if k!="samples"},sort_keys=True))
+          assert not records["no_car"]["entered"] and not records["no_car"]["completed"]
+          for variant in ("full","no_timer","no_gic","masked"):
+              x=records[variant]
+              assert x["entered"] and x["wfi_armed"] and x["el3"]==12 and x["el1"]==4 and x["frequency"]==19200000
+              assert not x["unexpected_exception"]
+          for variant in ("no_timer","no_gic","masked"):
+              assert records[variant]["irq_count"]==0 and not records[variant]["completed"]
+          f=records["full"]
+          delivered=f["completed"] and f["irq_count"]==1 and f["iar"]==30 and bool(f["timer_ctl_at_handler"]&4)
+          wfi=delivered and f["irq_return_pc"]==f["expected_wfi_return_pc"] and f["precompletion_wfi_sample"]
+          result={"schema":"cre.gpu.r27.native-irq-wfi/1","profiles":records,"irq_delivery_observed":delivered,"wfi_return_observed":wfi,"linux_scheduler_qualified":False,"linux_boot_qualified":False,"physical_jetson_hil":False}
+          (e/"irq-wfi.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          print("NATIVE_IRQ_WFI_BOUNDARY",json.dumps({k:v for k,v in result.items() if k!="profiles"},sort_keys=True))
+          assert delivered and wfi,"Actual IRQ/WFI causal gate not met; retained evidence"
+          PY
+      - name: Retain raw native diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cre-gpu-r27-native-irq-wfi-evidence
+          path: ${{ runner.temp }}/r27/evidence/
+          retention-days: 7
+          if-no-files-found: warn
