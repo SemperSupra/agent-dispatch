@@ -50,3 +50,26 @@ host-kernel audit, event hold, causal intent inference or additional
 enforcement. It does not broaden permissions. The sibling is a separate
 fresh body, not a restored checkpoint. The two public CI matrix arms
 exercise the original mode and the detector mode separately.
+
+## Resumable control and unavailable-observation cases
+
+With the same admitted exercise command and `--detect-denial`, choose one:
+
+- `--freeze-resume` verifies actual Docker pause/unpause and cgroup.events
+  frozen=1 then frozen=0 on the same live sibling incarnation. Independent
+  checks refuse foreign/stale pause and thaw, preserve the other body, and
+  verify the resumed sibling later produces the expected recovery bytes.
+  This is scoped freeze/thaw while FIFO-gated, not held syscall or checkpoint
+  restoration. A successful provider acknowledgement alone is not proof.
+- `--missing-trace` runs the owned guest without QEMU trace while its sibling
+  is traced. The actual live missing event reaches a bounded timeout; the
+  owned gate is not released, identity and unchanged output are observed,
+  the existing scoped STOP runs, and the sibling completes. This tests an
+  unavailable instrumentation vantage, not a sensor crash, malicious event
+  suppression, or provider transport failure.
+
+Both modes retain separate observation fields and use the existing independent
+output/retirement oracle. A failing run is not promoted; cleanup uncertainty
+remains explicit. CI runs plain, detector, freeze and missing_trace separately.
+No additional host policy, arbitrary target, remote control service or new
+execution authority is provided.

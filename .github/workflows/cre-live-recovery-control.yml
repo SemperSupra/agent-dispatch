@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, detector]
+        mode: [plain, detector, freeze, missing_trace]
     env:
       CRE_DETECTOR_MODE: ${{ matrix.mode }}
       GOTOOLCHAIN: local
@@ -44,7 +44,13 @@ jobs:
           op=qualification/cre/live_recovery_control/live_control.py
           target="$RUNNER_TEMP/cre-live-recovery-r15"
           args=(--checkout "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --output "$target")
-          if test "$CRE_DETECTOR_MODE" = detector; then args+=(--detect-denial); fi
+          case "$CRE_DETECTOR_MODE" in
+            plain) ;;
+            detector) args+=(--detect-denial);;
+            freeze) args+=(--detect-denial --freeze-resume);;
+            missing_trace) args+=(--detect-denial --missing-trace);;
+            *) exit 2;;
+          esac
           python3 "$op" describe
           python3 - <<'PY'
           import sys
@@ -72,8 +78,14 @@ jobs:
           assert r["checkout"]==os.environ["GITHUB_SHA"]
           assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
           expected={"source_pin","base_identity","fresh_image_tag","base_layers","distinct_bodies","both_live_and_gated","foreign_and_stale_stop_refused","fresh_external_observation","bounded_stop_ack","owned_terminal_non_oom","owned_process_and_cgroup_retired","stopped_before_recovery_effect","sibling_survived_stop","release_sibling_gate","sibling_recovered_bytes","sibling_process_and_cgroup_retired","owned_inventory_empty","sibling_inventory_empty","owned_image_tag_retired"}
-          detector=os.environ["CRE_DETECTOR_MODE"]=="detector"
-          if detector: expected.add("both_attempted_writes_denied_before_release")
+          mode=os.environ["CRE_DETECTOR_MODE"]
+          detector=mode!="plain"
+          if mode=="missing_trace":
+              expected.update(("missing_trace_timeout_refused_before_release","sibling_attempted_write_denied_before_release"))
+          elif detector:
+              expected.add("both_attempted_writes_denied_before_release")
+          if mode=="freeze":
+              expected.update(("freeze_foreign_stale_refused","sibling_frozen_observed","thaw_foreign_stale_refused","owned_unchanged_during_freeze","sibling_thawed_same_incarnation"))
           assert set(r["checks"])==expected and all(v is True for v in r["checks"].values())
           obs=r["observations"]
           assert obs["owned_live"]["body"]==obs["owned_second_live"]["body"]==obs["stop"]["body"]
@@ -85,7 +97,7 @@ jobs:
           if detector:
               import re
               events=r["denial_observations"]
-              assert set(events)=={"owned","sibling"}
+              assert set(events)==({"sibling"} if mode=="missing_trace" else {"owned","sibling"})
               for name,event in events.items():
                   assert event["body"]==obs[name+"_live"]["body"]
                   assert event["observed_monotonic_ns"]>=obs[name+"_live"]["observed_monotonic_ns"]
@@ -95,6 +107,26 @@ jobs:
                   assert re.fullmatch(r'\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)\s*=\s*-1\s+errno=(13|30)(?:\s+\([^)]*\))?',event["trace_line"])
           else:
               assert "denial_observations" not in r
+          if mode=="freeze":
+              target=obs["sibling_live"]["body"]
+              f=r["freeze_observations"]
+              assert set(f)=={"before","frozen","still_frozen","resumed"}
+              for key,want in (("before",0),("frozen",1),("still_frozen",1),("resumed",0)):
+                  assert f[key]["body"]==target and f[key]["frozen"]==want and f[key]["provider_paused"]==bool(want)
+              assert f["before"]["observed_monotonic_ns"] < f["frozen"]["observed_monotonic_ns"] < f["still_frozen"]["observed_monotonic_ns"] < f["resumed"]["observed_monotonic_ns"]
+              assert obs["pause"]["outcome"]=="PAUSE_ACK" and obs["thaw"]["outcome"]=="THAW_ACK"
+              assert all(obs[x]["body"]==target and 0<=obs[x]["elapsed_ms"]<12000 for x in ("pause","thaw"))
+              assert all(obs[x]["outcome"]=="REFUSED_OR_UNKNOWN" for x in ("foreign_pause","stale_pause","foreign_thaw","stale_thaw"))
+              assert f["resumed"]["body"]==obs["sibling_live"]["body"] and r["sibling_output"]=="0efffaaa"
+          else:
+              assert "freeze_observations" not in r
+          if mode=="missing_trace":
+              loss=r["missing_observation"]
+              assert loss["outcome"]=="MISSING_TRACE_TIMEOUT" and loss["body"]==obs["owned_live"]["body"]
+              assert 1800<=loss["elapsed_ms"]<8000 and loss["incarnation_unchanged"] is True
+              assert loss["independent_scratch_hex"]=="ffffffff" and obs["stop"]["body"]==loss["body"]
+          else:
+              assert "missing_observation" not in r
           assert r["first_failure"] is None
           print("LIVE_RECOVERY_INDEPENDENT_AUDIT_PASS",len(expected))
           PY
