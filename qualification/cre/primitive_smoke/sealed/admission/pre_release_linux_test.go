@@ -43,7 +43,8 @@ int main(int argc, char **argv) {
     char observed[sizeof(expected)-1];
     if (pread(3, observed, sizeof(observed), 0) != (ssize_t)sizeof(observed) ||
         memcmp(expected, observed, sizeof(observed))) return 125;
-    if ((fcntl(3, F_GET_SEALS) & 15) != 15) return 125;
+    int seals = fcntl(3, F_GET_SEALS);
+    if (seals < 0 || (seals & 15) != 15) return 125;
     return write(STDOUT_FILENO, "FIXTURE_OK\n", 11) == 11 ? 0 : 125;
 }
 `
