@@ -76,7 +76,7 @@ func TestR05CExitVersusReap(t *testing.T) {
 			}()
 			_ = inR.Close()
 			_ = outW.Close()
-			if err := outR.SetReadDeadline(time.Now().Add(3*time.Second)); err != nil {
+			if err := outR.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			var ready [6]byte
