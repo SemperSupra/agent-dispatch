@@ -102,6 +102,39 @@ class VerdictError(ValueError):
     pass
 
 
+def expected_public_review_brief() -> dict:
+    """Fixed fictional answer/anchor oracle, separate from Go producer."""
+    def row(id_, language, question, asof, status, value, citations=(), attachments=()):
+        return {"id": id_, "language": language, "question": question,
+                "as_of": asof, "status": status, "value": value,
+                "citations": list(citations), "attachments": list(attachments)}
+
+    def citation(id_, raw, quote):
+        data, anchor = raw.encode("utf-8"), quote.encode("utf-8")
+        start = data.index(anchor)
+        return {"OccurrenceID": id_, "SourceSHA256": hashlib.sha256(data).hexdigest(),
+                "Start": start, "End": start + len(anchor), "Quote": quote}
+
+    def attachment(id_, payload):
+        return {"SourceOccurrenceID": "a-1", "AttachmentID": id_,
+                "Filename": "report.txt", "SHA256": hashlib.sha256(payload.encode()).hexdigest()}
+
+    return {"schema": "public-mail-review-brief/v1", "scope": "FICTIONAL_TYPED_ONLY", "rows": [
+        row("budget-before", "en", "Budget before revision?", "2026-05-02T23:59:59Z", "SUPPORTED", "120", [citation("a-1", "Subject: Fictional coast budget\nCoast budget: 120 units.\n", "Coast budget: 120 units.")]),
+        row("budget-after", "en", "Budget after revision?", "2026-05-03T12:00:00Z", "SUPPORTED", "150", [citation("b-1", "Subject: Fictional coast budget revision\nCoast budget: 150 units.\n", "Coast budget: 150 units.")]),
+        row("approval-de", "de", "Genehmigungsstatus am 3. Mai?", "2026-05-03T17:00:00Z", "SUPPORTED", "denied", [citation("a-3", "Betreff: Küstenfreigabe\nBudgetfreigabe abgelehnt.\n", "Budgetfreigabe abgelehnt.")]),
+        row("approval-th", "th", "สถานะอนุมัติวันที่ 5 พฤษภาคม?", "2026-05-05T09:00:00Z", "SUPPORTED", "approved", [citation("a-4", "เรื่อง: อนุมัติชายฝั่ง\nอนุมัติแล้ว\n", "อนุมัติแล้ว")]),
+        row("unknown", "en", "Approval before any approval evidence?", "2026-05-01T18:00:00Z", "ABSTAIN", ""),
+        row("attachments", "en", "Distinct report.txt attachments in a-1?", "", "SUPPORTED", "2", (), [attachment("a-1/0", "fictional report first attachment"), attachment("a-1/1", "fictional report second attachment")]),
+    ]}
+
+
+def verify_public_review_brief(brief: object) -> None:
+    # Canonical JSON comparison distinguishes booleans from integers.
+    if json.dumps(brief, sort_keys=True, ensure_ascii=False) != json.dumps(expected_public_review_brief(), sort_keys=True, ensure_ascii=False):
+        raise VerdictError("GO_REVIEW_BRIEF_MISMATCH")
+
+
 def strict_json(raw: bytes):
     def no_duplicate(pairs):
         result = {}
@@ -155,7 +188,12 @@ def evaluate(
     if doc["qualified"] is not True:
         raise VerdictError("WORKLOAD_NOT_QUALIFIED")
     result = doc["result"]
-    if not isinstance(result, dict) or set(result) != RESULT_FIELDS[p["workload"]]:
+    allowed = RESULT_FIELDS[p["workload"]]
+    # Historical v1 receipts retain their original scope; only receipts carrying
+    # the independently checked extension attest the report.
+    if p["workload"] == "mail-evidence-go-challenge" and isinstance(result, dict) and "review_brief" in result:
+        allowed = allowed | {"review_brief"}
+    if not isinstance(result, dict) or set(result) != allowed:
         raise VerdictError("WORKLOAD_RESULT_FIELDS_UNTRUSTED")
     if result["classification"] != "PASS" or result["oracle_verified"] is not True:
         raise VerdictError("WORKLOAD_ORACLE_NOT_VERIFIED")
@@ -313,6 +351,8 @@ def evaluate(
                 not isinstance(result.get("verdict_sha256"), str) or
                 not HEX64.fullmatch(result["verdict_sha256"])):
             raise VerdictError("GO_EVIDENCE_SCOPE_OR_GOLD_MISMATCH")
+        if "review_brief" in result:
+            verify_public_review_brief(result["review_brief"])
     if p["workload"] == "mail-ragmail-loss-witness":
         if (result.get("evidence_loss_confirmed") is not True or
                 result.get("reader_qualified") is not False or
