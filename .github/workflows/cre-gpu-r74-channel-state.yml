@@ -1,0 +1,85 @@
+name: CRE GPU R74 channel state fixture
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r74-channel-state.yml'
+      - 'qualification/cre_gpu_r74/**'
+
+permissions:
+  contents: read
+
+jobs:
+  channel-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check standalone fixture and prepare exact donor
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r74"
+          lane="$GITHUB_WORKSPACE/qualification/cre_gpu_r74"
+          mkdir -p "$root/evidence"
+          cd "$root"
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          cc -std=c11 -O2 -Wall -Wextra -Werror "$lane/fixture.c" -o fixture
+          ./fixture | tee evidence/source-cases.txt
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/yellows8/tegra_qemu.git 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C donor checkout -q --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C donor rev-parse HEAD > evidence/donor-revision.txt
+          patch="$GITHUB_WORKSPACE/qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch"
+          test "$(git -C donor hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git -C donor apply "$patch"
+          curl --retry 2 -fsSL https://raw.githubusercontent.com/SemperSupra/agent-dispatch/87e740d1800bdcc1fb6f047c7bd67b8afd834b46/qualification/cre_gpu_r53/apply_completion_candidate.py -o r53.py
+          test "$(git -C donor hash-object r53.py)" = 2d88867162a6ff6afc6438485fbbdbcb3c88452d
+          python3 r53.py donor/hw/arm/tegra2/apb/i2c/i2c.c
+          gpu=donor/hw/arm/tegra2/ahb/gpu/gpu.c
+          r72="$GITHUB_WORKSPACE/qualification/cre_gpu_r72/apply.py"
+          test "$(git -C donor hash-object "$r72")" = 4021c3b8d74b54894091b9d169bb7d9ef17fa03c
+          python3 "$r72" "$gpu"
+          test "$(sha256sum "$gpu" | cut -d' ' -f1)" = 156f468f9ebb3b720b1d4f83abc35d3246ce17c79fb0ea0b2b2254398780ced6
+          python3 "$lane/apply.py" "$gpu"
+          git -C donor diff --check
+          sha256sum "$gpu" donor/hw/arm/tegra2/apb/i2c/i2c.c > evidence/candidate-source-sha256.txt
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/qualification/cre_gpu_r68_r69/probe.py")" = 7d5343a4aef6b3edac9b3d35ecc253cd0c762990
+      - name: Build native Tegra candidate
+        run: |
+          set -euo pipefail
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+          root="$RUNNER_TEMP/r74"
+          mkdir "$root/donor/build"
+          cd "$root/donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          ln -s "$PWD/qemu-system-aarch64" "$root/qemu"
+          sha256sum qemu-system-aarch64 > "$root/evidence/native-binary-sha256.txt"
+      - name: Observe channel transitions and repeat predecessor checks
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r74"
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r74/native.py"
+          test -s evidence/r74-receipt.json
+          for revision in r70 r72; do
+            mkdir "$revision"
+            ln -s "$PWD/qemu" "$revision/qemu"
+            (cd "$revision"; python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_$revision/native.py")
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r74-channel-state
+          path: |
+            ${{ runner.temp }}/r74/evidence/
+            ${{ runner.temp }}/r74/r70/evidence/
+            ${{ runner.temp }}/r74/r72/evidence/
+          retention-days: 7
+          if-no-files-found: warn
