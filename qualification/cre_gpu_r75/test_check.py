@@ -7,16 +7,17 @@ import unittest
 from check import Binding, Context, FIXTURE_SPAN, Receipt, Snapshot, check
 
 
-ADMITTED = Binding("synthetic-run", 7, 2, 0x100008, FIXTURE_SPAN, "synthetic-ordinary-ram")
+ADMITTED = Binding("synthetic-run", "observe-1", 7, 2, 0x100008, FIXTURE_SPAN, "synthetic-ordinary-ram")
 PAYLOAD = b'{"pdb_guest_physical":8192,"gpfifo_gpu_virtual":4294967296}'
 CONTEXT = Context(8192, 4294967296)
 
 
 def observed(binding=ADMITTED, payload=PAYLOAD, context=CONTEXT):
     span = payload.ljust(FIXTURE_SPAN, b" ")
-    snapshot = Snapshot(span, (b"left", b"right"), (0, 0, 0), False)
-    return Receipt(binding, True, True, True, True, snapshot, snapshot, True,
-                   "read-ok", binding, len(span), sha256(span).hexdigest(), context)
+    snapshot = Snapshot(binding, span, (b"left", b"rght"), (0, 0, 0), False)
+    return Receipt(binding, True, True, True, True, snapshot, snapshot, True, "read-ok",
+                   terminal_identity=binding, read_identity=binding, byte_count=len(span),
+                   sha256=sha256(span).hexdigest(), context=context)
 
 
 def without_read(receipt, outcome, identity=None, **changes):
@@ -66,7 +67,9 @@ class TestContextEvidence(unittest.TestCase):
                        {"after": None}, {"read_identity": None}, {"byte_count": FIXTURE_SPAN - 1},
                        {"byte_count": float(FIXTURE_SPAN)},
                        {"sha256": "0" * 64}, {"context": Context(4294967296, 8192)}, {"opt_in": 1},
-                       {"read_identity": replace(ADMITTED, channel=8)}):
+                       {"read_identity": replace(ADMITTED, channel=8)}, {"terminal_identity": None},
+                       {"terminal_identity": replace(ADMITTED, operation="foreign-close")},
+                       {"before": replace(valid.before, guards=None)}, {"context": {}}):
             with self.subTest(change=change):
                 self.assertEqual(check(ADMITTED, replace(valid, **change)), "UNKNOWN")
         high = replace(valid.before, irq_sampled_high=True)
@@ -74,12 +77,28 @@ class TestContextEvidence(unittest.TestCase):
 
     def test_observed_effect_is_not_hidden_by_missing_terminal(self):
         valid = observed()
-        for change in ({"guards": (b"changed", b"right")}, {"status": (1, 0, 0)},
+        for change in ({"guards": (b"edit", b"rght")}, {"status": (1, 0, 0)},
                        {"irq_sampled_high": True}, {"span": b"?" + valid.after.span[1:]}):
             with self.subTest(change=change):
                 after = replace(valid.after, **change)
                 self.assertEqual(check(ADMITTED, replace(valid, after=after, terminal_ordered=None)),
                                  "UNEXPECTED_EFFECT")
+
+    def test_equal_snapshots_from_different_operations_do_not_qualify(self):
+        valid = observed()
+        for field, value in (("operation", "observe-2"), ("run", "foreign-run"), ("generation", 1),
+                             ("channel", 8), ("base", ADMITTED.base + 8), ("region", "foreign-ram")):
+            foreign = replace(valid.before, binding=replace(ADMITTED, **{field: value}))
+            for snapshots in ({"before": foreign}, {"after": foreign}, {"before": foreign, "after": foreign}):
+                with self.subTest(field=field, samples=tuple(snapshots)):
+                    self.assertEqual(check(ADMITTED, replace(valid, **snapshots)), "UNKNOWN")
+
+    def test_equal_incomplete_readbacks_do_not_qualify(self):
+        valid = observed()
+        for change in ({"guards": (b"l", b"r")}, {"status": (0,)}, {"status": (0, -1, 0)}):
+            both = replace(valid.before, **change)
+            with self.subTest(change=change):
+                self.assertEqual(check(ADMITTED, replace(valid, before=both, after=both)), "UNKNOWN")
 
 
 if __name__ == "__main__":
