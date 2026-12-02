@@ -36,7 +36,7 @@ jobs:
           test "$(git -C donor hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
           git -C donor apply "$patch"
           curl --retry 2 -fsSL https://raw.githubusercontent.com/SemperSupra/agent-dispatch/87e740d1800bdcc1fb6f047c7bd67b8afd834b46/qualification/cre_gpu_r53/apply_completion_candidate.py -o r53.py
-          test "$(git -C donor hash-object r53.py)" = 2d88867162a6ff6afc6438485fbbdbcb3c88452d
+          test "$(git -C donor hash-object "$PWD/r53.py")" = 2d88867162a6ff6afc6438485fbbdbcb3c88452d
           python3 r53.py donor/hw/arm/tegra2/apb/i2c/i2c.c
           gpu=donor/hw/arm/tegra2/ahb/gpu/gpu.c
           r72="$GITHUB_WORKSPACE/qualification/cre_gpu_r72/apply.py"
