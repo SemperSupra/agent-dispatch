@@ -102,8 +102,8 @@ func TestSyntheticImageMustDecodeAndHash(t *testing.T) {
 }
 
 
-// R75 public-only behavioral oracle for the missing R53 private acceptance.
-// Neither function models nor imports Winnow's private Service.Acquire.
+// R75 public-only behavioral oracle for cancellation and recovery.
+// Independent synthetic contract, not copied from any private application.
 type publicR75Job struct {
     ID string `json:"id"`
     Phase string `json:"phase"`
