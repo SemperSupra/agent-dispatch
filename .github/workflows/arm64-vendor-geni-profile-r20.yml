@@ -153,7 +153,11 @@ jobs:
           assert b.get('CONFIG_SERIAL_GENI_UART_NR_PORTS_MAX')=='15'
           # No silent changes outside the selected driver family and auto-selected serial support.
           allowed=re.compile(r'^CONFIG_(MSM_GENI_SE.*|QCOM_GENI_SE|SERIAL_(MSM_GENI.*|QCOM_GENI.*|GENI_UART_NR_PORTS_MAX)|I2C_QCOM_GENI.*|SPI_QCOM_GENI.*)$')
-          assert all(allowed.fullmatch(x['key']) for x in diff),diff
+          expected_disabled={'CONFIG_I2C_MSM_GENI','CONFIG_SPI_MSM_GENI'}
+          assert all(b.get(k)=='n' and a.get(k) is None for k in expected_disabled)
+          assert all(allowed.fullmatch(x['key']) or (x['key'] in expected_disabled and x['before'] is None and x['after']=='n') for x in diff),diff
+          assert len(diff)==14,diff
+          assert __import__('hashlib').sha256((o/'kernel.config').read_bytes()).hexdigest()=='d086384e060d3df377e73d31b0aad978beb2537bd81ede6344f504d0a7df69aa'
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
