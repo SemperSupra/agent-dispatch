@@ -596,6 +596,7 @@ def _execute(workload: str, timeout: int) -> dict:
                 and result.get("PersistenceRecovery") is True
                 and result.get("ModelInference") is False
                 and result.get("NativePSTConformance") == "NOT_TESTED"
+                and isinstance(result.get("ReviewBrief"), dict)
                 and isinstance(result.get("CorpusSHA256"), str)
                 and re.fullmatch(r"[0-9a-f]{64}", result["CorpusSHA256"]) is not None)
         except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired):
@@ -614,6 +615,7 @@ def _execute(workload: str, timeout: int) -> dict:
             "restart_verified": bool(accepted),
             "native_pst_qualified": False,
             "corpus_sha256": result.get("CorpusSHA256") if accepted else None,
+            "review_brief": result.get("ReviewBrief") if accepted else None,
             "verdict_sha256": hashlib.sha256(run.stdout).hexdigest() if accepted else None,
         }
     if workload == "mail-ragmail-loss-witness":

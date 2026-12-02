@@ -120,5 +120,25 @@ class IndependentReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(v.VerdictError,"TRUSTED_ARTIFACT_SHA_INVALID"):
             check(raw,receipt_hash="secret")
 
+
+class PublicReviewBriefTests(unittest.TestCase):
+    def test_exact_fictional_review_brief_and_mutations(self):
+        import copy
+        valid = v.expected_public_review_brief()
+        v.verify_public_review_brief(valid)
+        for path, replacement in ((("rows", 0, "value"), "999"),
+                                   (("rows", 3, "citations", 0, "Start"), 0),
+                                   (("rows", 4, "status"), "SUPPORTED"),
+                                   (("rows", 5, "attachments"), []),
+                                   (("scope",), "PRODUCTION")):
+            with self.subTest(path=path):
+                bad = copy.deepcopy(valid)
+                target = bad
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = replacement
+                with self.assertRaises(v.VerdictError):
+                    v.verify_public_review_brief(bad)
+
 if __name__=="__main__":
     unittest.main()
