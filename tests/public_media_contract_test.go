@@ -5,6 +5,11 @@ package publiccontract
 import (
     "bytes"
     "crypto/sha256"
+    "time"
+    "path/filepath"
+    "os"
+    "encoding/json"
+    "context"
     "encoding/hex"
     "errors"
     "image"
@@ -94,4 +99,99 @@ func TestSyntheticImageMustDecodeAndHash(t *testing.T) {
     if len(hex.EncodeToString(hash[:])) != 64 { t.Fatal("digest length") }
     truncated := buf.Bytes()[:16]
     if _, _, err := image.Decode(bytes.NewReader(truncated)); err == nil { t.Fatal("truncated bytes falsely decoded") }
+}
+
+
+// R75 public-only behavioral oracle for the missing R53 private acceptance.
+// Neither function models nor imports Winnow's private Service.Acquire.
+type publicR75Job struct {
+    ID string `json:"id"`
+    Phase string `json:"phase"`
+    Receipt bool `json:"receipt"`
+}
+
+func publicR75Save(root string,j publicR75Job) error {
+    bytes,err:=json.Marshal(j);if err!=nil{return err}
+    f,err:=os.CreateTemp(root,".public-r75-");if err!=nil{return err}
+    defer os.Remove(f.Name())
+    if _,err=f.Write(bytes);err!=nil {f.Close();return err}
+    if err=f.Sync();err!=nil {f.Close();return err}
+    if err=f.Close();err!=nil{return err}
+    return os.Rename(f.Name(),filepath.Join(root,j.ID+".json"))
+}
+func publicR75Recover(ctx context.Context,root string,onSave func(string))([]string,error) {
+    entries,err:=os.ReadDir(root);if err!=nil{return nil,err}
+    var marked []string
+    for _,entry:=range entries{
+        select{case <-ctx.Done():return marked,ctx.Err();default:}
+        if entry.IsDir()||filepath.Ext(entry.Name())!=".json" {continue}
+        bytes,err:=os.ReadFile(filepath.Join(root,entry.Name()));if err!=nil{return marked,err}
+        var j publicR75Job
+        if err=json.Unmarshal(bytes,&j);err!=nil{return marked,err}
+        if j.Phase!="ADMITTED"{continue}
+        j.Phase="RECOVERY_REQUIRED"
+        if err=publicR75Save(root,j);err!=nil{return marked,err}
+        marked=append(marked,j.ID)
+        if onSave!=nil {onSave(j.ID)}
+    }
+    return marked,nil
+}
+
+func TestR75PublicSyntheticCancellationWaitAndNoPhantomPublication(t *testing.T) {
+    for rep:=0;rep<3;rep++ {
+        root:=t.TempDir()
+        ctx,cancel:=context.WithCancel(context.Background())
+        entered:=make(chan struct{})
+        finished:=make(chan error,1)
+        go func(){
+            stage:=filepath.Join(root,"staging.tmp")
+            if err:=os.WriteFile(stage,[]byte("unverified bytes"),0600);err!=nil{finished<-err;return}
+            close(entered)
+            <-ctx.Done()
+            err:=os.Remove(stage)
+            if err!=nil{finished<-err;return}
+            finished<-ctx.Err()
+        }()
+        select{case <-entered:case <-time.After(2*time.Second):cancel();t.Fatal("synthetic downloader did not enter")}
+        cancel()
+        select{
+        case err:=<-finished:if err!=context.Canceled{t.Fatalf("rep %d: unexpected cancellation result: %v",rep,err)}
+        case <-time.After(2*time.Second):t.Fatalf("rep %d: downloader did not stop",rep)
+        }
+        files,err:=os.ReadDir(root)
+        if err!=nil||len(files)!=0{t.Fatalf("rep %d: phantom stage/object/receipt: %v %v",rep,files,err)}
+    }
+}
+
+func TestR75PublicSyntheticDurablePartialRecoveryAndReplay(t *testing.T) {
+    for rep:=0;rep<3;rep++{
+        root:=t.TempDir()
+        ids:=[]string{"fixture-z","fixture-b","fixture-k"}
+        for _,id:=range ids{
+            if err:=publicR75Save(root,publicR75Job{ID:id,Phase:"ADMITTED"});err!=nil{t.Fatal(err)}
+        }
+        ctx,cancel:=context.WithCancel(context.Background())
+        marked,err:=publicR75Recover(ctx,root,func(string){cancel()})
+        if err!=context.Canceled||len(marked)!=1{t.Fatalf("rep %d: missing truthful partial save: %v %v",rep,marked,err)}
+        // Use the *actual* returned ID, never rely on directory order.
+        savedID:=marked[0]
+        if savedID==""{t.Fatal("saved ID missing")}
+        firstBytes,e:=os.ReadFile(filepath.Join(root,savedID+".json"));if e!=nil{t.Fatal(e)}
+        var first publicR75Job
+        if json.Unmarshal(firstBytes,&first)!=nil||first.Phase!="RECOVERY_REQUIRED"||first.Receipt {
+            t.Fatalf("rep %d: false receipt or missing durable mark: %+v",rep,first)
+        }
+        rest,err:=publicR75Recover(context.Background(),root,nil)
+        if err!=nil||len(rest)!=2{t.Fatalf("rep %d: missing remaining job recovery: %v %v",rep,rest,err)}
+        for _,id:=range rest{if id==savedID{t.Fatal("first saved ID replayed again")}}
+        third,err:=publicR75Recover(context.Background(),root,nil)
+        if err!=nil||len(third)!=0{t.Fatalf("rep %d: repeated recovery not idempotent: %v %v",rep,third,err)}
+        for _,id:=range ids{
+            bytes,err:=os.ReadFile(filepath.Join(root,id+".json"));if err!=nil{t.Fatal(err)}
+            var j publicR75Job
+            if json.Unmarshal(bytes,&j)!=nil||j.Phase!="RECOVERY_REQUIRED"||j.Receipt {
+                t.Fatalf("rep %d: incomplete/false publication for %s: %+v",rep,id,j)
+            }
+        }
+    }
 }
