@@ -1,0 +1,81 @@
+name: CRE GPU R73 channel context register contract
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r73-channel-contract.yml'
+      - 'qualification/cre_gpu_r73/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  channel-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin prior native emulator and original source contracts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/r73"
+          mkdir "$t"
+          cd "$t"
+          mkdir evidence refs
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15553321440/zip" -o prior.zip
+          echo '8948532eb7bd419d5f8d5fd89ee3b6eb3eeb83b20e0c5d4018b84f27f91647fb  prior.zip' | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,pathlib,hashlib
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          b=z.read("tegra-qemu-system-aarch64")
+          assert hashlib.sha256(b).hexdigest()=="7a1e6fd31bbe1901fe1fa73007016498a9cece60751c0b95510475a8d17846d7"
+          pathlib.Path("qemu").write_bytes(b)
+          pathlib.Path("evidence/binary-sha256.txt").write_text(hashlib.sha256(b).hexdigest()+"\n")
+          PY
+          chmod 700 qemu
+          q=https://raw.githubusercontent.com/yellows8/tegra_qemu/1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          l=https://raw.githubusercontent.com/OE4T/linux-tegra-4.9/6944a5ce1dae5947ff24ada6b6592d9e3062d38c/nvidia/nvgpu/drivers/gpu/nvgpu
+          pin() {
+            local url="$1" path="$2" hash="$3"
+            curl --retry 2 -fsSL "$url/$path" -o "refs/$(basename "$path")"
+            test "$(git -C "$GITHUB_WORKSPACE" hash-object "$PWD/refs/$(basename "$path")")" = "$hash"
+            printf '%s %s/%s\n' "$hash" "$url" "$path"
+          }
+          {
+            pin "$q" hw/arm/tegra2/ahb/gpu/gpu.c 2f05a5331a33bff87cb0aac98a8e3773318b63e8
+            pin "$l" gm20b/fifo_gm20b.c f866b6bb894cb53016d6e40551bb51b0d58ec893
+            pin "$l" gk20a/fifo_gk20a.c a5402e0f52f5b9f688e328d1d1e61dfb9b9094c5
+            pin "$l" gm20b/hal_gm20b.c ffbe35e308e750281528c37fa8e6fbbd2ba9dd02
+            pin "$l" include/nvgpu/hw/gm20b/hw_ccsr_gm20b.h adfce72378f361471a357cc5ad455c2d95364912
+            pin "$l" include/nvgpu/hw/gm20b/hw_ram_gm20b.h 2414abf04f24584136a0b58757654e7163f5bfc2
+          } > evidence/source-pins.txt
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$GITHUB_WORKSPACE/qualification/cre_gpu_r68_r69/probe.py")" = 7d5343a4aef6b3edac9b3d35ecc253cd0c762990
+      - name: Compile driver producer and observe native CCSR transport
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r73"
+          PYTHONPYCACHEPREFIX="$PWD/cache" python3 -m py_compile "$GITHUB_WORKSPACE/qualification/cre_gpu_r73/probe.py"
+          python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r73/probe.py"
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path("evidence")
+          r=json.loads((p/"r73-receipt.json").read_text())
+          assert set(r["rows"])=={"0","7","127","128","511"}
+          assert all(len(x)==5 for x in r["rows"].values())
+          assert not r["actual_driver_executed"] and not r["context_dma_executed"]
+          expected={"executing-source.txt","binary-sha256.txt","source-pins.txt","r73-receipt.json"}
+          expected|={f"r73-ch{k}{s}" for k in r["rows"] for s in ("-transport.json",".stderr")}
+          assert {x.name for x in p.iterdir()}==expected
+          print("exact evidence member set",len(expected))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r73-channel-contract
+          path: ${{ runner.temp }}/r73/evidence/
+          retention-days: 7
+          if-no-files-found: error
