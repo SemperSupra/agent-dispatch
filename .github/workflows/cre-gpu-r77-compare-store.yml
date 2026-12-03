@@ -1,0 +1,90 @@
+name: CRE GPU R77 compare predicates and conditional stores
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r77-compare-store.yml'
+      - 'qualification/cre_gpu_r77_compare/**'
+      - 'qualification/cre_gpu_r77_store/**'
+permissions:
+  contents: read
+jobs:
+  semantics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [compare, store]
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 12330dceb23091d204ccc3d8f17abfcfadd5dc7c
+          path: pinned-isa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f27f019af15c98b17e638465b61f5cf23ad7f03d
+          path: pinned-predicate
+          persist-credentials: false
+      - name: Materialize exact reviewed ISA and predicate sources in disposable module
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-isa rev-parse HEAD)" = 12330dceb23091d204ccc3d8f17abfcfadd5dc7c
+          test "$(git -C pinned-predicate rev-parse HEAD)" = f27f019af15c98b17e638465b61f5cf23ad7f03d
+          src="$GITHUB_WORKSPACE/pinned-isa/qualification/cre_gpu_r01/isa"
+          pred="$GITHUB_WORKSPACE/pinned-predicate/qualification/cre_gpu_r76_predicate/predicated_iadd.go"
+          test "$(git hash-object "$src/iadd.go")" = 46200d605763e717f85f03c2c6ef463f88e89c7b
+          test "$(git hash-object "$src/witness_memory.go")" = 412b5b4346b2bf218d08e5dc4115226d8d99d477
+          test "$(git hash-object "$src/check_encodings.py")" = 6ffc8bd4a195f70843a77b3c17bfad4cec92b709
+          test "$(git hash-object "$pred")" = ca1b70f63b77257cc142300a3be5360d563fe570
+          mkdir -p "$RUNNER_TEMP/r77/isa" "$RUNNER_TEMP/r77/evidence"
+          cp "$src/"*.go "$src/go.mod" "$src/check_encodings.py" "$pred" "$RUNNER_TEMP/r77/isa/"
+          cp "qualification/cre_gpu_r77_$LANE/"*.go "$RUNNER_TEMP/r77/isa/"
+      - name: Cross-check original instruction words using pinned source tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r77/isa"
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r77_compare/check_witnesses.py" "$LANE" check_encodings.py | tee ../evidence/encodings.json
+      - name: Execute host CPU semantics and complete-state oracle
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r77/isa"
+          export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+          go version | tee ../evidence/go-version.txt
+          go test -race -count=1 -v ./... | tee ../evidence/tests.txt
+          go vet ./...
+          if [ "$LANE" = compare ]; then
+            grep -q 'COMPARE_MATRIX cases=41472 writes=20736 skips=20736 chained_iadd=82944' ../evidence/tests.txt
+            grep -q 'COMPARE_REFUSALS cases=47' ../evidence/tests.txt
+          else
+            grep -q 'STORE_MATRIX cases=40960 writes=5120 skips=10240 refusals=25600' ../evidence/tests.txt
+            grep -q 'STORE_INVALID_INPUT cases=259' ../evidence/tests.txt
+          fi
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path("../evidence")
+          lane=os.environ["LANE"]
+          obs=json.loads((p/"encodings.json").read_text())
+          assert len(obs["observations"]) == (14 if lane=="compare" else 3)
+          receipt={"classification":"PASS","lane":lane,"source_witnesses":len(obs["observations"]),
+                   "scope":"host CPU bounded ISA fixture","native_qemu_run":False,"physical_gpu":False,
+                   "guest_driver":False,"real_gmmu":False,"cre_admission":False}
+          if lane=="compare":
+              receipt.update(cases=41472,writes=20736,skips=20736,chained_iadd=82944,invalid_inputs=47)
+          else:
+              receipt.update(cases=40960,writes=5120,skips=10240,refusals=25600,invalid_inputs=259)
+          (p/"result.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          print(json.dumps(receipt,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r77-${{ matrix.lane }}
+          path: ${{ runner.temp }}/r77/evidence/
+          retention-days: 7
+          if-no-files-found: warn
