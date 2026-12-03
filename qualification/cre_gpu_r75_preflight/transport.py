@@ -213,23 +213,32 @@ class Trial:
             self.t.event("requested_fault",fault="owned_child_sigkill")
             self.p.kill()
         else:
-            # Close the fully acknowledged QTest command channel in an
-            # orderly manner before QMP shuts down the whole emulator.
-            # A reset/error is not EOF and never receives a custody seal.
-            q=self.wires["qtest"]
-            need(not q.buf and not q.eof,"QTest pending bytes before half-close")
-            q.s.shutdown(socket.SHUT_WR)
-            self.t.event("half_close",role="qtest",direction="tx")
-            while not q.eof:
-                q.read_more()
-                while b"\n" in q.buf:
-                    raw=q.line()
-                    m=re.fullmatch(rb"IRQ (raise|lower) (\d+)\r?\n",raw)
-                    need(m is not None,("QTest after half-close",raw))
-                    self.irq.append([m[1].decode(),int(m[2])])
-            need(not q.buf,"partial QTest tail")
-            self.pause()
-            self.qmp("quit")
+            # Qualified target: explicit supervisor-controlled closure of
+            # both fully acknowledged streams BEFORE terminating the child.
+            # QMP quit itself reset the QMP peer in the prior experiment.
+            # Do not convert a socket reset to EOF, or claim QMP SHUTDOWN.
+            for role in ("qtest","qmp"):
+                w=self.wires[role]
+                need(not w.buf and not w.eof,"pending bytes before half-close")
+                w.s.shutdown(socket.SHUT_WR)
+                self.t.event("half_close",role=role,direction="tx")
+                while not w.eof:
+                    w.read_more()
+                    while b"\n" in w.buf:
+                        raw=w.line()
+                        if role=="qmp":
+                            v=json.loads(raw)
+                            need("event" in v and "id" not in v,("terminal qmp",v))
+                            self.qevents.append(v)
+                        else:
+                            m=re.fullmatch(rb"IRQ (raise|lower) (\d+)\r?\n",raw)
+                            need(m is not None,("QTest after half-close",raw))
+                            self.irq.append([m[1].decode(),int(m[2])])
+                need(not w.buf,"partial transport tail")
+                if role=="qtest":self.pause()
+            need(proc_identity(self.p.pid)==self.ident,"child identity changed")
+            self.t.event("supervisor_signal",signal="SIGTERM",after_both_eof=True)
+            self.p.terminate()
         # Preserve any queued terminal bytes and EOF on both sockets.
         deadline=time.monotonic()+10
         with selectors.DefaultSelector() as sel:
@@ -255,13 +264,16 @@ class Trial:
         if kill:need(rc!=0,"fault did not fail")
         else:
             need(rc==0,"unclean exit")
-            need(any(e.get("event")=="SHUTDOWN" for e in self.qevents),"missing shutdown event")
+            need(all(w.eof for w in self.wires.values()),"missing observed EOF")
         self.closed=True
     def cleanup(self):
         for w in self.wires.values():w.s.close()
         if self.p is not None:
             if self.p.poll() is None:
-                self.p.kill();self.p.wait(timeout=5)
+                try:self.p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.t.event("cleanup_intervention",signal="SIGKILL")
+                    self.p.kill();self.p.wait(timeout=5)
             if not any(x["kind"]=="exit" for x in self.t.rows):
                 self.t.event("exit",returncode=self.p.returncode)
         if hasattr(self,"err"):self.err.close()
@@ -281,6 +293,7 @@ class Trial:
                 "raw_tape_sha256":hashlib.sha256(tape).hexdigest(),
                 "custody_seal":hashlib.sha256(tape).hexdigest() if self.closed and rc==0 and self.failure is None else None,
                 "records":len(self.t.rows),"wire_bytes":self.t.nbytes,
+                "terminal_protocol":"owned_child_sigkill" if kill else "acknowledged_dual_halfclose_then_sigterm",
                 "classification":"PASS" if self.closed and rc==0 and self.failure is None else "FAIL" if self.closed and rc!=0 and self.failure is None else "UNKNOWN"}
 
 def replay_structure(rows):
@@ -288,9 +301,10 @@ def replay_structure(rows):
     need([r["seq"] for r in rows]==list(range(len(rows))),"sequence")
     need(all(a["ns"]<=b["ns"] for a,b in zip(rows,rows[1:])),"observation order")
     peers={};eofs=set();halfclosed=set();buf={};inflight=None;requests=set();events=[];irq=[]
-    spawned=None;ident=None;exit_rc=None;greet=False
+    spawned=None;ident=None;exit_rc=None;greet=False;signal_seen=False;reset_wait=False
     for r in rows:
         k=r["kind"]
+        need(exit_rc is None,"record after exit")
         if k=="spawn":
             need(spawned is None,"duplicate spawn");spawned=r["pid"]
         elif k=="process_identity":
@@ -307,13 +321,16 @@ def replay_structure(rows):
                     obj=json.loads(line)
                     if d=="tx":
                         q=obj["id"];need(inflight is None and q not in requests,"overlap/reused id");requests.add(q);inflight=(role,q,obj["execute"])
+                        if obj["execute"]=="system_reset":reset_wait=True
                     elif "QMP" in obj:
                         need(not greet and inflight is None,"greeting");greet=True
-                    elif "event" in obj:events.append(obj["event"])
+                    elif "event" in obj:
+                        events.append(obj["event"])
+                        if obj["event"]=="RESET":reset_wait=False
                     else:
                         need(inflight is not None and inflight[:2]==(role,obj.get("id")) and "return" in obj and "error" not in obj,"QMP correlation");inflight=None
                 elif d=="tx":
-                    need(inflight is None,"overlap");inflight=(role,None,line.decode())
+                    need(inflight is None and not reset_wait,"overlap or reset not observed");inflight=(role,None,line.decode())
                 else:
                     m=re.fullmatch(rb"IRQ (raise|lower) (\d+)\r?",line)
                     if m:irq.append([m[1].decode(),int(m[2])])
@@ -321,10 +338,13 @@ def replay_structure(rows):
                         need(inflight is not None and inflight[0]==role and re.fullmatch(rb"OK(?: 0x[0-9a-fA-F]+)?\r?",line),"QTest correlation");inflight=None
             need(len(b)<=MAX_LINE,"partial bound");buf[key]=b
         elif k=="half_close":
-            role=r["role"];need(role=="qtest" and role in peers and role not in eofs|halfclosed and inflight is None and not any(buf.values()) and r["direction"]=="tx","invalid half-close")
+            role=r["role"];need(role in ("qtest","qmp") and role in peers and role not in eofs|halfclosed and inflight is None and not any(buf.values()) and r["direction"]=="tx","invalid half-close")
             halfclosed.add(role)
         elif k=="eof":
             role=r["role"];need(role in peers and role not in eofs and not buf.get((role,"rx")) and not buf.get((role,"tx")),"EOF integrity");eofs.add(role)
+        elif k=="supervisor_signal":
+            need(not signal_seen and eofs==halfclosed=={"qmp","qtest"} and inflight is None and r["signal"]=="SIGTERM" and r["after_both_eof"] is True,"signal before closure")
+            signal_seen=True
         elif k=="exit":
             need(exit_rc is None and eofs=={"qmp","qtest"} and inflight is None and not any(buf.values()),"terminal integrity")
             exit_rc=r["returncode"]
@@ -332,7 +352,7 @@ def replay_structure(rows):
         else:raise RuntimeError("unknown record")
     need(greet and set(peers)==eofs=={"qmp","qtest"} and exit_rc is not None,"incomplete capture")
     need("RESET" in events and irq==[["raise",0],["lower",0]],"effect evidence")
-    if exit_rc==0:need("SHUTDOWN" in events and halfclosed=={"qtest"},"clean shutdown")
+    if exit_rc==0:need(signal_seen and halfclosed=={"qmp","qtest"},"controlled closure and exit")
     return {"exit":exit_rc,"requests":len(requests),"events":events,"irq":irq}
 
 def main():
@@ -341,7 +361,7 @@ def main():
     rows=[Trial("clean").execute(False),Trial("killed").execute(True)]
     # Retain failure as data and do not synthesize missing evidence.
     (OUT/"receipt.json").write_text(json.dumps({"schema":"cre.gpu.r75.predecessor-transport/1",
-        "binary_sha256":SHA,"scope":"accepted R72 binary; R70 empty interrupt only; no R74 or RAMFC",
+        "binary_sha256":SHA,"scope":"accepted R72 binary; R70 empty interrupt only; controlled dual half-close then SIGTERM; no QMP quit closure claim; no R74 or RAMFC",
         "rows":rows,"native_r75":"NOT_RUN","active_r74_r72_composition":"UNKNOWN",
         "physical_equivalence":False},sort_keys=True,indent=2)+"\n")
     need(rows[0]["classification"]=="PASS" and rows[1]["classification"]=="FAIL",rows)
