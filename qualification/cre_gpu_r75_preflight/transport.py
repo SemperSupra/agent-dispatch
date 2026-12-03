@@ -67,7 +67,11 @@ class Wire:
             need(n>0,"send zero")
             self.t.wire(self.role,"tx",b[offset:offset+n]);offset+=n
     def read_more(self):
-        b=self.s.recv(4096)
+        try:
+            b=self.s.recv(4096)
+        except OSError as exc:
+            self.t.event("receive_error",role=self.role,errno=exc.errno)
+            raise
         if not b:
             need(not self.eof,"duplicate EOF")
             self.eof=True;self.t.event("eof",role=self.role)
@@ -208,7 +212,24 @@ class Trial:
         if kill:
             self.t.event("requested_fault",fault="owned_child_sigkill")
             self.p.kill()
-        else:self.qmp("quit")
+        else:
+            # Close the fully acknowledged QTest command channel in an
+            # orderly manner before QMP shuts down the whole emulator.
+            # A reset/error is not EOF and never receives a custody seal.
+            q=self.wires["qtest"]
+            need(not q.buf and not q.eof,"QTest pending bytes before half-close")
+            q.s.shutdown(socket.SHUT_WR)
+            self.t.event("half_close",role="qtest",direction="tx")
+            while not q.eof:
+                q.read_more()
+                while b"\n" in q.buf:
+                    raw=q.line()
+                    m=re.fullmatch(rb"IRQ (raise|lower) (\d+)\r?\n",raw)
+                    need(m is not None,("QTest after half-close",raw))
+                    self.irq.append([m[1].decode(),int(m[2])])
+            need(not q.buf,"partial QTest tail")
+            self.pause()
+            self.qmp("quit")
         # Preserve any queued terminal bytes and EOF on both sockets.
         deadline=time.monotonic()+10
         with selectors.DefaultSelector() as sel:
@@ -238,8 +259,11 @@ class Trial:
         self.closed=True
     def cleanup(self):
         for w in self.wires.values():w.s.close()
-        if self.p is not None and self.p.poll() is None:
-            self.p.kill();self.p.wait(timeout=5)
+        if self.p is not None:
+            if self.p.poll() is None:
+                self.p.kill();self.p.wait(timeout=5)
+            if not any(x["kind"]=="exit" for x in self.t.rows):
+                self.t.event("exit",returncode=self.p.returncode)
         if hasattr(self,"err"):self.err.close()
     def execute(self,kill):
         with tempfile.TemporaryDirectory(prefix="cre-r75-",dir="/tmp") as name:
@@ -263,7 +287,7 @@ def replay_structure(rows):
     """Independent structural holdout: frame reconstruction, not full R75 validator."""
     need([r["seq"] for r in rows]==list(range(len(rows))),"sequence")
     need(all(a["ns"]<=b["ns"] for a,b in zip(rows,rows[1:])),"observation order")
-    peers={};eofs=set();buf={};inflight=None;requests=set();events=[];irq=[]
+    peers={};eofs=set();halfclosed=set();buf={};inflight=None;requests=set();events=[];irq=[]
     spawned=None;ident=None;exit_rc=None;greet=False
     for r in rows:
         k=r["kind"]
@@ -275,7 +299,7 @@ def replay_structure(rows):
             role=r["role"];need(ident is not None and role not in peers and r["pid"]==spawned,"peer binding");peers[role]=r
         elif k=="wire":
             role=r["role"];d=r["direction"]
-            need(role in peers and role not in eofs and d in ("tx","rx"),"wire after closure or foreign role")
+            need(role in peers and role not in eofs and d in ("tx","rx") and not (d=="tx" and role in halfclosed),"wire after closure or foreign role")
             key=(role,d);b=buf.get(key,b"")+base64.b64decode(r["bytes_b64"],validate=True)
             while b"\n" in b:
                 line,b=b.split(b"\n",1)
@@ -296,6 +320,9 @@ def replay_structure(rows):
                     else:
                         need(inflight is not None and inflight[0]==role and re.fullmatch(rb"OK(?: 0x[0-9a-fA-F]+)?\r?",line),"QTest correlation");inflight=None
             need(len(b)<=MAX_LINE,"partial bound");buf[key]=b
+        elif k=="half_close":
+            role=r["role"];need(role=="qtest" and role in peers and role not in eofs|halfclosed and inflight is None and not any(buf.values()) and r["direction"]=="tx","invalid half-close")
+            halfclosed.add(role)
         elif k=="eof":
             role=r["role"];need(role in peers and role not in eofs and not buf.get((role,"rx")) and not buf.get((role,"tx")),"EOF integrity");eofs.add(role)
         elif k=="exit":
@@ -305,7 +332,7 @@ def replay_structure(rows):
         else:raise RuntimeError("unknown record")
     need(greet and set(peers)==eofs=={"qmp","qtest"} and exit_rc is not None,"incomplete capture")
     need("RESET" in events and irq==[["raise",0],["lower",0]],"effect evidence")
-    if exit_rc==0:need("SHUTDOWN" in events,"clean shutdown")
+    if exit_rc==0:need("SHUTDOWN" in events and halfclosed=={"qtest"},"clean shutdown")
     return {"exit":exit_rc,"requests":len(requests),"events":events,"irq":irq}
 
 def main():
