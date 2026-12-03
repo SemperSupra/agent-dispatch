@@ -1,0 +1,29 @@
+{
+  "schema": "rdte.source-facts/1",
+  "upstream": "torvalds/linux",
+  "ref": "v6.12",
+  "path": "drivers/net/wireless/marvell/mwifiex/",
+  "blob_sha1": {
+    "sdio.c": "490ffd981164d0294204840f34c4f0f588655b16",
+    "sdio.h": "65d142286c46ecb5253dd33415e59ae90ae74ef2",
+    "main.h": "566adce3413cb6604abb02245325116bb9fb37bd",
+    "decl.h": "84603f1e7f6e0f4579b69826107a02ec50b57557",
+    "fw.h": "d03129d5d24e3deeddbe20903c53f73b547c10c0"
+  },
+  "source_identity_method": "Git blob SHA-1 recomputed from connector-retrieved UTF-8 bytes before projecting facts; CI does not retrieve source bytes",
+  "facts": {
+    "block_size": 256,
+    "header_size": 4,
+    "host_upload_size": 2312,
+    "types": [
+      0,
+      1,
+      3
+    ],
+    "sd8887_new_mode_declared": true,
+    "sd8887_default_name_confirmed": true,
+    "length_field_confirmed": true,
+    "type_field_confirmed": true,
+    "block_rounding_confirmed": true
+  }
+}
