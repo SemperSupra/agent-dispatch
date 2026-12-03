@@ -1,0 +1,58 @@
+name: Public federated VM and origin expansion qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/federated-vm-lab.yml'
+      - 'qualification/federated_vm_lab/**'
+permissions:
+  contents: read
+jobs:
+  expanded-origin-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Acquire three current vendor images and observe exact historical version independently
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/expanded-origin-facts"
+          python3 qualification/federated_vm_lab/origin.py "$RUNNER_TEMP/expanded-origin-facts/receipt.json"
+      - name: Upload fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: expanded-origin-facts
+          path: ${{ runner.temp }}/expanded-origin-facts/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+  actual-two-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install distribution open-source emulator and guest dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual busybox-static cpio zstd kmod
+      - name: Build temporary synthetic guest and qualify two independent QEMU system instances
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/federated-vm-facts"
+          build="$(mktemp -d "$RUNNER_TEMP/federated-guest.XXXXXX")"
+          trap 'sudo rm -rf "$build"' EXIT
+          sudo bash qualification/federated_vm_lab/build-guest.sh "$build"
+          sudo python3 qualification/federated_vm_lab/vm.py "$build" "$RUNNER_TEMP/federated-vm-facts/receipt.json"
+      - name: Upload synthetic fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: actual-two-vm-facts
+          path: ${{ runner.temp }}/federated-vm-facts/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
