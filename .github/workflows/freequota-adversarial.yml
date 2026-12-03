@@ -1,0 +1,29 @@
+name: Adversarial quota refresh boundary
+on:
+  push:
+    branches:
+      - rdte/free-quota-inflight-revocation-20261203
+    paths:
+      - rdte/freequota/**
+      - .github/workflows/freequota-adversarial.yml
+permissions:
+  contents: read
+jobs:
+  adversarial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test full stacked quota witnesses and adversarial boundaries
+        working-directory: rdte/freequota
+        env:
+          GO111MODULE: "off"
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          go test -race -count=1 -v .
+          go vet .

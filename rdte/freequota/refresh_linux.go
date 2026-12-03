@@ -44,7 +44,6 @@ func(s Store) Refresh(expected uint64, now time.Time, o ProviderObservation)(Dec
  err:=s.locked(func()error{
   l,err:=s.read();if err!=nil{return err}
   if l.Version!=expected {result=hold("STALE_VERSION");return nil}
-  if l.Active!="" || l.Snapshot.InFlight!=0 {result=hold("ACTIVE_RESERVATION");return nil}
   if l.Version==^uint64(0){return errors.New("version exhausted")}
   if o.SourceRef=="" || now.IsZero() || now.Before(l.Snapshot.Now) ||
      o.ObservedAt.IsZero() || !o.ObservedAt.After(l.Snapshot.ObservedAt) ||
@@ -62,6 +61,10 @@ func(s Store) Refresh(expected uint64, now time.Time, o ProviderObservation)(Dec
    if err:=s.write(l);err!=nil{return err}
    result=hold(reason);return nil
   }
+  // A fresh observation during active work cannot safely reconcile consumption.
+  // Persist HOLD while keeping the reservation and every charge intact. This
+  // also retains a newly observed cooldown or lost free entitlement.
+  if l.Active!="" || l.Snapshot.InFlight!=0 {return persistHold("ACTIVE_RESERVATION")}
   if !o.FreeOnly || !o.CoverageComplete || !o.SharedLedgerKnown {
    return persistHold("UNVERIFIED_ENTITLEMENT_OR_SCOPE")
   }
@@ -79,7 +82,8 @@ func(s Store) Refresh(expected uint64, now time.Time, o ProviderObservation)(Dec
    n:=old
    if w.Start.Equal(old.Start)&&w.End.Equal(old.End){
     if w.Remaining<n.Remaining{n.Remaining=w.Remaining}
-    if w.OperationalSpent>n.OperationalSpent{n.OperationalSpent=w.OperationalSpent}
+    if w.OperationalSpent<n.OperationalSpent{return persistHold("OPERATIONAL_HISTORY_REGRESSION")}
+    n.OperationalSpent=w.OperationalSpent
     if n.Kind=="fixed-day" && !next.LastAttempt.IsZero() && !next.LastAttempt.Before(n.Start) &&
        now.Sub(n.Start)/(6*time.Hour)>next.LastAttempt.Sub(n.Start)/(6*time.Hour) {
      n.SliceCharged=0
@@ -91,6 +95,10 @@ func(s Store) Refresh(expected uint64, now time.Time, o ProviderObservation)(Dec
        (old.Kind=="fixed-day"&&!w.Start.Equal(old.End)){
      return persistHold("UNVERIFIED_OR_OVERLAPPING_RESET")
     }
+    // LastAttempt is the start time, not the terminal time. A completed
+    // call spanning the reset may have consumed the new window. Without an
+    // event-history-aware provider projection, resetting charges is unsafe.
+    if !l.Snapshot.Now.Before(old.End){return persistHold("CROSS_WINDOW_ACCOUNTING_UNKNOWN")}
     if !next.LastAttempt.IsZero()&&!next.LastAttempt.Before(w.Start){
      return persistHold("ATTEMPT_IN_NEW_WINDOW")
     }
