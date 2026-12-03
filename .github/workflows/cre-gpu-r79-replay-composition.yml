@@ -1,0 +1,87 @@
+name: CRE GPU R79 retained native replay and source composition
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r79-replay-composition.yml'
+      - 'qualification/cre_gpu_r79_replay/**'
+      - 'qualification/cre_gpu_r79_composition/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  retained-native-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exact public R78 native evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r79-replay"
+          curl --fail --silent --show-error --location --retry 1 --max-time 120 --max-filesize 1048576 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15787000555/zip" -o "$RUNNER_TEMP/r79-replay/native.zip"
+      - name: Independently replay original QTest and model traces
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r79-replay"
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r79_replay/verify.py" native.zip | tee result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r79-native-replay
+          path: ${{ runner.temp }}/r79-replay/result.json
+          retention-days: 7
+          if-no-files-found: warn
+  source-composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: acf101c86e430e4696c291a31a55e251c69b24e2
+          path: pinned-r72
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d17e91f97136f3b515919f42c214975484e88e3a
+          path: pinned-r05
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 455579e952e6648ade9c3475500ffd1eb1064b75
+          path: pinned-r78
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 87e740d1800bdcc1fb6f047c7bd67b8afd834b46
+          path: pinned-r53
+          persist-credentials: false
+      - name: Materialize exact public source donor
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-r72 rev-parse HEAD)" = acf101c86e430e4696c291a31a55e251c69b24e2
+          test "$(git -C pinned-r05 rev-parse HEAD)" = d17e91f97136f3b515919f42c214975484e88e3a
+          test "$(git -C pinned-r78 rev-parse HEAD)" = 455579e952e6648ade9c3475500ffd1eb1064b75
+          test "$(git -C pinned-r53 rev-parse HEAD)" = 87e740d1800bdcc1fb6f047c7bd67b8afd834b46
+          root="$RUNNER_TEMP/r79-compose"
+          mkdir -p "$root"
+          git init -q "$root/donor"
+          git -C "$root/donor" fetch --depth=1 https://github.com/yellows8/tegra_qemu.git 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C "$root/donor" checkout -q --detach FETCH_HEAD
+      - name: Test source-only three-way composition and characterize distinct guard contracts
+        run: |
+          set -euo pipefail
+          python3 -B qualification/cre_gpu_r79_composition/check.py "$RUNNER_TEMP/r79-compose" pinned-r72 pinned-r05 pinned-r78 pinned-r53
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r79-composition
+          path: ${{ runner.temp }}/r79-compose/evidence/
+          retention-days: 7
+          if-no-files-found: warn
