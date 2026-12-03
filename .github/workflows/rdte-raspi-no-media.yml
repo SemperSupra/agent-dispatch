@@ -1,0 +1,313 @@
+name: Pinned Raspberry Pi no-media platform evidence
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/rdte-raspi-no-media.yml'
+permissions: {}
+jobs:
+  native:
+    name: No media ${{ matrix.board }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: raspi2b
+            target: arm
+            cpu: cortex-a7
+            revision: '0xa21041'
+          - board: raspi3b
+            target: aarch64
+            cpu: cortex-a53
+            revision: '0xa02082'
+    env:
+      PIN: 698104725efad4b29079d857dfdebbd804e34c99
+      BOARD: ${{ matrix.board }}
+      TARGET: ${{ matrix.target }}
+      CPU_MODEL: ${{ matrix.cpu }}
+      BOARD_REV: ${{ matrix.revision }}
+    steps:
+      - name: Install public build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Fetch and build exact upstream source
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/pi-evidence"
+          mkdir -p "$e" "$RUNNER_TEMP/pi-source"
+          cd "$RUNNER_TEMP/pi-source"
+          git init -q --initial-branch=rdte
+          git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PIN"
+          git show -s --format='%H %s' | tee "$e/source.txt"
+          sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/arm/bcm2835_peripherals.c hw/sd/bcm2835_sdhost.c include/hw/arm/raspi_platform.h hw/core/machine-smp.c qapi/machine.json > "$e/upstream-sources.sha256"
+          mkdir build
+          cd build
+          ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp 2>&1 | tee "$e/configure.log"
+          set +e
+          /usr/bin/time -v ninja -j 3 "qemu-system-$TARGET" 2>&1 | tee "$e/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > "$e/build-exit.txt"
+          test "$rc" -eq 0
+          "./qemu-system-$TARGET" --version | tee "$e/version.txt"
+          sha256sum "qemu-system-$TARGET" > "$e/executable.sha256"
+      - name: Probe fresh paused boards and two startup refusals
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/pi-evidence"
+          cat > "$e/probe.py" <<'PY'
+          import hashlib, json, os, re, socket, subprocess, tempfile, time
+          from pathlib import Path
+
+          e = Path(os.environ["RUNNER_TEMP"]) / "pi-evidence"
+          binary = Path(os.environ["RUNNER_TEMP"]) / "pi-source/build" / ("qemu-system-" + os.environ["TARGET"])
+          board = os.environ["BOARD"]
+          cpu = os.environ["CPU_MODEL"]
+          revision = int(os.environ["BOARD_REV"], 16)
+          pin = os.environ["PIN"]
+          digest = hashlib.file_digest(binary.open("rb"), "sha256").hexdigest()
+          base = [str(binary), "-machine", board, "-accel", "qtest", "-S", "-nodefaults",
+                  "-display", "none", "-serial", "none", "-monitor", "none", "-net", "none"]
+          result = {"source_commit": pin, "binary_sha256": digest, "board": board,
+                    "cpu_model_expected": cpu, "board_revision_expected": revision,
+                    "scope": "paused_no_media", "guest_execution": "NOT_RUN",
+                    "storage_io": "NOT_RUN", "capture_loss": "UNKNOWN",
+                    "live_admission": "NOT_RUN", "cases": []}
+
+          def require(condition, reason):
+              if not condition:
+                  raise ValueError(reason)
+
+          def connect(path, proc):
+              deadline = time.monotonic() + 10
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      raise RuntimeError("child exited before connection")
+                  s = socket.socket(socket.AF_UNIX)
+                  s.settimeout(4)
+                  try:
+                      s.connect(str(path))
+                      return s
+                  except OSError:
+                      s.close()
+                      time.sleep(.025)
+              raise TimeoutError("socket readiness")
+
+          def strict_object(pairs):
+              out = {}
+              for k, v in pairs:
+                  require(k not in out, "duplicate JSON key")
+                  out[k] = v
+              return out
+
+          def positive(rep):
+              tag = "positive-" + str(rep)
+              c = {"case": tag, "expected": "paused_board_reset_readback", "outcome": "UNKNOWN"}
+              started = time.monotonic_ns()
+              proc = None
+              qmp = qt = qf = tf = None
+              events = []
+              with tempfile.TemporaryDirectory(prefix="pi-rdte-") as root, \
+                   (e / (tag + ".wire.jsonl")).open("w") as wire, \
+                   (e / (tag + ".stderr")).open("wb") as err:
+                  qpath = Path(root) / "qmp"
+                  tpath = Path(root) / "qt"
+                  argv = base + ["-m", "1G", "-smp", "4", "-qmp",
+                                 "unix:" + str(qpath) + ",server=on,wait=off",
+                                 "-qtest", "unix:" + str(tpath) + ",server=on,wait=off",
+                                 "-qtest-log", str(e / (tag + ".qtest.log"))]
+                  c["argv"] = argv
+                  seq = 0
+                  def log(channel, direction, raw):
+                      nonlocal seq
+                      seq += 1
+                      wire.write(json.dumps({"seq": seq, "monotonic_ns": time.monotonic_ns(),
+                                              "channel": channel, "direction": direction,
+                                              "raw_hex": raw.hex()}, separators=(",", ":")) + "\n")
+                      wire.flush()
+                  def receive():
+                      b = qf.readline(131073)
+                      require(0 < len(b) <= 131072 and b.endswith(b"\n"), "QMP incomplete record")
+                      log("qmp", "recv", b)
+                      x = json.loads(b, object_pairs_hook=strict_object)
+                      require(type(x) is dict, "QMP object")
+                      if "event" in x:
+                          events.append(x)
+                      return x
+                  n = 0
+                  def cmd(name, arguments=None, reject=None):
+                      nonlocal n
+                      n += 1
+                      ident = "q" + str(n)
+                      x = {"execute": name, "id": ident}
+                      if arguments is not None:
+                          x["arguments"] = arguments
+                      raw = json.dumps(x, separators=(",", ":")).encode() + b"\n"
+                      log("qmp", "send", raw)
+                      qmp.sendall(raw)
+                      for _ in range(64):
+                          y = receive()
+                          if "event" in y:
+                              continue
+                          require(y.get("id") == ident, "QMP wrong response ID")
+                          if reject:
+                              require("return" not in y and y.get("error", {}).get("class") == reject,
+                                      "expected QMP refusal")
+                              return y["error"]
+                          require("return" in y and "error" not in y, "QMP response refused")
+                          return y["return"]
+                      raise ValueError("QMP response missing")
+                  def observe():
+                      status = cmd("query-status")
+                      require(status.get("running") is False and status.get("status") in ("prelaunch", "paused"),
+                              "board not paused")
+                      rev = cmd("qom-get", {"path": "/machine/soc", "property": "board-rev"})
+                      require(type(rev) is int and rev == revision, "board revision")
+                      cpus = cmd("query-cpus-fast")
+                      require(len(cpus) == 4 and all(type(v.get("cpu-index")) is int for v in cpus)
+                              and sorted(v["cpu-index"] for v in cpus) == list(range(4))
+                              and len({v["qom-path"] for v in cpus}) == 4, "CPU inventory")
+                      props = cmd("qom-list", {"path": "/machine/soc"})
+                      children = [v for v in props if re.fullmatch(r"cpu\[\d+\]", v["name"])]
+                      require(len(children) == 4 and all(v["type"] == "child<" + cpu + "-arm-cpu>" for v in children),
+                              "CPU model inventory")
+                      mem = cmd("query-memory-size-summary")
+                      require(type(mem.get("base-memory")) is int and mem["base-memory"] == 1073741824,
+                              "RAM inventory")
+                      block = cmd("query-block")
+                      require(type(block) is list and all(not v.get("inserted") for v in block), "unexpected media")
+                      registers = {}
+                      for address, expected in ((0x3f202000, 0), (0x3f202034, 0xc60f)):
+                          raw = ("readl 0x%08x\n" % address).encode()
+                          log("qtest", "send", raw)
+                          qt.sendall(raw)
+                          reply = tf.readline(513)
+                          log("qtest", "recv", reply)
+                          require(re.fullmatch(rb"OK 0x[0-9a-fA-F]+\n", reply) is not None, "invalid QTest response")
+                          value = int(reply.split()[1], 16)
+                          require(value == expected, "SDHOST reset-state readback")
+                          registers["0x%08x" % address] = value
+                      return {"status": status, "revision": rev, "cpus": cpus,
+                              "cpu_children": children, "memory": mem, "block": block,
+                              "sdhost": registers}
+                  try:
+                      proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+                      c["pid"] = proc.pid
+                      qmp = connect(qpath, proc)
+                      qf = qmp.makefile("rb")
+                      qt = connect(tpath, proc)
+                      tf = qt.makefile("rb")
+                      require("QMP" in receive(), "QMP greeting")
+                      cmd("qmp_capabilities")
+                      c["before"] = observe()
+                      c["command_refusal"] = cmd("rdte_intentionally_nonexistent", reject="CommandNotFound")
+                      cmd("system_reset")
+                      for _ in range(64):
+                          if any(x.get("event") == "RESET" for x in events):
+                              break
+                          require("event" in receive(), "unexpected response waiting for reset")
+                      resets = [x for x in events if x.get("event") == "RESET"]
+                      require(len(resets) == 1 and resets[0].get("data", {}).get("guest") is False
+                              and resets[0]["data"].get("reason") == "host-qmp-system-reset",
+                              "host reset not observed")
+                      c["after"] = observe()
+                      cmd("quit")
+                      c["quit_ack"] = True
+                      c["process_exit"] = proc.wait(timeout=10)
+                      try:
+                          while True:
+                              b = qf.readline(131073)
+                              if not b:
+                                  c["qmp_closure"] = "EOF"
+                                  break
+                              log("qmp", "recv", b)
+                              x = json.loads(b, object_pairs_hook=strict_object)
+                              require("event" in x, "unexpected trailing QMP record")
+                              events.append(x)
+                      except (ConnectionResetError, TimeoutError) as ex:
+                          c["qmp_closure"] = type(ex).__name__
+                      require(c["process_exit"] == 0, "nonzero process exit")
+                      shutdowns = [x for x in events if x.get("event") == "SHUTDOWN"]
+                      require(len(shutdowns) == 1 and shutdowns[0].get("data", {}).get("guest") is False
+                              and shutdowns[0]["data"].get("reason") == "host-qmp-quit",
+                              "host shutdown not observed")
+                      c["outcome"] = "MATCH"
+                  except Exception as ex:
+                      c["error"] = type(ex).__name__ + ": " + str(ex)
+                  finally:
+                      c["events"] = events
+                      for item in (tf, qf, qt, qmp):
+                          if item is not None:
+                              item.close()
+                      if proc is not None:
+                          c["forced_cleanup"] = proc.poll() is None
+                          if proc.poll() is None:
+                              proc.kill()
+                          c["process_exit"] = proc.wait(timeout=5)
+                      c["elapsed_ns"] = time.monotonic_ns() - started
+              c["temporary_directory_removed"] = not Path(root).exists()
+              return c
+
+          def negative(tag, args, expected):
+              c = {"case": tag, "outcome": "UNKNOWN", "expected_diagnostic": expected}
+              start = time.monotonic_ns()
+              argv = base + args
+              c["argv"] = argv
+              try:
+                  p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                  c["process_exit"] = p.returncode
+                  (e / (tag + ".stderr")).write_bytes(p.stderr)
+                  (e / (tag + ".stdout")).write_bytes(p.stdout)
+                  c["outcome"] = "REFUSED" if p.returncode == 1 and expected.encode() in p.stderr else "UNKNOWN"
+              except subprocess.TimeoutExpired as ex:
+                  c["error"] = "timeout"
+                  (e / (tag + ".stderr")).write_bytes(ex.stderr or b"")
+              c["elapsed_ns"] = time.monotonic_ns() - start
+              return c
+
+          result["cases"].append(positive(1))
+          result["cases"].append(positive(2))
+          result["cases"].append(negative("invalid-ram", ["-m", "512M", "-smp", "4"], "Invalid RAM size"))
+          result["cases"].append(negative("invalid-cpu", ["-m", "1G", "-smp", "3"], "Invalid SMP CPUs"))
+          result["binary_unchanged"] = hashlib.file_digest(binary.open("rb"), "sha256").hexdigest() == digest
+          (e / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+          print(json.dumps(result, sort_keys=True))
+          require(result["binary_unchanged"], "executable changed")
+          require([c["outcome"] for c in result["cases"]] == ["MATCH", "MATCH", "REFUSED", "REFUSED"],
+                  "incomplete positive or negative evidence")
+          require(all(c.get("forced_cleanup") is False and c.get("temporary_directory_removed") is True
+                      for c in result["cases"][:2]), "retirement")
+          PY
+          python3 -m py_compile "$e/probe.py"
+          rm -rf "$e/__pycache__"
+          set +e
+          /usr/bin/time -v python3 "$e/probe.py" 2>&1 | tee "$e/probe.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > "$e/probe-exit.txt"
+          exit "$rc"
+      - name: Hash retained public-safe receipts
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-evidence"
+          cd "$RUNNER_TEMP/pi-evidence"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: no-media-${{ matrix.board }}
+          path: ${{ runner.temp }}/pi-evidence/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove disposable build and receipt staging
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/pi-source" "$RUNNER_TEMP/pi-evidence"
