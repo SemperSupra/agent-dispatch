@@ -1,0 +1,202 @@
+name: ARM64 vendor-only GENI kernel profile R20
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-vendor-geni-profile-r20.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Verify exact Meta source and prior artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15521390726 kernel.zip
+          fetch 15404945639 board.zip
+          echo '8d33e284fe4868cc1b7af07e1b7d08c210c668d07bb9ce67f5ba6cecfdb2c62a  kernel.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -p kernel.zip kernel.config > out/baseline.config
+          unzip -p kernel.zip compat.patch > out/compat.patch
+          unzip -q board.zip eureka.dtb -d out
+          echo '65fa6282f7a05e938aa9237badf8e4a9079ccff2dceac2b766ef88795014e02e  out/baseline.config' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev device-tree-compiler
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git hash-object upstream/drivers/platform/msm/msm-geni-se.c)" = 392f806019117224b673d3c69cc86b4830e2279a
+          test "$(git hash-object upstream/drivers/soc/qcom/qcom-geni-se.c)" = 0d4b48f1358550c171b9d16fe022adfabff65430
+          test "$(git hash-object upstream/drivers/tty/serial/msm_geni_serial.c)" = e0add020fc47c388050fed03da50ec98f3bf59a6
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+      - name: Resolve actual board dependencies and shared driver exports
+        run: |
+          set -euo pipefail
+          cat > out/inventory.py <<'PY'
+          import json,pathlib,re,struct,hashlib
+          o=pathlib.Path('out')
+          def parse(path):
+              b=path.read_bytes(); magic,total,pos,strings,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              stack=[];nodes={};end=pos+sz
+              while pos<end:
+                  tok=struct.unpack_from('>I',b,pos)[0];pos+=4
+                  if tok==1:
+                      e=b.index(b'\0',pos,end);stack.append(b[pos:e].decode());pos=(e+4)&~3;nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,pos);pos+=8;e=b.index(b'\0',strings+k,strings+ns)
+                      nodes['/'.join(stack) or '/'][b[strings+k:e].decode()]=b[pos:pos+n];pos=(pos+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          def strings(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          def cells(b):
+              assert len(b)%4==0
+              return list(struct.unpack('>'+str(len(b)//4)+'I',b))
+          n=parse(o/'eureka.dtb')
+          ph={}
+          for name,v in n.items():
+              for k in ('phandle','linux,phandle'):
+                  if k in v:
+                      h,=cells(v[k])
+                      assert h not in ph or ph[h]==name
+                      ph[h]=name
+          def provider_refs(v,prop,countprop=None):
+              if prop not in v:return []
+              data=cells(v[prop]);i=0;rows=[]
+              while i<len(data):
+                  h=data[i];i+=1
+                  assert h in ph,(prop,h)
+                  name=ph[h];provider=n[name]
+                  count=cells(provider[countprop])[0] if countprop else 0
+                  assert i+count<=len(data)
+                  rows.append({'phandle':h,'node':name,'args':data[i:i+count],
+                               'compatible':strings(provider.get('compatible',b'')),
+                               'status':strings(provider.get('status',b'')) or ['okay (implicit)']})
+                  i+=count
+              return rows
+          a=n['/aliases'];ports=[]
+          for key,v in sorted(a.items()):
+              m=re.fullmatch(r'(serial|hsuart)(\d+)',key)
+              if not m:continue
+              node,=strings(v);d=n[node]
+              row={'alias':key,'index':int(m[2]),'node':node,'compatible':strings(d.get('compatible',b'')),
+                   'status':strings(d.get('status',b'')) or ['okay (implicit)'],'reg':cells(d['reg']),
+                   'reg_names':strings(d.get('reg-names',b'')),'interrupts':cells(d.get('interrupts',b'')),
+                   'interrupts_extended_raw':cells(d.get('interrupts-extended',b'')),
+                   'clock_names':strings(d.get('clock-names',b'')),
+                   'clocks':provider_refs(d,'clocks','#clock-cells'),
+                   'wrapper':provider_refs(d,'qcom,wrapper-core'),
+                   'pinctrl_names':strings(d.get('pinctrl-names',b'')),
+                   'pinctrl':{k:provider_refs(d,k) for k in sorted(d) if re.fullmatch(r'pinctrl-\d+',k)}}
+              for ref in row['wrapper']:
+                  w=n[ref['node']]
+                  ref.update(reg=cells(w.get('reg',b'')),
+                             interconnect_names=strings(w.get('interconnect-names',b'')),
+                             interconnects=provider_refs(w,'interconnects','#interconnect-cells'),
+                             declared_paths=cells(w.get('qcom,msm-bus,num-paths',b'')),
+                             children=[p for p in n if p.rsplit('/',1)[0]==ref['node']])
+              ports.append(row)
+          assert len(ports)==5
+          assert max(p['index'] for p in ports if p['alias'].startswith('hsuart'))==14
+          assert all(p['wrapper'] and p['clocks'] for p in ports)
+          def exports(p):return set(re.findall(r'EXPORT_SYMBOL(?:_GPL)?\((\w+)\)',p.read_text()))
+          vendor=exports(pathlib.Path('upstream/drivers/platform/msm/msm-geni-se.c'))
+          generic=exports(pathlib.Path('upstream/drivers/soc/qcom/qcom-geni-se.c'))
+          shared=sorted(vendor&generic)
+          assert shared==sorted(['geni_se_init','geni_se_select_mode','geni_se_clk_tbl_get','geni_se_clk_freq_match','geni_se_tx_dma_prep','geni_se_rx_dma_prep','geni_se_tx_dma_unprep','geni_se_rx_dma_unprep'])
+          (o/'vendor-geni-inventory.json').write_text(json.dumps({'source_dtb_sha256':hashlib.sha256((o/'eureka.dtb').read_bytes()).hexdigest(),'node_count':len(n),'shared_source_exports':shared,'minimum_hsuart_indices':15,'ports':ports,'scope':'Original source-derived DTB relationships, not physical board binding or provider functionality.'},indent=2)+'\n')
+          print('ports',len(ports),'shared exports',shared)
+          PY
+          python3 -m py_compile out/inventory.py
+          python3 out/inventory.py
+      - name: Configure mutually exclusive full vendor serial profile
+        run: |
+          set -euo pipefail
+          cp out/baseline.config upstream/.config
+          upstream/scripts/config --file upstream/.config -d QCOM_GENI_SE -d SERIAL_QCOM_GENI -e MSM_GENI_SE -e SERIAL_MSM_GENI -e SERIAL_MSM_GENI_CONSOLE -e SERIAL_MSM_GENI_CONSOLE_DEFAULT_ENABLED --set-val SERIAL_GENI_UART_NR_PORTS_MAX 15
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cp upstream/.config out/kernel.config
+          python3 - <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          def parse(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1]]='n'
+              return d
+          a,b=map(parse,[o/'baseline.config',o/'kernel.config'])
+          diff=[{'key':k,'before':a.get(k),'after':b.get(k)} for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)]
+          (o/'config-difference.json').write_text(json.dumps(diff,indent=2)+'\n')
+          print(diff)
+          for k in ('MSM_GENI_SE','SERIAL_MSM_GENI','SERIAL_MSM_GENI_CONSOLE','SERIAL_MSM_GENI_CONSOLE_DEFAULT_ENABLED','SERIAL_MSM_GENI_EARLY_CONSOLE','QCOM_PDC','SPMI_MSM_PMIC_ARB','SERIAL_CORE','ARCH_QCOM'):
+              assert b.get('CONFIG_'+k)=='y',(k,b.get('CONFIG_'+k))
+          for k in ('QCOM_GENI_SE','SERIAL_QCOM_GENI','I2C_QCOM_GENI','SPI_QCOM_GENI'):
+              assert b.get('CONFIG_'+k) in (None,'n'),(k,b.get('CONFIG_'+k))
+          assert b.get('CONFIG_SERIAL_GENI_UART_NR_PORTS_MAX')=='15'
+          # No silent changes outside the selected driver family and auto-selected serial support.
+          allowed=re.compile(r'^CONFIG_(MSM_GENI_SE.*|QCOM_GENI_SE|SERIAL_(MSM_GENI.*|QCOM_GENI.*|GENI_UART_NR_PORTS_MAX)|I2C_QCOM_GENI.*|SPI_QCOM_GENI.*)$')
+          expected_disabled={'CONFIG_I2C_MSM_GENI','CONFIG_SPI_MSM_GENI'}
+          assert all(b.get(k)=='n' and a.get(k) is None for k in expected_disabled)
+          assert all(allowed.fullmatch(x['key']) or (x['key'] in expected_disabled and x['before'] is None and x['after']=='n') for x in diff),diff
+          assert len(diff)==14,diff
+          assert __import__('hashlib').sha256((o/'kernel.config').read_bytes()).hexdigest()=='d086384e060d3df377e73d31b0aad978beb2537bd81ede6344f504d0a7df69aa'
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-vendor-geni-config-r20
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build and verify actual linked vendor driver Image
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cp upstream/arch/arm64/boot/Image out/kernel
+          cp upstream/System.map out/
+          sha256sum out/kernel > out/kernel.sha256
+          for f in drivers/platform/msm/msm-geni-se.o drivers/tty/serial/msm_geni_serial.o; do
+            test -s "upstream/$f"
+            llvm-nm --defined-only "upstream/$f" > "out/$(basename "$f").symbols"
+            cp "upstream/$f" out/
+          done
+          grep -E ' (msm_geni_serial_probe|msm_geni_serial_init|geni_se_resources_init|geni_se_probe)$' out/System.map | tee out/vendor-symbols.txt
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/System.map').read_text().splitlines()
+          names=[l.split()[-1] for l in p if l.split()]
+          for sym in ('msm_geni_serial_probe','msm_geni_serial_init','geni_se_resources_init','geni_se_probe'):
+              assert names.count(sym)==1,sym
+          for sym in ('geni_se_init','geni_se_select_mode','geni_se_clk_tbl_get','geni_se_clk_freq_match','geni_se_tx_dma_prep','geni_se_rx_dma_prep','geni_se_tx_dma_unprep','geni_se_rx_dma_unprep'):
+              assert names.count(sym)==1,sym
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-vendor-geni-image-r20
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
