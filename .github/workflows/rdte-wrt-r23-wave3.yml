@@ -1,0 +1,55 @@
+name: RDTE WRT R23 wave 3
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave3/**'
+      - '.github/workflows/rdte-wrt-r23-wave3.yml'
+permissions:
+  contents: read
+jobs:
+  sd8887-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 -m pip install --user unicorn==2.1.4
+      - run: python3 qualification/cre_wrt_r23_wave3/sd8887_startup_witness.py
+      - name: Validate scope and verdict
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-sd8887-startup/receipt.json"))
+          assert r["verdict"]=="PASS_BOUNDED_SD8887_STARTUP_WITNESS"
+          assert len(r["cases"])==5
+          assert all(not r[k] for k in ("stock_linksys_identity_proven","group_roles_proven","firmware_boot_completed","firmware_replaced","physical_device_or_rf","native_sdio_loader_executed"))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sd8887-startup-witness
+          path: out-sd8887-startup/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+  source-envelope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 qualification/cre_wrt_r23_wave3/sdio_envelope.py
+      - name: Validate scope and verdict
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-sdio-envelope/receipt.json"))
+          assert r["verdict"]=="PASS_PINNED_SOURCE_SYNTHETIC_ENVELOPE"
+          assert len(r["cases"])==26
+          assert sum(x["denied"] for x in r["cases"])==8
+          assert all(not r[k] for k in ("native_driver_executed","firmware_executed","firmware_replaced","physical_device_or_rf","command_semantics_qualified"))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sd8887-source-envelope
+          path: out-sdio-envelope/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
