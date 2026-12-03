@@ -1,0 +1,37 @@
+name: RDTE WRT R23 SDIO source-facts envelope
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave3_envelope/**'
+      - '.github/workflows/rdte-wrt-r23-wave3-envelope.yml'
+permissions:
+  contents: read
+jobs:
+  source-facts-envelope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: timeout 60 python3 qualification/cre_wrt_r23_wave3_envelope/sdio_envelope.py
+      - name: Validate experimental scope and receipt
+        run: |
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          r=json.load(open("out-sdio-envelope/receipt.json"))
+          assert r["verdict"]=="PASS_PREVERIFIED_SOURCE_SYNTHETIC_ENVELOPE"
+          assert len(r["cases"])==26 and sum(x["denied"] for x in r["cases"])==8
+          assert r["source_validation_venue"]=="PREVERIFIED_CONNECTOR_PROJECTION_NOT_NATIVE_RUNNER_SOURCE_FETCH"
+          assert r["source_manifest_sha256"]==hashlib.sha256(Path("qualification/cre_wrt_r23_wave3_envelope/source_facts.json").read_bytes()).hexdigest()
+          assert all(not r[k] for k in ("native_driver_executed","firmware_executed","firmware_replaced","physical_device_or_rf","command_semantics_qualified"))
+          PY
+          sha256sum out-sdio-envelope/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sd8887-source-facts-envelope
+          path: out-sdio-envelope/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
