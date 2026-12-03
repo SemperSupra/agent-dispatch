@@ -1,0 +1,85 @@
+name: WRT R23 wave 2 offline corroboration and loader range controls
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r23-wave2.yml'
+      - 'qualification/cre_wrt_r23_wave2/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wrt-r23-wave2-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  static-transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install isolated decoder
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r23-w2"
+          "$RUNNER_TEMP/r23-w2/bin/python" -m pip install --disable-pip-version-check --no-input capstone==5.0.3
+      - name: Execute bounded public source identity and static witness checks
+        run: |
+          set -euo pipefail
+          timeout 90 "$RUNNER_TEMP/r23-w2/bin/python" qualification/cre_wrt_r23_wave2/static_transfer.py
+      - name: Independently validate evidence ceiling
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("out-transfer-static/receipt.json").read_text())
+          assert r["verdict"]=="PASS_STATIC_CLASSIFICATION_NO_RUNTIME_ADMISSION"
+          assert r["synthetic_controls_passed"]==7 and r["instruction_source_unique"]
+          assert r["transfer_class"] in ("IMMEDIATE","REGISTER")
+          if r["transfer_class"]=="IMMEDIATE":
+              assert r["static_destination_matches_prior_witness"] is True
+          else:
+              assert r["runtime_register_provenance_required"]
+          for key in ("runtime_context_proven","external_code_identity_proven",
+                      "original_handler_completed","target_memory_mapped",
+                      "firmware_executed","firmware_replaced","physical_device_or_rf"):
+              assert r[key] is False
+          PY
+          sha256sum out-transfer-static/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wrt-r23-wave2-static-transfer-derived
+          path: out-transfer-static/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  synthetic-range-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify synthetic range policy
+        run: timeout 60 python3 qualification/cre_wrt_r23_wave2/range_policy.py
+      - name: Independently validate evidence ceiling
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("out-loader-range/receipt.json").read_text())
+          assert r["verdict"]=="PASS_SYNTHETIC_RANGE_POLICY_ONLY"
+          assert len(r["cases"])==13 and sum(x["denied"] for x in r["cases"])==9
+          for key in ("vendor_checksum_verified","native_loader_executed","firmware_executed",
+                      "firmware_replaced","f4_accepted","physical_device_or_rf"):
+              assert r[key] is False
+          PY
+          sha256sum out-loader-range/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wrt-r23-wave2-synthetic-range-derived
+          path: out-loader-range/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
