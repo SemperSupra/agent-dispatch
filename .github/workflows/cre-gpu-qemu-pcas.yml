@@ -1,0 +1,110 @@
+name: CRE GPU Tegra QEMU PCAS candidate
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cre-gpu-qemu-pcas.yml
+      - qualification/cre_gpu_r01/qemu/pcas_baseline.py
+      - qualification/cre_gpu_r01/qemu/pcas_compute.py
+      - qualification/cre_gpu_r01/qemu/pcas_fixture.inc
+      - qualification/cre_gpu_r01/qemu/prepare_compute_donor.py
+      - qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+
+permissions:
+  contents: read
+
+jobs:
+  tegra-pcas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      DONOR_REVISION: 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+      FIXTURE_REVISION: 7af160488d21eacbdb6c17f68b35865e4931593d
+      FIXTURE_DIR: qualification/cre_gpu_r01/qemu
+      COMPAT_PATCH: qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify fixture and JFL build patch source
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/cre-pcas/evidence"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/workflow-checkout.txt"
+          while read -r expected path; do
+            actual=$(git hash-object --no-filters "$path")
+            test "$actual" = "$expected"
+            printf '%s  %s\n' "$actual" "$path"
+          done <<EOF | tee "$evidence/input-git-blobs.txt"
+          a96af6e9daccfcfc345720484506485567565e6e $FIXTURE_DIR/pcas_baseline.py
+          c1c1f1f1e555c2bef5d931e587dbd859e300eed8 $FIXTURE_DIR/pcas_compute.py
+          00aefda17413dd092952b16c73367a922b601e91 $FIXTURE_DIR/pcas_fixture.inc
+          81b478c26e6f2c64c683358d5c2a474be50a9d2a $FIXTURE_DIR/prepare_compute_donor.py
+          b640556a314055cf259c268e06a4bb98e6d28ee5 $COMPAT_PATCH
+          EOF
+      - name: Install existing JFL R3 build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential meson ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          evidence="$RUNNER_TEMP/cre-pcas/evidence"
+          cp /etc/os-release "$evidence/os-release.txt"
+          cc --version > "$evidence/compiler-version.txt"
+          python3 --version > "$evidence/python-version.txt"
+      - name: Fetch exact donor and apply the QTest fixture and JFL compatibility patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/cre-pcas/donor"
+          evidence="$RUNNER_TEMP/cre-pcas/evidence"
+          git init -q "$donor"
+          git -C "$donor" remote add origin https://github.com/yellows8/tegra_qemu.git
+          git -C "$donor" fetch --depth=1 origin "$DONOR_REVISION"
+          git -C "$donor" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$donor" rev-parse HEAD)" = "$DONOR_REVISION"
+          git -C "$donor" rev-parse HEAD > "$evidence/donor-commit.txt"
+          test -s "$donor/LICENSE"
+          cp "$donor/LICENSE" "$evidence/QEMU-LICENSE.txt"
+          python3 "$FIXTURE_DIR/prepare_compute_donor.py" "$donor" | tee "$evidence/fixture-source.txt"
+          git -C "$donor" apply --check "$GITHUB_WORKSPACE/$COMPAT_PATCH"
+          git -C "$donor" apply "$GITHUB_WORKSPACE/$COMPAT_PATCH"
+          git -C "$donor" diff --check
+          git -C "$donor" diff -- util/log.c > "$evidence/upstream-compatibility.diff"
+      - name: Build Tegra QEMU with the JFL R3 configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          donor="$RUNNER_TEMP/cre-pcas/donor"
+          evidence="$RUNNER_TEMP/cre-pcas/evidence"
+          mkdir "$donor/build"
+          cd "$donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt \
+            --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc \
+            --extra-cflags=-Wno-error=discarded-qualifiers 2>&1 | tee "$evidence/configure.log"
+          ninja -j4 qemu-system-aarch64 2>&1 | tee "$evidence/build.log"
+          test -x qemu-system-aarch64
+          sha256sum qemu-system-aarch64 > "$evidence/executable-sha256.txt"
+          ldd qemu-system-aarch64 > "$evidence/executable-ldd.txt"
+      - name: Execute seven PCAS QTest arms with the source-built candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/cre-pcas/evidence"
+          binary="$RUNNER_TEMP/cre-pcas/donor/build/qemu-system-aarch64"
+          read -r digest _ < "$evidence/executable-sha256.txt"
+          printf '{"donor_revision":"%s","fixture_revision":"%s","workflow_checkout":"%s","binary_sha256":"%s"}\n' \
+            "$DONOR_REVISION" "$FIXTURE_REVISION" "$(git rev-parse HEAD)" "$digest" > "$evidence/build-identity.json"
+          python3 "$FIXTURE_DIR/pcas_compute.py" "$binary" "$evidence/qtest" --sha256 "$digest"
+          test -s "$evidence/qtest/pcas-compute.json"
+      - name: Retain build provenance and independent QTest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tegra-qemu-pcas-candidate
+          path: ${{ runner.temp }}/cre-pcas/evidence/
+          if-no-files-found: warn
+          retention-days: 7
