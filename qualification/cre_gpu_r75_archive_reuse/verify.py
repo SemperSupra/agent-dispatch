@@ -95,12 +95,14 @@ def builds(paths):
     scope = dict(members[0])
     r = strict_json(scope["receipt.json"]); r["owner_admission"] = True
     scope["receipt.json"] = json.dumps(r).encode()
+    swapped = dict(members[0])
+    swapped["tegra-qemu-system-aarch64"] = members[1]["tegra-qemu-system-aarch64"]
     controls = {
         "wrong_archive_pin": refuses(lambda: archive(raw[1], BUILD_PINS[0], BUILD_NAMES)),
         "changed_archive_byte": refuses(lambda: archive(raw[0][:-1] + bytes([raw[0][-1] ^ 1]), BUILD_PINS[0], BUILD_NAMES)),
         "wrong_binary": refuses(lambda: build(mutated, BUILD_PINS[0])),
         "wrong_scope": refuses(lambda: build(scope, BUILD_PINS[0])),
-        "same_size_other_binary": refuses(lambda: build(members[1], BUILD_PINS[0])),
+        "same_size_other_binary": refuses(lambda: build(swapped, BUILD_PINS[0])),
     }
     return {"classification": "PASS", "scope": "exact public archive bytes only",
             "builds": results, "bit_reproducible_pair": False, "negative_controls": controls,
