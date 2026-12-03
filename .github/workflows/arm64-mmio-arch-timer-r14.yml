@@ -1,0 +1,527 @@
+name: ARM64 source-address physical MMIO timer R14
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-mmio-arch-timer-r14.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Materialize exact source and public qualified inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out qemu board
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15486582493 prior.zip
+          fetch 15404945639 board.zip
+          fetch 15487619091 diag.zip
+          fetch 15489812123 meta.zip
+          echo 'd46039876afb2246f349c635ea553e726a86934f009481aeba362caf25553f3a  prior.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          echo '265f9eda5981e0519b83e7321b2de983bf2892bc86babcd4de7c0544077a4dbe  diag.zip' | sha256sum -c
+          echo '1c0f8e5b32aaaa15360e6a5dd4716cd41099331430325628dafa69e7f508ce9a  meta.zip' | sha256sum -c
+          unzip -p prior.zip gic-affinity-pdc-spmi-aoss-tsens.patch > out/prior.patch
+          unzip -q board.zip eureka.dtb -d board
+          unzip -q diag.zip uart-corrected.dtb initramfs.cpio.gz -d board
+          unzip -q meta.zip kernel -d board
+          echo 'a1ddeabdaa1fa58a43d07b434969c2e8b9596e50b89eb8aa5f9f5e93a59c1e39  board/kernel' | sha256sum -c
+          echo '92573f0cdd8fafd71550fe7216bc97fe1a1d2e163bcf19aef47954a73e57b682  board/uart-corrected.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev device-tree-compiler binutils-aarch64-linux-gnu qemu-system-arm
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp qemu/COPYING out/
+          git -C qemu apply --check ../out/prior.patch
+          git -C qemu apply ../out/prior.patch
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/clocksource/arm_arch_timer.c -o out/arch_timer_source.c
+          test "$(git hash-object out/arch_timer_source.c)" = f4881764bf8f4f6658b27d2146de48b3bac0376b
+          cat > out/mtimer.inc <<'EOF'
+          /* Bounded functional ARM architectural memory timer, frame zero only.
+           * Reuses QEMU 8.2.2 CPU counter's 52ns tick scale for a 19.2MHz
+           * configured CPU. This is not exact physical frequency, secure access,
+           * virtual timer support, migration, or a full SoC timer implementation. */
+          #define TYPE_RDTE_MEMTIMER "rdte-memtimer"
+          #define RDTE_TICK_NS 52
+          typedef struct RDTEMemTimer {
+              SysBusDevice parent_obj;
+              MemoryRegion control, frame;
+              QEMUTimer *expiry;
+              qemu_irq irq;
+              uint32_t acr, ctl;
+              uint64_t cval;
+          } RDTEMemTimer;
+          static uint64_t rdte_mt_count(void)
+          {
+              return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / RDTE_TICK_NS;
+          }
+          static bool rdte_mt_expired(RDTEMemTimer *s)
+          {
+              return rdte_mt_count() >= s->cval;
+          }
+          static void rdte_mt_update(void *opaque)
+          {
+              RDTEMemTimer *s = opaque;
+              bool expired = rdte_mt_expired(s);
+              timer_del(s->expiry);
+              qemu_set_irq(s->irq, (s->ctl & 3) == 1 && expired);
+              if ((s->ctl & 1) && !expired) {
+                  timer_mod_ns(s->expiry, s->cval > INT64_MAX / RDTE_TICK_NS ?
+                               INT64_MAX : s->cval * RDTE_TICK_NS);
+              }
+          }
+          static MemTxResult rdte_mt_bad(hwaddr off)
+          {
+              qemu_log_mask(LOG_UNIMP, "rdte-memtimer: unsupported access 0x%" HWADDR_PRIx "\n", off);
+              return MEMTX_ERROR;
+          }
+          static MemTxResult rdte_mt_ctl_read(void *opaque, hwaddr off, uint64_t *val,
+                                             unsigned size, MemTxAttrs attrs)
+          {
+              RDTEMemTimer *s = opaque;
+              if (off == 8) { *val = 1; return MEMTX_OK; }
+              if (off == 0x40) { *val = s->acr; return MEMTX_OK; }
+              return rdte_mt_bad(off);
+          }
+          static MemTxResult rdte_mt_ctl_write(void *opaque, hwaddr off, uint64_t val,
+                                              unsigned size, MemTxAttrs attrs)
+          {
+              RDTEMemTimer *s = opaque;
+              if (off == 0x40) { s->acr = val & 0x25; return MEMTX_OK; }
+              return rdte_mt_bad(off);
+          }
+          static MemTxResult rdte_mt_read(void *opaque, hwaddr off, uint64_t *val,
+                                         unsigned size, MemTxAttrs attrs)
+          {
+              RDTEMemTimer *s = opaque;
+              uint64_t now = rdte_mt_count();
+              switch (off) {
+              case 0: if (!(s->acr & 1)) break; *val = (uint32_t)now; return MEMTX_OK;
+              case 4: if (!(s->acr & 1)) break; *val = now >> 32; return MEMTX_OK;
+              case 0x10: if (!(s->acr & 4)) break; *val = 19200000; return MEMTX_OK;
+              case 0x20: if (!(s->acr & 32)) break; *val = (uint32_t)s->cval; return MEMTX_OK;
+              case 0x24: if (!(s->acr & 32)) break; *val = s->cval >> 32; return MEMTX_OK;
+              case 0x28: if (!(s->acr & 32)) break; *val = (uint32_t)(s->cval - now); return MEMTX_OK;
+              case 0x2c:
+                  if (!(s->acr & 32)) break;
+                  *val = s->ctl | (((s->ctl & 1) && rdte_mt_expired(s)) ? 4 : 0);
+                  return MEMTX_OK;
+              }
+              return rdte_mt_bad(off);
+          }
+          static MemTxResult rdte_mt_write(void *opaque, hwaddr off, uint64_t val,
+                                          unsigned size, MemTxAttrs attrs)
+          {
+              RDTEMemTimer *s = opaque;
+              if (!(s->acr & 32)) return rdte_mt_bad(off);
+              switch (off) {
+              case 0x20: s->cval = (s->cval & 0xffffffff00000000ULL) | (uint32_t)val; break;
+              case 0x24: s->cval = (s->cval & 0xffffffffULL) | ((uint64_t)(uint32_t)val << 32); break;
+              case 0x28: s->cval = rdte_mt_count() + (int32_t)val; break;
+              case 0x2c: s->ctl = val & 3; break;
+              default: return rdte_mt_bad(off);
+              }
+              rdte_mt_update(s);
+              return MEMTX_OK;
+          }
+          static const MemoryRegionOps rdte_mt_ctl_ops = {
+              .read_with_attrs = rdte_mt_ctl_read, .write_with_attrs = rdte_mt_ctl_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static const MemoryRegionOps rdte_mt_ops = {
+              .read_with_attrs = rdte_mt_read, .write_with_attrs = rdte_mt_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static void rdte_mt_reset_enter(Object *obj, ResetType type)
+          {
+              RDTEMemTimer *s = (RDTEMemTimer *)obj;
+              s->acr = s->ctl = 0;
+              s->cval = 0;
+              timer_del(s->expiry);
+          }
+          static void rdte_mt_reset_hold(Object *obj)
+          {
+              RDTEMemTimer *s = (RDTEMemTimer *)obj;
+              qemu_set_irq(s->irq, 0);
+          }
+          static void rdte_mt_init(Object *obj)
+          {
+              RDTEMemTimer *s = (RDTEMemTimer *)obj;
+              s->expiry = timer_new_ns(QEMU_CLOCK_VIRTUAL, rdte_mt_update, s);
+              memory_region_init_io(&s->control, obj, &rdte_mt_ctl_ops, s, "rdte-cntctlbase", 0x1000);
+              memory_region_init_io(&s->frame, obj, &rdte_mt_ops, s, "rdte-cntbase0", 0x1000);
+              sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->control);
+              sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->frame);
+              sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+          }
+          static void rdte_mt_class_init(ObjectClass *oc, void *data)
+          {
+              DEVICE_CLASS(oc)->user_creatable = false;
+              RESETTABLE_CLASS(oc)->phases.enter = rdte_mt_reset_enter;
+              RESETTABLE_CLASS(oc)->phases.hold = rdte_mt_reset_hold;
+          }
+          static const TypeInfo rdte_mt_info = {
+              .name = TYPE_RDTE_MEMTIMER, .parent = TYPE_SYS_BUS_DEVICE,
+              .instance_size = sizeof(RDTEMemTimer), .instance_init = rdte_mt_init,
+              .class_init = rdte_mt_class_init,
+          };
+          static void rdte_mt_register(void) { type_register_static(&rdte_mt_info); }
+          type_init(rdte_mt_register);
+          static void rdte_create_mtimer(VirtMachineState *vms)
+          {
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER"), "1") != 0) return;
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_GIC"), "1") != 0 ||
+                  vms->secure || !tcg_enabled() ||
+                  ARM_CPU(qemu_get_cpu(0))->gt_cntfrq_hz != 19200000) {
+                  error_report("RDTE physical MMIO timer requires native GIC, nonsecure TCG and 19.2MHz CPU");
+                  exit(EXIT_FAILURE);
+              }
+              DeviceState *dev = qdev_new(TYPE_RDTE_MEMTIMER);
+              object_property_add_child(OBJECT(vms), "rdte-memtimer", OBJECT(dev));
+              sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+              sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x17420000);
+              sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0x17421000);
+              /* SPI8 is the secure UART line in virt, absent in this nonsecure profile.
+               * Virtual SPI6 is NOT connected (generic PCI conflict). */
+              sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, qdev_get_gpio_in(vms->gic, 8));
+          }
+          
+          EOF
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,shutil,struct
+          o=pathlib.Path('out')
+          def get(node,prop):return [int(x,16) for x in subprocess.check_output(['fdtget','-t','x','board/eureka.dtb',node,prop],text=True).split()]
+          node='/soc/timer@17420000'
+          assert get(node,'reg')==[0x17420000,0x1000]
+          assert get(node+'/frame@17421000','reg')==[0x17421000,0x1000,0x17422000,0x1000]
+          assert get(node+'/frame@17421000','interrupts')==[0,8,4,0,6,4]
+          assert get(node,'clock-frequency')==[19200000]
+          p=pathlib.Path('qemu/hw/arm/virt.c');s=p.read_text()
+          anchor='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,(o/'mtimer.inc').read_text()+'\n'+anchor)
+          s=s.replace('#include "qemu/log.h"','#include "qemu/log.h"\n#include "qemu/timer.h"',1)
+          anchor='    rdte_create_tsens(vms, sysmem);'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'\n    rdte_create_mtimer(vms);')
+          p.write_text(s)
+          shutil.copyfile('board/uart-corrected.dtb',o/'timer-enabled.dtb')
+          subprocess.run(['fdtput','-d',str(o/'timer-enabled.dtb'),node,'status'],check=True)
+          def parse(path):
+              b=path.read_bytes();magic,total,pos,strings,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              stack=[];nodes={};end=pos+sz
+              while pos<end:
+                  tok=struct.unpack_from('>I',b,pos)[0];pos+=4
+                  if tok==1:
+                      e=b.index(b'\0',pos,end);stack.append(b[pos:e].decode());pos=(e+4)&~3;nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,pos);pos+=8;e=b.index(b'\0',strings+k,strings+ns)
+                      nodes['/'.join(stack) or '/'][b[strings+k:e].decode()]=b[pos:pos+n];pos=(pos+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          old=parse(pathlib.Path('board/uart-corrected.dtb'));new=parse(o/'timer-enabled.dtb')
+          assert old.keys()==new.keys()
+          diffs=[(n,k) for n in old for k in old[n].keys()|new[n].keys() if old[n].get(k)!=new[n].get(k)]
+          assert diffs==[(node,'status')],diffs
+          (o/'timer-profile.json').write_text(json.dumps({'control':0x17420000,'physical_frame':0x17421000,'physical_spi':8,'virtual_spi_unimplemented':6,'dtb_sha256':hashlib.sha256((o/'timer-enabled.dtb').read_bytes()).hexdigest(),'dtb_changes':diffs,'scope':'Physical frame zero only; CPU and MMIO count share QEMU 52ns scale, not physical frequency accuracy, secure or virtual timer capability.'},indent=2)+'\n')
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c > out/mtimer.patch
+      - name: Build exact public QEMU with timer
+        run: |
+          set -euo pipefail
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu-binary.sha256
+      - name: Assemble bounded bare-metal timer and IRQ vector fixture
+        run: |
+          set -euo pipefail
+          cat > out/irq-timer.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          // Original synthetic fixture. No vendor firmware or identity override.
+          .section .text
+          .global _start
+          _start:
+            ldr x19,=0x40400000
+            mrs x0, CurrentEL
+            str x0,[x19,#8]
+            cmp x0,#8
+            b.ne unexpected
+            msr daifset,#0xf
+            msr SPSel,#1
+            ldr x0,=0x40300000
+            mov sp,x0
+            adr x0,vectors
+            msr VBAR_EL2,x0
+            ldr x0,=0x80000010
+            msr HCR_EL2,x0
+            isb
+            mov x0,#0xf
+            msr ICC_SRE_EL2,x0
+            isb
+            mov x0,#7
+            msr ICC_SRE_EL1,x0
+            isb
+            mov x0,#0xff
+            msr ICC_PMR_EL1,x0
+            msr ICC_CTLR_EL1,xzr
+            mov x0,#1
+            msr ICC_IGRPEN1_EL1,x0
+            isb
+            ldr x20,=GIC_BASE
+            ldr x21,=REDIST_BASE
+            ldr w0,[x21,#0x14]
+            bic w0,w0,#2
+            str w0,[x21,#0x14]
+          1:
+            ldr w0,[x21,#0x14]
+            tbnz w0,#2,1b
+            ldr w0,[x20,#4]
+            str x0,[x19,#16]
+            ldr x0,=IRQ_ID
+            str x0,[x19,#24]
+            ldr x0,=GIC_BASE+0x80+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x400+IRQ_ID
+            mov w1,#0x80
+            strb w1,[x0]
+            ldr x0,=GIC_BASE+0x6000+8*IRQ_ID
+            str xzr,[x0]
+            ldr x0,=GIC_BASE+0x180+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x280+4*(IRQ_ID/32)
+            str w1,[x0]
+          .if ENABLE_IRQ
+            ldr x0,=GIC_BASE+0x100+4*(IRQ_ID/32)
+            str w1,[x0]
+          .endif
+            mov w0,#2
+            str w0,[x20]
+            dsb sy
+            isb
+            msr daifclr,#2
+            // Configure the real source-address physical MMIO timer.
+            ldr x22,=0x17420000
+            ldr w0,[x22,#8]
+            str x0,[x19,#104]
+            mov w0,#0x3f
+            str w0,[x22,#0x40]
+            ldr w0,[x22,#0x40]
+            str x0,[x19,#112]
+            ldr x23,=0x17421000
+            ldr w0,[x23,#0x10]
+            str x0,[x19,#120]
+            mov w0,#10000
+            str w0,[x23,#0x28]
+            mov w0,#1
+            str w0,[x23,#0x2c]
+            dsb sy
+            // Independent CPU timer wait, masked at the CPU timer itself.
+            mrs x0,CNTFRQ_EL0
+            str x0,[x19,#32]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#40]
+            mov x0,#20000
+            msr CNTHP_TVAL_EL2,x0
+            mov x0,#3
+            msr CNTHP_CTL_EL2,x0
+            isb
+          2:
+            mrs x0,CNTHP_CTL_EL2
+            tbz x0,#2,2b
+            str x0,[x19,#48]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#56]
+            msr CNTHP_CTL_EL2,xzr
+            msr daifset,#2
+            ldr x0,=GIC_BASE+0x200+4*(IRQ_ID/32)
+            ldr w1,[x0]
+            str x1,[x19,#80]
+            ldr x0,=0x5244544549525131
+            str x0,[x19]
+            dsb sy
+          3:
+            wfe
+            b 3b
+          irq:
+            stp x0,x1,[sp,#-16]!
+            mrs x0,ICC_IAR1_EL1
+            str x0,[x19,#64]
+            ldr x1,[x19,#72]
+            add x1,x1,#1
+            str x1,[x19,#72]
+            str wzr,[x23,#0x2c]
+            dsb sy
+            msr ICC_EOIR1_EL1,x0
+            isb
+            ldp x0,x1,[sp],#16
+            eret
+          unexpected:
+            mrs x0,ESR_EL2
+            str x0,[x19,#88]
+            mrs x0,ELR_EL2
+            str x0,[x19,#96]
+            ldr x0,=0x4241444558434550
+            str x0,[x19]
+            dsb sy
+          4:
+            wfe
+            b 4b
+          .balign 2048
+          vectors:
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            .rept 8
+            b unexpected
+            .balign 128
+            .endr
+            .ltorg
+          EOF
+          for variant in high masked; do
+            enable=1
+            if [ "$variant" = masked ]; then enable=0; fi
+            aarch64-linux-gnu-as -march=armv8-a --defsym GIC_BASE=0x17200000 --defsym REDIST_BASE=0x17260000 --defsym IRQ_ID=40 --defsym ENABLE_IRQ="$enable" out/irq-timer.S -o out/"$variant".o
+            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/"$variant".o -o out/"$variant".elf
+            aarch64-linux-gnu-objdump -d out/"$variant".elf > out/"$variant".disassembly
+          done
+      - name: Observe actual delivered INTID and timer expiry
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('out/qemu-system-aarch64').resolve())
+          keys=['magic','CurrentEL','gic_typer','requested_intid','cntfrq','before','timer_ctl','after','observed_intid','irq_count','pending','esr','elr','cnttidr','cntacr','mmio_cntfrq']
+          rows=[]
+          for name,variant,cpu,freq,native,enabled in [
+              ('high','high','cortex-a76',19200000,True,True),
+              ('high-repeat','high','cortex-a76',19200000,True,True),
+              ('masked','masked','cortex-a76',19200000,True,False)]:
+              env=os.environ.copy()
+              for k in ('RDTE_EUREKA_AFFINITY','RDTE_EUREKA_GIC','RDTE_EUREKA_PDC'):env.pop(k,None)
+              if native:env.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_MTIMER='1')
+              sock=pathlib.Path('irq-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-accel','tcg','-cpu',cpu+',cntfrq='+str(freq),'-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/'+variant+'.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'argv':args,'expected_freq':freq,'expected_enabled':enabled}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(6);s.connect(str(sock));f=s.makefile('rwb')
+                          def log(d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          greeting=recv();assert 'QMP' in greeting,greeting
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          dest=(o/(name+'.result.bin')).resolve()
+                          for _ in range(8):
+                              cmd('cont');time.sleep(.15);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40400000,'size':128,'filename':str(dest)})
+                              vals=dict(zip(keys,struct.unpack('<16Q',dest.read_bytes())))
+                              if vals['magic'] in (0x5244544549525131,0x4241444558434550):break
+                          r['readback']=vals
+                          r['elapsed_ticks']=vals['after']-vals['before']
+                          r['timer_pass']=vals['cntfrq']==freq and vals['timer_ctl']&4!=0 and r['elapsed_ticks']>=20000 and vals['cnttidr']==1 and vals['cntacr']==0x25 and vals['mmio_cntfrq']==19200000
+                          want=40
+                          mask=1<<(want%32)
+                          r['irq_pass']=vals['requested_intid']==want and (vals['irq_count']==1 and vals['observed_intid']==want and not vals['pending']&mask if enabled else vals['irq_count']==0 and vals['pending']&mask!=0)
+                          r['done']=vals['magic']==0x5244544549525131 and vals['CurrentEL']==8
+                          (o/(name+'.registers.txt')).write_text(cmd('human-monitor-command',{'command-line':'info registers'}))
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              r['pass']=r.get('exit')==0 and r.get('done') is True and bool(r.get('timer_pass')) and bool(r.get('irq_pass'))
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'irq-timer-results.json').write_text(json.dumps({'cases':rows,'scope':'Source-address physical MMIO frame real timer-generated SPI8 to EL2 IRQ handler, GIC-masked negative and independent CPU timer expiry. 52ns scale shared with QEMU CPU; no physical rate or virtual-frame fidelity.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - name: Actual Meta Image diagnostic timer-enabled boot comparison
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,subprocess,time
+          o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve())
+          rows=[]
+          for name,dtb,on in [('baseline','board/uart-corrected.dtb',False),('missing-model','out/timer-enabled.dtb',False),('physical','out/timer-enabled.dtb',True),('physical-repeat','out/timer-enabled.dtb',True)]:
+              env=os.environ.copy();env.pop('RDTE_EUREKA_MTIMER',None)
+              env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_TSENS='1')
+              if on:env['RDTE_EUREKA_MTIMER']='1'
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-cpu','cortex-a57,cntfrq=19200000','-accel','tcg','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-serial','file:out/'+name+'.serial','-L','/usr/share/qemu','-no-reboot','-kernel','board/kernel','-initrd','board/initramfs.cpio.gz','-dtb',dtb,'-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel printk.devkmsg=on','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              with (o/(name+'.stderr')).open('wb') as f:
+                  try:rc=subprocess.run(args,env=env,stdout=f,stderr=f,timeout=35).returncode
+                  except subprocess.TimeoutExpired:rc=124
+              s=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              row={'name':name,'exit':rc,'ready':'RDTE_R12_INIT_READY' in s,'panic':'Kernel panic' in s,'powerdown':'Power down' in s,'direct_uart':'RDTE_R12_DIRECT_UART_BYTES_7A15C9' in s,'timer_banner':re.findall(r'arch_timer: [^\r\n]*timer\(s\) running[^\r\n]*',s),'mmio_banner':'cp15 and mmio timer(s) running at 19.20MHz' in s,'timer_fault':'arch_timer_mem_find_best_frame' in s,'serial_bytes':len(s.encode())}
+              row['pass']=(row['timer_fault'] and row['panic'] and not row['ready']) if name=='missing-model' else (rc==0 and row['ready'] and row['powerdown'] and row['direct_uart'] and not row['panic'] and row['mmio_banner']==on)
+              rows.append(row);print(row,flush=True)
+          (o/'timer-boot-results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-mmio-arch-timer-r14
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
