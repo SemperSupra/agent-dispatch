@@ -1,0 +1,108 @@
+{
+  "schema": "rdte.source-facts/1",
+  "upstream": "torvalds/linux",
+  "ref": "v6.12",
+  "identity_method": "Exact public source files retrieved through GitHub connector, reported blob identities matched, source declarations checked before projecting facts. CI consumes derived facts only.",
+  "command": {
+    "source_dir": "drivers/net/wireless/marvell/mwifiex/",
+    "blobs": {
+      "fw.h": "d03129d5d24e3deeddbe20903c53f73b547c10c0",
+      "sta_cmd.c": "e2800a831c8edd1646c82f3ee63f11a277588710",
+      "sta_cmdresp.c": "9c53825f222d1bf4e31ef4bf41fd1125b9d64e34",
+      "cmdevt.c": "1cff001bdc514540e6ebddc449f541bfa04927f1",
+      "sta_ioctl.c": "d3cba6895f8ce45f524cd3bcd59d639d8c788ed3"
+    },
+    "facts": {
+      "command": 151,
+      "response_flag": 32768,
+      "success": 0,
+      "header_size": 8,
+      "version_bytes": 128,
+      "selector_bytes": 1,
+      "wire_size": 137
+    }
+  },
+  "board": {
+    "path": "arch/arm/boot/dts/marvell/armada-385-linksys-rango.dts",
+    "blob": "4ab45f294de2280f468249eac267cd9f27ba9190",
+    "partitions": [
+      {
+        "node": "0",
+        "label": "u-boot",
+        "start": 0,
+        "size": 2097152,
+        "source_read_only": true
+      },
+      {
+        "node": "200000",
+        "label": "u_env",
+        "start": 2097152,
+        "size": 131072,
+        "source_read_only": false
+      },
+      {
+        "node": "220000",
+        "label": "s_env",
+        "start": 2228224,
+        "size": 262144,
+        "source_read_only": false
+      },
+      {
+        "node": "7e0000",
+        "label": "devinfo",
+        "start": 8257536,
+        "size": 262144,
+        "source_read_only": true
+      },
+      {
+        "node": "820000",
+        "label": "sysdiag",
+        "start": 8519680,
+        "size": 1966080,
+        "source_read_only": true
+      },
+      {
+        "node": "a00000",
+        "label": "kernel1",
+        "start": 10485760,
+        "size": 83886080,
+        "source_read_only": false
+      },
+      {
+        "node": "1000000",
+        "label": "rootfs1",
+        "start": 16777216,
+        "size": 77594624,
+        "source_read_only": false
+      },
+      {
+        "node": "5a00000",
+        "label": "kernel2",
+        "start": 94371840,
+        "size": 83886080,
+        "source_read_only": false
+      },
+      {
+        "node": "6000000",
+        "label": "rootfs2",
+        "start": 100663296,
+        "size": 77594624,
+        "source_read_only": false
+      },
+      {
+        "node": "aa00000",
+        "label": "syscfg",
+        "start": 178257920,
+        "size": 90177536,
+        "source_read_only": false
+      },
+      {
+        "node": "180000",
+        "label": "unused_area",
+        "start": 2490368,
+        "size": 6029312,
+        "source_read_only": false
+      }
+    ]
+  }
+}
