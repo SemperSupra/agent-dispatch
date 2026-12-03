@@ -12,7 +12,7 @@ cp "/boot/$image" "$out/kernel"
 cp /bin/busybox "$out/root/bin/busybox"
 cp "$here/guest-init.sh" "$out/root/init"
 chmod 755 "$out/root/init"
-for app in sh mount cat ip insmod seq sleep ping poweroff; do ln -s busybox "$out/root/bin/$app"; done
+for app in sh mount cat ip insmod seq sleep ping poweroff awk; do ln -s busybox "$out/root/bin/$app"; done
 mknod -m 600 "$out/root/dev/console" c 5 1
 mknod -m 666 "$out/root/dev/null" c 1 3
 : > "$out/root/modules.list"

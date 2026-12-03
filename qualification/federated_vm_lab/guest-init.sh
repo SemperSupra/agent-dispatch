@@ -18,7 +18,21 @@ for i in $(seq 1 10); do [ -e /sys/class/net/eth0/address ] && break; sleep 1; d
 ip link set lo up || fail loopback
 ip addr add "$own/24" dev eth0 || fail address
 ip link set eth0 up || fail link
-[ -z "$(ip route show default)" ] || fail default-route
+# BusyBox ip route filtering differs from iproute2. Keep the prior output for diagnosis.
+echo "LEGACY_ROUTE_QUERY role=$role $(ip route show default)"
+cat /proc/net/route
+# Authoritative IPv4 kernel routing table: distinguish connected routes from /0.
+has_default() {
+  awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {found=1} END {exit !found}' /proc/net/route
+}
+[ -r /proc/net/route ] || fail route-table
+if has_default; then fail default-route; fi
+# Deliberate negative control inside the isolated guest, no external interface.
+ip route add default via "$peer" dev eth0 || fail route-control-add
+has_default || fail route-control-detection
+ip route del default via "$peer" dev eth0 || fail route-control-delete
+if has_default; then fail route-control-residual; fi
+echo "GUEST_ROUTE_GUARD_PASS role=$role"
 echo "GUEST_READY role=$role ip=$own mac=$mac default_route=none"
 for i in $(seq 1 45); do
   if ping -c 1 -W 1 "$peer" >/dev/null 2>&1; then

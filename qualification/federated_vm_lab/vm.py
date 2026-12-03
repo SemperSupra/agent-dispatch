@@ -44,7 +44,7 @@ def experiment(root, build):
             args=["qemu-system-x86_64","-no-user-config","-nodefaults","-machine","q35,accel=tcg",
                 "-m","512","-smp","1","-display","none","-monitor","none","-no-reboot",
                 "-kernel",str(build/"kernel"),"-initrd",str(build/"initramfs.gz"),
-                "-append","console=ttyS0 rdinit=/init quiet panic=1 net.ifnames=0 labrole="+role,
+                "-append","console=ttyS0 rdinit=/init quiet panic=1 net.ifnames=0 ipv6.disable=1 labrole="+role,
                 "-serial","file:"+str(root/(role+".serial")),
                 "-netdev","socket,id=link,fd="+str(sock.fileno()),
                 "-device","virtio-net-pci,netdev=link,mac="+mac,
@@ -66,6 +66,10 @@ def experiment(root, build):
         p=root/(role+".serial");log=p.read_text(errors="replace") if p.exists() else ""
         checks[role+"Ready"]="GUEST_READY role="+role+" ip="+own+" mac="+mac+" default_route=none" in log
         checks[role+"Ping"]="GUEST_PING_PASS role="+role+" peer="+peer in log
+        checks[role+"RouteGuard"]="GUEST_ROUTE_GUARD_PASS role="+role in log
+        for line in log.splitlines():
+            if line.startswith("LEGACY_ROUTE_QUERY") or line.startswith("eth0") or line.startswith("GUEST_ROUTE_GUARD_PASS"):
+                print("GUEST_ROUTE_EVIDENCE",line)
         checks[role+"Shutdown"]="GUEST_SHUTDOWN role="+role in log
         checks[role+"NoFailure"]="GUEST_FAIL" not in log
         if not checks[role+"Ready"] or not checks[role+"Ping"]:
@@ -96,7 +100,7 @@ def main():
         passedChecks=sum(sum(r.values()) for r in checks),executedChecks=sum(len(r) for r in checks),
         isolatedTransport="AF_UNIX socketpair QEMU socket netdev; no external uplink",
         originalVendorFirmware=False,creProductAdapter=False,physicalInterop=False)
-    result["qualification"]="PASS" if stable and result["passedChecks"]==result["executedChecks"]==28 else "NOT_QUALIFIED"
+    result["qualification"]="PASS" if stable and result["passedChecks"]==result["executedChecks"]==32 else "NOT_QUALIFIED"
     out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
     print("QEMU_FEDERATION",result["qualification"],result["passedChecks"],result["executedChecks"],"repeatable",stable,"kernel",result["kernelVersion"],"qemu",result["qemuVersion"])
     return 0 if result["qualification"]=="PASS" else 2
