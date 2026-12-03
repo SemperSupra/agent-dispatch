@@ -1,0 +1,471 @@
+name: ARM64 supplier links and PCI routing R24
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-supplier-pci-routing-r24.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  vendor-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify compiled artifacts and install diagnostic prerequisites
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15570267106 vendor.zip
+          fetch 15552440927 emu.zip
+          fetch 15487619091 init.zip
+          fetch 15521390726 early.zip
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          echo '02593f4c1b2d1cd0b62df6b7b9bf0c90d251f99932173f47bb94729246061c09  emu.zip' | sha256sum -c
+          echo '265f9eda5981e0519b83e7321b2de983bf2892bc86babcd4de7c0544077a4dbe  init.zip' | sha256sum -c
+          echo '8d33e284fe4868cc1b7af07e1b7d08c210c668d07bb9ce67f5ba6cecfdb2c62a  early.zip' | sha256sum -c
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -p early.zip kernel > out/early.kernel
+          unzip -q emu.zip qemu-system-aarch64 composed.dtb -d out
+          unzip -q init.zip init.c -d out
+          unzip -p vendor.zip kernel.config > out/vendor.config
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '5510d431417997b107d95d1b1e8fd048bb82ac44fbdf454a276c57a578664b4c  out/early.kernel' | sha256sum -c
+          echo 'e1be36f735ebfcb88831e99a28cd55f00627a0c36151aa120831501f05f8e419  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '5f62ea16ad9572c8a373e56f761e055e9328f6ed0aca5a5c7c2613e8cd26bfcf  out/init.c' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Build read-only guest observation fixture and controlled DTBs
+        run: |
+          set -euo pipefail
+          cat > out/observe.c <<'EOF'
+          /* Synthetic observation only: no writes to the driver or device. */
+          static void r24_probe(void) {
+            const char *names[]={"qupv3_geni_se","msm_geni_serial"};
+            char p[1024],link[512],node[512],driver[512],state[256];
+            for(unsigned i=0;i<sizeof names/sizeof names[0];i++){
+              snprintf(p,sizeof p,"/sys/bus/platform/drivers/%s",names[i]);
+              report("RDTE_R24_DRIVER name=%s registered=%d\n",names[i],access(p,F_OK)==0);
+            }
+            DIR *d=opendir("/sys/bus/platform/devices");
+            struct dirent *e;
+            if(d){
+              while((e=readdir(d))){
+                if(e->d_name[0]=='.')continue;
+                snprintf(p,sizeof p,"/sys/bus/platform/devices/%s/of_node",e->d_name);
+                linkval(p,node,sizeof node);
+                if(!strstr(node,"qup_uart@")&&!strstr(node,"geni_se@")&&
+                   !strstr(node,"clock-controller@100000")&&!strstr(node,"pinctrl@f000000")&&
+                   !strstr(node,"interconnect@"))continue;
+                snprintf(p,sizeof p,"/sys/bus/platform/devices/%s/driver",e->d_name);
+                linkval(p,driver,sizeof driver);
+                report("RDTE_R24_DEVICE name=%s driver=%s of=%s\n",e->d_name,driver,node);
+                char root[768],val[512],target[512];
+                snprintf(root,sizeof root,"/sys/bus/platform/devices/%s",e->d_name);
+                snprintf(p,sizeof p,"%s/waiting_for_supplier",root);
+                FILE *wait=fopen(p,"r");
+                if(wait){
+                  if(fgets(val,sizeof val,wait)){
+                    val[strcspn(val,"\n")]=0;
+                    report("RDTE_R24_WAIT name=%s value=%s\n",e->d_name,val);
+                  }
+                  fclose(wait);
+                } else report("RDTE_R24_WAIT name=%s unavailable=%d\n",e->d_name,errno);
+                DIR *links=opendir(root);
+                unsigned count=0;
+                struct dirent *linkent;
+                if(links){
+                  while(count<64 && (linkent=readdir(links))){
+                    if(strncmp(linkent->d_name,"supplier:",9))continue;
+                    count++;
+                    snprintf(p,sizeof p,"%s/%s",root,linkent->d_name);
+                    linkval(p,target,sizeof target);
+                    report("RDTE_R24_LINK consumer=%s supplier=%s link=%s\n",e->d_name,linkent->d_name,target);
+                    snprintf(p,sizeof p,"%s/%s/supplier/of_node",root,linkent->d_name);
+                    linkval(p,target,sizeof target);
+                    report("RDTE_R24_LINK_OF consumer=%s supplier=%s of=%s\n",e->d_name,linkent->d_name,target);
+                    snprintf(p,sizeof p,"%s/%s/supplier/driver",root,linkent->d_name);
+                    linkval(p,target,sizeof target);
+                    report("RDTE_R24_LINK_DRIVER consumer=%s supplier=%s driver=%s\n",e->d_name,linkent->d_name,target);
+                    snprintf(p,sizeof p,"%s/%s/status",root,linkent->d_name);
+                    FILE *status=fopen(p,"r");
+                    if(status){
+                      if(fgets(val,sizeof val,status)){
+                        val[strcspn(val,"\n")]=0;
+                        report("RDTE_R24_LINK_STATUS consumer=%s supplier=%s status=%s\n",e->d_name,linkent->d_name,val);
+                      }
+                      fclose(status);
+                    }
+                  }
+                  closedir(links);
+                }
+                report("RDTE_R24_LINK_COUNT name=%s count=%u\n",e->d_name,count);
+              }
+              closedir(d);
+            }
+            const char *ttys[]={"ttyMSM0","ttyHS0","ttyHS12","ttyHS13","ttyHS14","ttyAMA0"};
+            for(unsigned i=0;i<sizeof ttys/sizeof ttys[0];i++){
+              snprintf(p,sizeof p,"/sys/class/tty/%s/dev",ttys[i]);
+              report("RDTE_R24_TTY name=%s exists=%d\n",ttys[i],access(p,F_OK)==0);
+            }
+            int rc=mount("debugfs","/sys/kernel/debug","debugfs",0,NULL);
+            report("RDTE_R24_DEBUGFS rc=%d errno=%d\n",rc,rc?errno:0);
+            FILE *f=fopen("/sys/kernel/debug/devices_deferred","r");
+            report("RDTE_R24_DEFERRED readable=%d\n",f!=NULL);
+            if(f){
+              unsigned n=0;char line[512];
+              while(n<512&&fgets(line,sizeof line,f)){
+                line[strcspn(line,"\n")]=0;
+                report("RDTE_R24_DEFER %s\n",line);n++;
+              }
+              fclose(f);report("RDTE_R24_DEFER_COUNT=%u\n",n);
+            }
+            report("RDTE_R24_PROBE_DONE\n");
+          }
+          EOF
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('out/init.c')
+          s=p.read_text()
+          a=Path('out/observe.c').read_text()
+          assert s.count('int main(void){')==1
+          s=s.replace('int main(void){',a+'\nint main(void){')
+          assert s.count('report("RDTE_R12_INIT_READY\\n");')==1
+          s=s.replace('report("RDTE_R12_INIT_READY\\n");','r24_probe();\n  report("RDTE_R12_INIT_READY\\n");')
+          Path('out/probe-init.c').write_text(s)
+          PY
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -o rootfs/init out/probe-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/probe-initramfs.cpio.gz
+          cp out/composed.dtb out/console-only.dtb
+          for a in 994000 98c000 a94000 a80000; do fdtput -t s out/console-only.dtb "/soc/qcom,qup_uart@$a" status disabled; done
+          cp out/console-only.dtb out/no-uart.dtb
+          fdtput -t s out/no-uart.dtb /soc/qcom,qup_uart@998000 status disabled
+          sha256sum out/*.dtb out/probe-initramfs.cpio.gz > out/fixture.sha256
+      - name: Execute controlled native supplier-link differential boots
+        run: |
+          set -euo pipefail
+          cat > out/vendor-probe.py <<'PY'
+          import json,os,pathlib,re,socket,struct,subprocess,time
+          o=pathlib.Path('out')
+          def parse(path):
+              b=path.read_bytes()
+              magic,total,p,s,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              end=p+sz;stack=[];nodes={}
+              while p<end:
+                  tok,=struct.unpack_from('>I',b,p);p+=4
+                  if tok==1:
+                      e=b.index(b'\0',p,end);stack.append(b[p:e].decode());p=(e+4)&~3;nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,p);p+=8;e=b.index(b'\0',s+k,s+ns)
+                      nodes['/'.join(stack) or '/'][b[s+k:e].decode()]=b[p:p+n];p=(p+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          def cells(b):
+              assert len(b)%4==0
+              return list(struct.unpack('>'+str(len(b)//4)+'I',b))
+          
+          base=parse(o/'composed.dtb')
+          hs={'/soc/qcom,qup_uart@'+a for a in ('994000','98c000','a94000','a80000')}
+          cons='/soc/qcom,qup_uart@998000'
+          for name,want in [('console-only',hs),('no-uart',hs|{cons})]:
+              n=parse(o/(name+'.dtb'));assert n.keys()==base.keys()
+              diff={(p,k) for p in base for k in base[p].keys()|n[p].keys() if base[p].get(k)!=n[p].get(k)}
+              # Some original HS nodes may already be disabled.
+              expected={(p,'status') for p in want if base[p].get('status')!=b'disabled\0'}
+              assert diff==expected,diff
+              assert all(n[p]['status']==b'disabled\0' for p in want)
+          q=str((o/'qemu-system-aarch64').resolve())
+          cases=[('vendor-no-uart','vendor.kernel','no-uart.dtb','on'),('vendor-console-on','vendor.kernel','console-only.dtb','on'),('vendor-console-permissive','vendor.kernel','console-only.dtb','permissive'),('vendor-all-on','vendor.kernel','composed.dtb','on')]
+          rows=[]
+          for name,kernel,dtb,policy in cases:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_TSENS='1',RDTE_EUREKA_GENI_TX='1',RDTE_EUREKA_MTIMER='1',RDTE_EUREKA_MTIMER_EXACT='1')
+              sock=pathlib.Path(name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-accel','tcg','-cpu','cortex-a57,cntfrq=19200000','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.pl011','-serial','file:out/'+name+'.geni','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel',str(o/kernel),'-initrd',str(o/'probe-initramfs.cpio.gz'),'-dtb',str(o/dtb),'-append','console=ttyAMA0 earlycon=msm_geni_serial,mmio32,0x998000 rdinit=/init panic=1 nokaslr ignore_loglevel printk.devkmsg=on fw_devlink='+policy,'-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              events=[];r={'name':name,'argv':args,'fw_devlink':policy}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          if sock.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);events.append({'direction':'recv','message':z});return z
+                          def cmd(op):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running'];cmd('cont')
+                          deadline=time.monotonic()+50
+                          while time.monotonic()<deadline:
+                              final=cmd('query-status')
+                              if not final['running']:break
+                              time.sleep(.25)
+                          if final['running']:cmd('stop');final=cmd('query-status')
+                          r['guest_shutdown']=any(e['message'].get('event')=='SHUTDOWN' and e['message'].get('data',{}).get('reason')=='guest-shutdown' for e in events)
+                          r['final_status']=final
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              p=(o/(name+'.pl011')).read_bytes() if (o/(name+'.pl011')).exists() else b''
+              g=(o/(name+'.geni')).read_bytes() if (o/(name+'.geni')).exists() else b''
+              logs=(p+b'\n'+g).decode(errors='replace')
+              witnesses=list(dict.fromkeys(re.findall(r'RDTE_R24_[^\r\n]+',logs)))
+              r.update(ready=b'RDTE_R12_INIT_READY' in p,direct_pl011=b'RDTE_R12_DIRECT_UART_BYTES_7A15C9' in p,
+                  probe_done='RDTE_R24_PROBE_DONE' in witnesses,geni_bytes=len(g),panic='Kernel panic - not syncing' in logs,
+                  witnesses=witnesses,driver_messages=[x for x in logs.splitlines() if any(k in x for k in ('msm_geni_serial','qupv3_geni_se','deferred probe','Err getting SE Core clk','No pinctrl config','Failed to Read FW ver'))][:120])
+              r['boot_pass']=bool(r.get('exit')==0 and r.get('guest_shutdown') and r['ready'] and r['direct_pl011'] and r['probe_done'] and not r['panic'])
+              r['observation_complete']=bool(r.get('exit')==0 and (r['boot_pass'] or r['panic'] or ('Linux version' in logs and r.get('final_status',{}).get('running') is False)))
+              rows.append(r);print(json.dumps(r),flush=True)
+          (o/'vendor-probe-results.json').write_text(json.dumps({'cases':rows,'scope':'Diagnostic kernel differential and actual sysfs/driver/deferred evidence; observed failure is not driver qualification.'},indent=2)+'\n')
+          assert rows[0]['boot_pass'] and rows[1]['boot_pass'] and all(r['observation_complete'] for r in rows),rows
+          assert all(any('RDTE_R24_LINK_COUNT' in x for x in r['witnesses']) for r in rows if r['boot_pass']),rows
+          PY
+          python3 -m py_compile out/vendor-probe.py
+          python3 out/vendor-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-supplier-links-r24
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/*.kernel
+          retention-days: 7
+          if-no-files-found: error
+  pci-routing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Verify and materialize immutable public synthetic baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15552440927 emu.zip
+          fetch 15737917630 topology.zip
+          echo '02593f4c1b2d1cd0b62df6b7b9bf0c90d251f99932173f47bb94729246061c09  emu.zip' | sha256sum -c
+          echo '267b67d5debaff46074198d2dfad36ecaf90823a77ed8eeb6b74742b58d7a1b6  topology.zip' | sha256sum -c
+          unzip -q emu.zip composed.patch -d out
+          echo 'e0eb5dae771bca1eeedc5543b3240bc1ad7cb18abd197dcca2ec320ec9e500c8  out/composed.patch' | sha256sum -c
+          python3 - <<'PY'
+          import json,zipfile,pathlib
+          with zipfile.ZipFile('topology.zip') as z:
+              docs=[]
+              for n in z.namelist():
+                  if n.endswith('.json'):
+                      try: d=json.loads(z.read(n))
+                      except (ValueError,UnicodeError): continue
+                      if isinstance(d,dict) and 'candidate_windows_first_spi' in d: docs.append(d)
+          assert len(docs)==1
+          d=docs[0]
+          assert d['collision']==6 and 256 in d['candidate_windows_first_spi']
+          capacity=768
+          windows=[n for n in d['candidate_windows_first_spi'] if 0<=n<=capacity-4]
+          assert 256 in windows
+          pathlib.Path('out/capacity-bound-candidates.json').write_text(json.dumps({'modeled_capacity_prior':capacity,'candidate_starts':windows,'selected':256,'scope':'static diagnostic candidate; require native GICD_TYPER and routing checks'},indent=2)+'\n')
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          git -C qemu apply --check ../out/composed.patch
+          git -C qemu apply ../out/composed.patch
+          git -C qemu add -N include/hw/arm/rdte-counter.h
+      - name: Select one opt-in effective machine interrupt map
+        run: |
+          set -euo pipefail
+          cat > out/select-map.py <<'PY'
+          import pathlib,re,hashlib,json
+          p=pathlib.Path('qemu/hw/arm/virt.c')
+          s=p.read_text()
+          m=re.search(r'static const int a15irqmap\[\] = \{.*?\n\};',s,re.S)
+          assert m
+          base=m.group()
+          assert base.count('[VIRT_PCIE] = 3,')==1
+          newmap=base.replace('a15irqmap[]','rdte_pci_irqmap[]').replace('[VIRT_PCIE] = 3, /* ... to 6 */','[VIRT_PCIE] = 256, /* diagnostic SPI 256..259 */')
+          assert newmap!=base
+          assert newmap.replace('rdte_pci_irqmap[]','a15irqmap[]').replace('[VIRT_PCIE] = 256, /* diagnostic SPI 256..259 */','[VIRT_PCIE] = 3, /* ... to 6 */')==base
+          anchor='    if (!cpu_type_valid(machine->cpu_type)) {'
+          assert s.count(anchor)==1
+          guard='''    if (g_strcmp0(g_getenv("RDTE_EUREKA_PCI_REMAP"), "1") == 0) {
+                  if (!tcg_enabled() ||
+                      g_strcmp0(g_getenv("RDTE_EUREKA_GIC"), "1") != 0) {
+                      error_report("RDTE PCI remap requires native diagnostic GIC and TCG");
+                      exit(EXIT_FAILURE);
+                  }
+                  vms->irqmap = rdte_pci_irqmap;
+              }
+
+          '''
+          assert s.count(base)==1
+          t=s.replace(base,base+'\n\n'+newmap).replace(anchor,guard+anchor)
+          assert t.replace(base+'\n\n'+newmap,base).replace(guard+anchor,anchor)==s
+          p.write_text(t)
+          pathlib.Path('out/map-source.json').write_text(json.dumps({'baseline_sha256':hashlib.sha256(s.encode()).hexdigest(),'candidate_sha256':hashlib.sha256(t.encode()).hexdigest(),'legacy_map_preserved':True,'scope':'same vms->irqmap used by GPEX, FDT and ACPI source; actual ACPI tables not qualified'},indent=2)+'\n')
+          PY
+          python3 out/select-map.py
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c include/hw/arm/rdte-counter.h target/arm/helper.c > out/candidate.patch
+          cp qemu/COPYING out/
+      - name: Build candidate native emulator
+        run: |
+          set -euo pipefail
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Native EDU endpoint INTx and GIC distributor routing controls
+        run: |
+          set -euo pipefail
+          cat > out/pci-probe.py <<'PY'
+          import json,os,pathlib,socket,subprocess,time
+          o=pathlib.Path('out')
+          q=str((o/'qemu-system-aarch64').resolve())
+          def environment(native,remap):
+              e=os.environ.copy()
+              for k in list(e):
+                  if k.startswith('RDTE_EUREKA_'):e.pop(k)
+              if native:e.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1')
+              if remap:e['RDTE_EUREKA_PCI_REMAP']='1'
+              return e
+          def argv(extra=''):
+              a=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off,highmem-ecam=off,acpi=off'+extra,'-accel','tcg','-cpu','cortex-a57,cntfrq=19200000','-smp','1','-m','1024','-display','none','-monitor','none','-nic','none','-serial','null','-L','/usr/share/qemu']
+              for slot in range(1,5):a+=['-device',f'edu,addr={slot:x}.0']
+              return a
+          def get(f,node,prop):return [int(x,16) for x in subprocess.check_output(['fdtget','-t','x',str(f),node,prop],text=True).split()]
+          rows=[]
+          for name,native,remap in [('legacy',False,False),('native-control',True,False),('native-remap',True,True),('native-repeat',True,True)]:
+              e=environment(native,remap)
+              f=o/(name+'.dtb')
+              run=subprocess.run(argv(',dumpdtb='+str(f)),env=e,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+              (o/(name+'.dump.stderr')).write_bytes(run.stderr)
+              assert run.returncode==0 and f.stat().st_size>0,run.stderr
+              nodes=subprocess.check_output(['fdtget','-l',str(f),'/'],text=True).splitlines()
+              node=next('/'+n for n in nodes if n.startswith('pcie@'))
+              mapping=get(f,node,'interrupt-map')
+              assert len(mapping)==160
+              irqbase=256 if remap else 3
+              for slot in range(4):
+                  for pin in range(4):
+                      row=mapping[(slot*4+pin)*10:(slot*4+pin+1)*10]
+                      assert row[3]==pin+1 and row[7:]==[0,irqbase+(slot+pin)%4,4],row
+              reg=get(f,node,'reg')
+              assert len(reg)==4
+              ecam=reg[0]*2**32+reg[1]
+              gic=0x17200000 if native else 0x08000000
+              sock=pathlib.Path(name+'.qt')
+              events=[];witnesses=[]
+              a=argv()+['-S','-qtest','unix:'+str(sock)+',server=on,wait=off','-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              p=None
+              try:
+                  with (o/(name+'.stderr')).open('wb') as err:
+                      p=subprocess.Popen(a,env=e,stdout=err,stderr=err)
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup '+str(p.returncode))
+                          if sock.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));stream=s.makefile('rwb')
+                          def test(req):
+                              events.append({'direction':'send','line':req})
+                              stream.write((req+'\n').encode());stream.flush()
+                              while True:
+                                  raw=stream.readline()
+                                  if not raw:raise EOFError(req)
+                                  z=raw.decode().strip();events.append({'direction':'recv','line':z})
+                                  if z.startswith('IRQ '):continue
+                                  assert z.startswith('OK'),(req,z)
+                                  return z.split()
+                          def rd(a):return int(test('readl '+hex(a))[1],16)
+                          def wr(a,v):test('writel '+hex(a)+' '+hex(v))
+                          def pending(spi):
+                              i=spi+32
+                              return bool(rd(gic+0x200+4*(i//32))&(1<<(i%32)))
+                          typer=rd(gic+4)
+                          capacity=32*(1+(typer&31))-32
+                          assert capacity==(768 if native else 256),hex(typer)
+                          assert irqbase+3<capacity
+                          watch=list(range(3,7))+(list(range(256,260)) if native else [])
+                          for slot in range(1,5):
+                              cfg=ecam+(slot<<15)
+                              bar=0x20000000+(slot-1)*0x100000
+                              ident=rd(cfg)
+                              assert ident>>16==0x11e8,hex(ident)
+                              assert (rd(cfg+0x3c)>>8)&255==1
+                              wr(cfg+0x10,bar)
+                              test('writew '+hex(cfg+4)+' 0x2')
+                              assert rd(bar)==0x010000ed
+                              spi=irqbase+slot%4
+                              before=[x for x in watch if pending(x)]
+                              assert not before,before
+                              wr(bar+0x60,1)
+                              assert rd(bar+0x24)&1
+                              asserted=[x for x in watch if pending(x)]
+                              assert asserted==[spi],(slot,spi,asserted)
+                              wr(bar+0x64,1)
+                              assert rd(bar+0x24)==0
+                              after=[x for x in watch if pending(x)]
+                              assert not after,after
+                              witnesses.append({'slot':slot,'spi':spi,'intid':spi+32,'before':before,'asserted':asserted,'after':after})
+              finally:
+                  if p is not None:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                  sock.unlink(missing_ok=True)
+                  (o/(name+'.qtest.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append({'case':name,'spi_capacity':capacity,'fdt_spi_base':irqbase,'ecam':hex(ecam),'endpoint_witnesses':witnesses})
+              print(json.dumps(rows[-1]),flush=True)
+          bad=subprocess.run(argv(',dumpdtb=out/invalid.dtb'),env=environment(False,True),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+          (o/'invalid.stderr').write_bytes(bad.stderr)
+          assert bad.returncode!=0 and b'RDTE PCI remap requires native diagnostic GIC and TCG' in bad.stderr
+          (o/'pci-results.json').write_text(json.dumps({'cases':rows,'invalid_profile_rejected':True,'scope':'native TCG PCI EDU INTx -> GIC pending and deassert; no guest handler, mask/reset, ACPI or virtual timer acceptance'},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/pci-probe.py
+          python3 out/pci-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-pci-routing-r24
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
