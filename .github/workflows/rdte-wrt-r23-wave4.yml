@@ -1,0 +1,73 @@
+name: RDTE WRT R23 independent firmware and board geometry
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave4/**'
+      - '.github/workflows/rdte-wrt-r23-wave4.yml'
+permissions:
+  contents: read
+jobs:
+  source-built-version-query:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize isolated ARM toolchain and emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w4"
+          "$RUNNER_TEMP/r23-w4/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 120 "$RUNNER_TEMP/r23-w4/bin/python" qualification/cre_wrt_r23_wave4/version_query_test.py
+      - name: Validate experimental scope
+        run: |
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          r=json.load(open("out-version-query/receipt.json"))
+          assert r["verdict"]=="PASS_INDEPENDENT_ARM_DIAGNOSTIC_ONLY"
+          assert len(r["cases"])==17 and sum(x["success"] for x in r["cases"])==6
+          assert all(x["guard_bytes_intact"] for x in r["cases"])
+          assert r["reproducible_build"]
+          assert r["source_manifest_sha256"]==hashlib.sha256(Path("qualification/cre_wrt_r23_wave4/source_facts.json").read_bytes()).hexdigest()
+          assert all(not r[k] for k in ("native_driver_executed","original_firmware_executed","original_equivalence_proven","firmware_replaced","physical_device_or_rf","f3_accepted"))
+          PY
+          sha256sum out-version-query/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-source-built-diagnostic-receipt
+          path: out-version-query/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  rango-offline-layout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: timeout 60 python3 qualification/cre_wrt_r23_wave4/rango_layout.py
+      - name: Validate scope and receipt
+        run: |
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          r=json.load(open("out-rango-layout/receipt.json"))
+          assert r["verdict"]=="PASS_RANGO_SOURCE_GEOMETRY_SYNTHETIC_PLACEMENT"
+          assert len(r["cases"])==15 and sum(x["accepted"] for x in r["cases"])==6
+          assert r["source_partition_count"]==11 and r["intentional_nested_views"]==2
+          assert r["source_manifest_sha256"]==hashlib.sha256(Path("qualification/cre_wrt_r23_wave4/source_facts.json").read_bytes()).hexdigest()
+          assert all(not r[k] for k in ("actual_image_built","physical_device_accessed","device_write","boot_environment_changed","firmware_replaced"))
+          PY
+          sha256sum out-rango-layout/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-rango-offline-layout-receipt
+          path: out-rango-layout/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
