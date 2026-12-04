@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   protected-native:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     name: ${{ matrix.board }} protected CRE
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -304,11 +305,11 @@ jobs:
                   qp,tp=root/"qmp",root/"qtest"
                   argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block","-d","int","-D",str(E/(tag+".cpu-int.log"))]
                   if board=="raspi3b":
-                      argv += ["-device",f"loader,file={E/'fixture.bin'},addr=0x80000,force-raw=on,cpu-num=0"]
+                      argv += ["-device",f"loader,file=/opt/fixture.bin,addr=0x80000,force-raw=on,cpu-num=0"]
                       for core in (1,2,3):
                           argv += ["-device",f"loader,addr=0x80000,cpu-num={core}"]
                   else:
-                      argv += ["-bios",str(E/"fixture.bin")]
+                      argv += ["-bios",str(Path('/opt/fixture.bin'))]
                   if kind!="absent": argv+=["-drive",f"file={img},format=raw,if=sd,snapshot=on"]
                   c["argv"]=argv; seq=0; ident=0; events=[]
                   def log(ch,d,raw):
@@ -407,7 +408,7 @@ jobs:
                       entry=0x80000 if board=="raspi3b" else 0x8000
                       c["entry_address"]=entry
                       c["entry_word"]=rd(entry)
-                      check(c["entry_word"]==struct.unpack("<I",(E/"fixture.bin").read_bytes()[:4])[0],"fixture entry bytes absent")
+                      check(c["entry_word"]==struct.unpack("<I",Path('/opt/fixture.bin').read_bytes()[:4])[0],"fixture entry bytes absent")
                       regs=qmp("human-monitor-command",{"command-line":"info registers -a"})
                       (E/(tag+".entry-registers.txt")).write_text(regs)
                       c["entry_register_observation"]=True
@@ -472,6 +473,8 @@ jobs:
           set -euo pipefail
           umask 022
           e=/work/pi-evidence
+          test ! -w /opt/fixture.bin
+          test ! -w /work/pi-source/build/qemu-system-"$TARGET"
           cp /opt/fixture.S /opt/fixture.elf /opt/fixture.bin /opt/fixture.disasm /opt/probe.py /opt/source.txt /opt/upstream-sources.sha256 /opt/build-exit.txt /opt/executable.sha256 "$e/"
           sleep 5
           ulimit -f 65536
@@ -500,7 +503,7 @@ jobs:
           base="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
           test -n "$base"
           printf '%s\n' "$base" > "$d/base-pin.txt"
-          docker build --build-arg BASE="$base" --build-arg PIN="$PIN" --build-arg BOARD="$BOARD" --build-arg TARGET="$TARGET" -t "$CRE_IMAGE" "$d"
+          docker build --label "cre.raspi.materialization=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD" --build-arg BASE="$base" --build-arg PIN="$PIN" --build-arg BOARD="$BOARD" --build-arg TARGET="$TARGET" -t "$CRE_IMAGE" "$d"
       - name: Exercise CRE public protected runtime primitives
         shell: bash
         run: |
@@ -597,3 +600,11 @@ jobs:
           path: ${{ runner.temp }}/cre-raspi-evidence/
           retention-days: 7
           if-no-files-found: error
+      - name: Retire only exact materialized image tag
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          label="$(docker image inspect "$CRE_IMAGE" --format '{{index .Config.Labels "cre.raspi.materialization"}}' 2>/dev/null)" || exit 0
+          test "$label" = "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD"
+          docker image rm "$CRE_IMAGE"
