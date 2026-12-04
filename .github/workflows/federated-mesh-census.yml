@@ -1,0 +1,54 @@
+name: Public firmware component census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/federated-mesh-census.yml'
+      - 'qualification/federated_mesh_census/**'
+permissions:
+  contents: read
+jobs:
+  census-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 qualification/federated_mesh_census/census.py selftest
+  source-census:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: ['7590', '3000']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install distribution static inspection tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools
+      - name: Read-only unprivileged component metadata census
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          mkdir -p "$RUNNER_TEMP/component-facts"
+          python3 qualification/federated_mesh_census/census.py "${{ matrix.device }}" "$RUNNER_TEMP/component-facts/receipt.json" "$PWD/donor"
+      - name: Retain bounded fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: component-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/component-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
