@@ -137,11 +137,14 @@ def lab(guest,root,uid,gid):
             checks[r+"NoIPv4Default"]=ip("-n",ns[r],"route","show","default")==""
             checks[r+"NoIPv6Default"]=ip("-n",ns[r],"-6","route","show","default")==""
         checks["exactThreeSwitchPorts"]=len(ip("-n",ns["s"],"-o","link","show","master","br0").splitlines())==3
-        code,output,err=guest_call("--list")
-        checks["armBusyboxExecuted"]=code==0 and b"nc" in output.splitlines()
+        # OpenWrt's BusyBox configuration does not necessarily implement --list.
+        # Probe the exact applet directly; a usage response is sufficient here.
+        code,output,err=guest_call("nc","--help")
+        help_text=(output+err).decode(errors="replace")
+        checks["armBusyboxExecuted"]=code in (0,1) and "applet not found" not in help_text.lower() and bool(re.search(r"(?im)usage:\s+(?:busybox\s+)?nc\b",help_text))
+        print("ARM_APPLET_PROBE",code,help_text[:400].replace("\n"," | "),flush=True)
         if not checks["armBusyboxExecuted"]:
-            print("ARM_APPLET_DIAGNOSTIC",code,err.decode(errors="replace")[-400:])
-            raise RuntimeError("ARM BusyBox nc not runnable")
+            return dict(checks=checks,phases=rows)
         for role in PEERS:
             p=subprocess.Popen(priv(role,sys.executable,SCRIPT,"peer",role,str(root/(role+".events"))),
                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -156,7 +159,7 @@ def lab(guest,root,uid,gid):
                 token=(stage+"-"+role+"\n").encode()
                 before=observed(role)
                 start=time.monotonic()
-                code,out,err=guest_call("nc","-w","2",address,str(PORT),inp=token)
+                code,out,err=guest_call("nc",address,str(PORT),inp=token,deadline=5)
                 elapsed=round((time.monotonic()-start)*1000)
                 after=observed(role)
                 if stage=="partition":
