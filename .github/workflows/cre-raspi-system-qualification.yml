@@ -1,4 +1,4 @@
-name: CRE protected Raspberry Pi system QEMU scratch recovery
+name: CRE protected Raspberry Pi SD write isolation
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -256,7 +256,7 @@ jobs:
           #endif
           ASM
           cat > probe.py <<'PY'
-          import errno, hashlib, json, os, socket, struct, subprocess, tempfile, time
+          import errno, hashlib, json, os, shutil, socket, struct, subprocess, tempfile, time
           from pathlib import Path
           E=Path(os.environ["RUNNER_TEMP"])/"pi-evidence"
           B=Path(os.environ["RUNNER_TEMP"])/"pi-source/build"/("qemu-system-"+os.environ["TARGET"])
@@ -287,30 +287,34 @@ jobs:
               raise TimeoutError("socket startup")
           def trial(kind,rep):
               tag=f"r{rep}-{kind}"
-              c={"case":tag,"board":board,"outcome":"UNKNOWN","guest_fixture":"ORIGINAL_BARE_METAL","linux_guest":"NOT_RUN","physical_timing":"NOT_RUN"}
+              c={"case":tag,"board":board,"outcome":"UNKNOWN","guest_fixture":"NOT_RUN","linux_guest":"NOT_RUN","physical_timing":"NOT_RUN"}
               p=q=t=qf=tf=None
               with tempfile.TemporaryDirectory(prefix="sdhost-rdte-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
-                  root=Path(root); img=root/"card.img"; lba=32
-                  if kind!="absent":
-                      with img.open("xb") as f:
-                          f.truncate(8*1024*1024)
-                          for n in (31,32,33):
-                              data=bytearray(sector(n))
-                              if n==33: data[237]^=1
-                              f.seek(512*n); f.write(data)
-                      c["card_sha_before"]=digest(img)
-                      with img.open("rb") as f:
-                          f.seek(lba*512); expected=f.read(1024)
-                      (E/(tag+".expected.bin")).write_bytes(expected)
+                  root=Path(root); original=root/"original.img"; img=root/"derivative.img"; lba=32
+                  snapshot=kind.startswith("snapshot-"); write=kind.endswith("-write")
+                  c.update(snapshot=snapshot,write_treatment=write,lba=lba)
+                  with original.open("xb") as f:
+                      f.truncate(8*1024*1024)
+                      for n in (31,32,33):
+                          data=bytearray(sector(n))
+                          if n==33: data[237]^=1
+                          f.seek(512*n); f.write(data)
+                  original.chmod(0o400)
+                  shutil.copyfile(original,img)
+                  c["original_sha_before"]=digest(original)
+                  c["card_sha_before"]=digest(img)
+                  check(c["original_sha_before"]==c["card_sha_before"],"derivative mismatch")
+                  before_bytes=original.read_bytes()
+                  pattern=bytes(x^0x5a for x in before_bytes[lba*512:(lba+1)*512])
+                  expected_live=pattern if write else before_bytes[lba*512:(lba+1)*512]
+                  expected_disk=bytearray(before_bytes)
+                  if write and not snapshot: expected_disk[lba*512:(lba+1)*512]=pattern
+                  c["expected_disk_sha256"]=hashlib.sha256(expected_disk).hexdigest()
+                  (E/(tag+".write-pattern.bin")).write_bytes(pattern)
                   qp,tp=root/"qmp",root/"qtest"
                   argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block","-d","int","-D",str(E/(tag+".cpu-int.log"))]
-                  if board=="raspi3b":
-                      argv += ["-device",f"loader,file=/opt/fixture.bin,addr=0x80000,force-raw=on,cpu-num=0"]
-                      for core in (1,2,3):
-                          argv += ["-device",f"loader,addr=0x80000,cpu-num={core}"]
-                  else:
-                      argv += ["-bios",str(Path('/opt/fixture.bin'))]
-                  if kind!="absent": argv+=["-drive",f"file={img},format=raw,if=sd,snapshot=on"]
+                  argv += ["-drive",f"file={img},format=raw,if=sd,snapshot={'on' if snapshot else 'off'}"]
+                  check(str(original) not in " ".join(argv),"original exposed to QEMU")
                   c["argv"]=argv; seq=0; ident=0; events=[]
                   def log(ch,d,raw):
                       nonlocal seq
@@ -367,79 +371,42 @@ jobs:
                       cmd(0,0,0x400); check(cmd(8,0x1aa)&0xfff==0x1aa,"CMD8 response")
                       cmd(55); ocr=cmd(41,0x40ff8000); check(ocr&0x80000000,"card not powered")
                       cmd(2,0,0x200); rca=cmd(3)&0xffff0000; cmd(7,rca,0x800); cmd(16,512)
-                      # Preload an actual SDHOST busy IRQ or SD DMA completion while TCG is paused.
-                      target_dma=kind.startswith("dma-")
-                      enabled=kind.endswith("-enabled")
-                      c.update(irq_source="dma" if target_dma else "sdhost",ic_enabled=enabled)
-                      wr(0x4000000c,0)
-                      wr(SD+0x38,0x400)
-                      if enabled:
-                          wr(IC+0x10,1<<16) if target_dma else wr(IC+0x14,1<<24)
-                      check(not(rd(IC+4)&(1<<16)) and not(rd(IC+8)&(1<<24)),"initial pending")
-                      for off in range(0,68,4): wr(0x100000+off,0)
-                      check(all(rd(0x100000+off)==0 for off in range(0,68,4)),"initial record")
-                      wr(SD+0x3c,512); wr(SD+0x50,2)
-                      cmd(18,lba if ocr&0x40000000 else 512*lba,0x40)
-                      if target_dma:
-                          cb=0x10000; dest=0x20000
-                          for off in range(-16,1040,4): wr(dest+off,GUARD)
-                          words=(0xd0411,SD_BUS,ALIAS|dest,1024,0,0,0,0)
-                          for k,v in enumerate(words): wr(cb+4*k,v)
-                          c["descriptor"]=[rd(cb+4*k) for k in range(8)]
-                          check(c["descriptor"]==list(words),"descriptor")
-                          wr(DMA+4,ALIAS|cb); wr(DMA,1)
-                          data=b"".join(struct.pack("<I",rd(dest+off)) for off in range(0,1024,4))
-                          guards=[rd(dest+off) for off in list(range(-16,0,4))+list(range(1024,1040,4))]
-                          check(guards==[GUARD]*8,"DMA guard")
-                          c["guards"]=guards
-                          # End the card transfer without creating a competing busy interrupt.
-                          cmd(12,0,0)
-                          check(rd(DMA)&6==6 and rd(DMA+0xfe0)&1,"DMA status")
+                      inserted=c["block_inventory"][0]["inserted"]
+                      check(inserted["drv"]==("qcow2" if snapshot else "raw"),"unexpected storage format")
+                      check(not inserted["ro"],"unexpected readonly treatment")
+                      check((inserted.get("backing_file")==str(img)) if snapshot else (inserted["file"]==str(img)),"derivative identity")
+                      wr(SD+0x38,0)
+                      def addr(n): return n if ocr&0x40000000 else 512*n
+                      def cardstate():
+                          return (cmd(13,rca)>>9)&15
+                      def read_sector(n):
+                          wr(SD+0x3c,512); wr(SD+0x50,1)
+                          cmd(17,addr(n),0x40)
+                          data=b"".join(struct.pack("<I",rd(SD+0x40)) for _ in range(128))
+                          check(cardstate()==4,"read did not return to transfer state")
+                          return data
+                      initial=read_sector(lba)
+                      (E/(tag+".before.bin")).write_bytes(initial)
+                      check(initial==before_bytes[lba*512:(lba+1)*512],"initial data mismatch")
+                      if write:
+                          wr(SD+0x3c,512); wr(SD+0x50,1)
+                          cmd(24,addr(lba),0x80)
+                          for off in range(0,512,4):
+                              wr(SD+0x40,struct.unpack_from("<I",pattern,off)[0])
+                          c["write_status"]=rd(SD+0x20)
+                          check(not(c["write_status"]&0xf8),"write data status error")
+                          c["post_write_cardstate"]=cardstate()
+                          check(c["post_write_cardstate"]==4,"write did not return to transfer state")
                       else:
-                          data=b"".join(struct.pack("<I",rd(SD+0x40)) for _ in range(256))
-                          cmd(12,0,0x800)
-                          check(rd(SD+0x20)==0x400,"SDHOST busy status")
-                      (E/(tag+".actual.bin")).write_bytes(data)
-                      check(data==expected,"SD data mismatch")
-                      c["pre"]=[rd(0x40000060),rd(IC+4),rd(IC+8),rd(SD+0x20),rd(DMA)]
-                      expect_ic1=(1<<16) if target_dma and enabled else 0
-                      expect_ic2=(1<<24) if not target_dma and enabled else 0
-                      check(c["pre"][:3]==[0x100 if enabled else 0,expect_ic1,expect_ic2],"pre-resume route")
-                      entry=0x80000 if board=="raspi3b" else 0x8000
-                      c["entry_address"]=entry
-                      c["entry_word"]=rd(entry)
-                      check(c["entry_word"]==struct.unpack("<I",Path('/opt/fixture.bin').read_bytes()[:4])[0],"fixture entry bytes absent")
-                      regs=qmp("human-monitor-command",{"command-line":"info registers -a"})
-                      (E/(tag+".entry-registers.txt")).write_text(regs)
-                      c["entry_register_observation"]=True
-                      qmp("cont")
-                      deadline=time.monotonic()+8
-                      while time.monotonic()<deadline:
-                          done=rd(0x100000+52)
-                          if done: break
-                          time.sleep(.025)
-                      c["last_guest_completion_word"]=done
-                      check(done==0x43524532,"guest completion absent/fault")
-                      qmp("stop")
-                      check(qmp("query-status").get("running") is False,"post-guest pause")
-                      record=[rd(0x100000+off) for off in range(0,68,4)]
-                      c["guest_record"]=record
-                      check(record[0]==0x43524531 and record[13]==0x43524532,"guest marker")
-                      check(record[1:4]==c["pre"][:3],"guest initial route")
-                      check(record[4]==int(enabled),"CPU IRQ count")
-                      if enabled:
-                          check(record[5:8]==c["pre"][:3] and record[8:10]==c["pre"][3:5],"IRQ handler observations")
-                          check(record[10:13]==[0,0,0],"IRQ handler post-clear")
-                      else:
-                          check(record[5:13]==[0]*8,"masked control unexpectedly executed handler")
-                      c["post"]=[rd(0x40000060),rd(IC+4),rd(IC+8),rd(SD+0x20),rd(DMA)]
-                      check(c["post"][:3]==[0,0,0],"host post route")
-                      if target_dma:
-                          check(c["post"][4]&6==(0 if enabled else 6),"DMA completion clear")
-                      else:
-                          check(c["post"][3]==(0 if enabled else 0x400),"SDHOST busy clear")
-                      check(record[15:17]==c["post"][3:5],"guest/host post state")
-                      c["outcome_cpu_irq"]="HANDLED" if enabled else "MASKED_CONTROL"
+                          c["write_status"]="NOT_REQUESTED"
+                      live=b"".join(read_sector(n) for n in (31,32,33))
+                      expected=before_bytes[31*512:32*512]+expected_live+before_bytes[33*512:34*512]
+                      (E/(tag+".actual.bin")).write_bytes(live)
+                      (E/(tag+".expected.bin")).write_bytes(expected)
+                      check(live==expected,"live card/adjacent data mismatch")
+                      c["live_sha256"]=hashlib.sha256(live).hexdigest()
+                      c["outcome_media"]="LIVE_READBACK_MATCH"
+                      check(qmp("query-status").get("running") is False,"unexpected CPU execution")
                       qmp("quit"); c["quit_ack"]=True; c["process_exit"]=p.wait(timeout=10)
                       check(c["process_exit"]==0,"process exit")
                       try:
@@ -449,8 +416,15 @@ jobs:
                               log("qmp","recv",raw); x=json.loads(raw); check("event" in x,"trailing response"); events.append(x)
                       except (ConnectionResetError,TimeoutError) as ex: c["qmp_closure"]=type(ex).__name__
                       check(any(x.get("event")=="SHUTDOWN" and x.get("data",{}).get("reason")=="host-qmp-quit" for x in events),"shutdown not observed")
-                      if kind!="absent":
-                          c["card_sha_after"]=digest(img); check(c["card_sha_before"]==c["card_sha_after"],"image changed")
+                      c["card_sha_after"]=digest(img)
+                      c["original_sha_after"]=digest(original)
+                      check(c["original_sha_before"]==c["original_sha_after"],"original image changed")
+                      check(c["card_sha_after"]==c["expected_disk_sha256"],"unexpected derivative persistence")
+                      with img.open("rb") as f:
+                          f.seek(31*512); retained=f.read(1536)
+                      (E/(tag+".retained.bin")).write_bytes(retained)
+                      check(retained==expected_disk[31*512:34*512],"retained sectors mismatch")
+                      c["outcome_persistence"]="DERIVATIVE_WRITE_RETAINED" if write and not snapshot else "DERIVATIVE_UNCHANGED"
                       c["outcome"]="MATCH"
                   except Exception as ex: c["error"]=type(ex).__name__+": "+str(ex)
                   finally:
@@ -550,7 +524,7 @@ jobs:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           before=digest(B)
           scratch_preflight()
-          order=["sdhost-enabled","sdhost-masked","dma-enabled","dma-masked"]
+          order=["snapshot-write","snapshot-read","direct-write","direct-read"]
           cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
           result={"source_commit":os.environ["PIN"],"board":board,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
           (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
@@ -614,7 +588,7 @@ jobs:
           tag=os.environ["CRE_IMAGE"]
           name="cre-raspi-"+uuid.uuid4().hex
           key=uuid.uuid4().hex
-          r={"schema":"cre-public-raspi-system-workcell/1","scope":"original public synthetic QEMU guest; not private workbench","checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
+          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused QEMU SDHOST write isolation; no guest OS or private workbench","checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
           cid=None
           try:
               for p,want in [("qualification/cre/retirement.py","5a9b18602d166d548ae572328d18088312cf5615"),("qualification/cre/oci_resources/static_resources.py","2d68ec9b40a554ca30ecbeb5e810c6406cb47bde")]:
@@ -652,13 +626,13 @@ jobs:
               require(not terminal["Running"] and not terminal["OOMKilled"] and terminal["ExitCode"]==rc,"provider terminal")
               if (E/"result.json").is_file():
                   result=json.loads((E/"result.json").read_text())
-                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"cpu_irq":c.get("outcome_cpu_irq"),"error":c.get("error")} for c in result["cases"]]
+                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"media":c.get("outcome_media"),"persistence":c.get("outcome_persistence"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
               if (E/"scratch-preflight.json").is_file():
                   r["scratch_preflight"]=json.loads((E/"scratch-preflight.json").read_text())
               require(rc==0,"native fixture nonzero")
               require(r.get("scratch_preflight",{}).get("outcome")=="MATCH","scratch preflight incomplete")
-              require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" for c in r["native_cases"]),"guest cases")
+              require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" for c in r["native_cases"]),"storage cases")
               r["outcome"]="MATCH"
           except Exception as e:
               r["error"]=type(e).__name__+": "+str(e)
