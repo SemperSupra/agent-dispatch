@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 jobs:
+  capture-evidence-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Independent synthetic capture evidence controls
+        run: python3 -m unittest discover -s qualification/federated_vm_lab -p 'test_capture.py' -v
   expanded-origin-census:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
