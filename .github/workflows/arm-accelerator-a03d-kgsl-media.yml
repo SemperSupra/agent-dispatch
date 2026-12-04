@@ -59,8 +59,21 @@ jobs:
             return 0;
           }
           C
-          gcc -std=gnu11 -Wall -Wextra -Werror -O0 out/probe.c -o probe-o0
-          gcc -std=gnu11 -Wall -Wextra -Werror -O2 out/probe.c -o probe-o2
+          # Raw kernel UAPI source has __user annotations stripped by the
+          # kernel's public header export script. Retain the raw failure and
+          # use that narrowly scoped annotation normalization for this probe.
+          curl -fLsS --retry 2 "$base/scripts/headers_install.sh" -o headers_install.sh
+          test "$(git hash-object headers_install.sh)" = dd554bd436cc654b9d01b0185f7bb615efffa9a2
+          grep -F '__user|__force|__iomem' headers_install.sh > out/export-rule.txt
+          if gcc -std=gnu11 -Wall -Wextra -Werror -fsyntax-only out/probe.c > out/raw-compile.log 2>&1; then
+            echo "unexpected raw header success" >&2; exit 1
+          fi
+          grep -q '__user' out/raw-compile.log
+          sed -E 's/([[:space:](])(__user|__force|__iomem)[[:space:]]/\1/g' kgsl.h > kgsl-exported.h
+          sha256sum kgsl-exported.h > out/exported-header-sha256.txt
+          sed 's@../kgsl.h@../kgsl-exported.h@' out/probe.c > out/probe-exported.c
+          gcc -std=gnu11 -Wall -Wextra -Werror -O0 out/probe-exported.c -o probe-o0
+          gcc -std=gnu11 -Wall -Wextra -Werror -O2 out/probe-exported.c -o probe-o2
           ./probe-o0 | tee out/abi-o0.txt
           ./probe-o2 | tee out/abi-o2.txt
           cmp out/abi-o0.txt out/abi-o2.txt
@@ -80,7 +93,7 @@ jobs:
           (p/'abi.json').write_text(json.dumps({'scope':'native LP64 UAPI layout only; no ioctl or hardware execution','rows':rows},indent=2))
           print('15/15 native layout and independent ioctl decode; 45 wrong encoding comparisons rejected')
           PY
-          sha256sum out/probe.c out/abi-o0.txt out/abi-o2.txt out/abi.json > out/output-sha256.txt
+          sha256sum out/probe.c out/probe-exported.c out/abi-o0.txt out/abi-o2.txt out/abi.json > out/output-sha256.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
