@@ -141,7 +141,10 @@ jobs:
           import pathlib
           p=pathlib.Path('out/rsc-topology.py');s=p.read_text()
           old="(o/(name+'.mtree')).write_text(mt)"
-          new=old+"\n                          flat=cmd('human-monitor-command',{'command-line':'info mtree -f'}).replace('\\r\\n','\\n')\n                          (o/(name+'.flatview')).write_text(flat)\n                          need('FlatView' in flat,'flatview unavailable')"
+          line=next(l for l in s.splitlines() if old in l)
+          indent=line[:len(line)-len(line.lstrip())]
+          extra=["flat=cmd('human-monitor-command',{'command-line':'info mtree -f'}).replace('\\r\\n','\\n')","(o/(name+'.flatview')).write_text(flat)","need('FlatView' in flat,'flatview unavailable')"]
+          new=old+''.join('\n'+indent+l for l in extra)
           assert s.count(old)==1
           t=s.replace(old,new);assert t.replace(new,old)==s
           p.write_text(t)
