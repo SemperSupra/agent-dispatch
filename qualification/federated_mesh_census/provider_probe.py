@@ -11,6 +11,7 @@ from abi import PINS,metadata
 from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_matches,interpreter,unit_facts,guest_name,Audit
 from native_probe import QEMU_PATH,MAX_TRACE,verify_scope,prepare_mounts,trace_facts
 from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
+from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -22,12 +23,13 @@ TRACE="execve,socket,connect,bind,listen,close,dup,dup2,dup3,fcntl,exit,exit_gro
 DURATION=3
 
 def provider_admission(root,mesh,idx):
-    found={"avmipcd":[],"avmipcd.service":[]};count=0
+    found={"avmipcd":[],"avmipcd.service":[]};count=0;unit_names=set()
     for folder,dirs,files in os.walk(root,followlinks=False):
         dirs[:]=sorted(n for n in dirs if not (P(folder)/n).is_symlink())
         for name in sorted(files):
             count+=1
             if count>MAX_ENTRIES:raise ValueError("entry budget")
+            if name.endswith((".service",".target",".mount")):unit_names.add(name)
             if name in found:
                 p=P(folder)/name
                 if not p.is_symlink() and p.is_file():found[name].append(p)
@@ -56,6 +58,7 @@ def provider_admission(root,mesh,idx):
           "orderingDirectiveCount":sum(len(directives[("Unit",k)]) for k in ("After","Before")),
           "dependencyDirectiveCount":sum(len(directives[("Unit",k)]) for k in ("Wants","Requires","BindsTo","Requisite"))}
     if fact["stockUnitType"] not in ("simple","notify","forking","oneshot","exec","idle","dbus"):fact["stockUnitType"]="UNKNOWN"
+    fact["orderingClasses"]=unit_order(directives[("Unit","After")],directives[("Unit","Before")],unit_names)
     return exe,fact
 
 def bind_facts(raw,exe,expected):
@@ -111,7 +114,8 @@ def bind_facts(raw,exe,expected):
 
 def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
-    cmd=["strace","-f","-q","-s","256","-e","trace="+TRACE,"-o",str(trace),"--",sys.executable,
+    ops=TRACE+(","+EXTRA_TRACE if label=="provider" else "")
+    cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
          str(P(__file__).with_name("native_probe.py").resolve()),"child",str(root),str(uid),str(gid),str(last_cap),
          QEMU_PATH,"-cpu",cpu,"-strace",*argv]
     def limits():
@@ -172,7 +176,8 @@ def helper(root,target,uid,gid,result):
             report["consumer"]=m
             if not ok or not m["launcherReaped"]:raise ValueError("consumer witness unavailable")
             pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
-            p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints))
+            p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
+                     startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)})
             report["provider"]=p
             report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:report["errorClass"]=type(e).__name__

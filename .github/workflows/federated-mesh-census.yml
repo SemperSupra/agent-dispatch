@@ -26,6 +26,7 @@ jobs:
           python3 qualification/federated_mesh_census/native_probe.py selftest
           python3 qualification/federated_mesh_census/ipc_witness.py
           python3 qualification/federated_mesh_census/provider_probe.py selftest
+          python3 qualification/federated_mesh_census/provider_diagnostics.py
   qemu-original-ipc-provider:
     strategy:
       fail-fast: false
