@@ -8,6 +8,7 @@ A guest syscall or library open is not proof of main(), service readiness or Mes
 """
 import collections,ctypes,json,os,pathlib,random,re,resource,shutil,signal,stat,subprocess,sys,tempfile,time,unittest
 from census import TARGETS,extract,digest
+from ipc_witness import compare as compare_ipc
 from abi import PINS,metadata
 from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_matches,interpreter,unit_facts,guest_name
 
@@ -119,11 +120,26 @@ def observe_process(root,uid,gid,cpu,argv,idx,scratch,label,last_cap,traced=True
     out=scratch/(label+".out");err=scratch/(label+".err")
     running=False;retired=False;pid=None
     started=time.monotonic()
+    host_trace=scratch/(label+".host")
+    host_enabled=traced and label=="meshd"
+    env={"PATH":"/bin:/usr/bin","HOME":"/","LANG":"C","LC_ALL":"C","QEMU_LD_PREFIX":"/"}
+    guest_cmd=[QEMU_PATH,"-cpu",cpu,*(["-strace"] if traced else []),*argv]
+    if host_enabled:
+        # Observer remains outside chroot, target drops privileges before QEMU exec.
+        command_line=["strace","-f","-qq","-s","256","-e","trace=execve,socket,connect,close,dup,dup2,dup3,fcntl",
+                      "-o",str(host_trace),"--",sys.executable,str(P(__file__).resolve()),"child",
+                      str(root),str(uid),str(gid),str(last_cap),*guest_cmd]
+        def prepare_observer():
+            resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_TRACE,MAX_TRACE))
+            resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+        preexec=prepare_observer
+    else:
+        command_line=guest_cmd
+        preexec=lambda:drop_and_chroot(root,uid,gid,last_cap)
     with out.open("wb") as o,err.open("wb") as e:
-        proc=subprocess.Popen([QEMU_PATH,"-cpu",cpu,*(["-strace"] if traced else []),*argv],stdout=o,stderr=e,
-            env={"PATH":"/bin:/usr/bin","HOME":"/","LANG":"C","LC_ALL":"C","QEMU_LD_PREFIX":"/"},
+        proc=subprocess.Popen(command_line,stdout=o,stderr=e,env=env,
             stdin=subprocess.DEVNULL,close_fds=True,start_new_session=True,
-            preexec_fn=lambda:drop_and_chroot(root,uid,gid,last_cap))
+            preexec_fn=preexec)
         pid=proc.pid
         try:
             proc.wait(timeout=OBSERVE_SECONDS)
@@ -137,7 +153,16 @@ def observe_process(root,uid,gid,cpu,argv,idx,scratch,label,last_cap,traced=True
                 except ProcessLookupError:pass
                 proc.wait(timeout=2)
         retired=proc.poll() is not None
-    facts=trace_facts(err.read_bytes()[:MAX_TRACE].decode("utf-8","replace"),root,idx) if traced else {}
+    raw=err.read_bytes()[:MAX_TRACE].decode("utf-8","replace") if traced else ""
+    facts=trace_facts(raw,root,idx) if traced else {}
+    if host_enabled:
+        if host_trace.is_file():
+            host_raw=host_trace.read_bytes()[:MAX_TRACE].decode("utf-8","replace")
+            mesh,_=contained_regular(root,argv[0])
+            facts["ipcWitness"]=compare_ipc(raw,host_raw,QEMU_PATH,root,mesh)
+            facts["hostTraceAtByteLimit"]=host_trace.stat().st_size>=MAX_TRACE
+            host_trace.unlink()
+        else:facts["ipcWitness"]={"claim":"UNKNOWN","targetExecObserved":False}
     facts.update(traced=traced,elapsedMilliseconds=round((time.monotonic()-started)*1000),
                  exitCode=proc.returncode,runningAtObservation=running,launcherReaped=retired,
                  guestIdentityNonroot=True,noNewPrivileges=True,capabilityBoundingSetEmpty=True,
@@ -297,5 +322,10 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
+    elif sys.argv[1]=="child":
+        root=P(sys.argv[2]);uid,gid,last=map(int,sys.argv[3:6]);argv=sys.argv[6:]
+        if not argv or argv[0]!=QEMU_PATH:sys.exit(2)
+        drop_and_chroot(root,uid,gid,last)
+        os.execve(QEMU_PATH,argv,{"PATH":"/bin:/usr/bin","HOME":"/","LANG":"C","LC_ALL":"C","QEMU_LD_PREFIX":"/"})
     elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
