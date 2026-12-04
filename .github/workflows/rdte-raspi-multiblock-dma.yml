@@ -1,0 +1,298 @@
+name: Pinned Raspberry Pi multiblock SDHOST DMA evidence
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/rdte-raspi-multiblock-dma.yml'
+permissions: {}
+jobs:
+  native:
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: pi2-multiblock-dma
+            board: raspi2b
+            target: arm
+            cpu: cortex-a7
+            revision: '0xa21041'
+          - lane: pi3-multiblock-dma
+            board: raspi3b
+            target: aarch64
+            cpu: cortex-a53
+            revision: '0xa02082'
+    env:
+      PIN: 698104725efad4b29079d857dfdebbd804e34c99
+      BOARD: ${{ matrix.board }}
+      TARGET: ${{ matrix.target }}
+      CPU_MODEL: ${{ matrix.cpu }}
+      BOARD_REV: ${{ matrix.revision }}
+    steps:
+      - name: Install public build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Fetch and build exact upstream source
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/pi-evidence"
+          mkdir -p "$e" "$RUNNER_TEMP/pi-source"
+          cd "$RUNNER_TEMP/pi-source"
+          git init -q --initial-branch=rdte
+          git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PIN"
+          git show -s --format='%H %s' | tee "$e/source.txt"
+          sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/arm/bcm2835_peripherals.c hw/sd/bcm2835_sdhost.c hw/sd/sd.c hw/gpio/bcm2835_gpio.c hw/dma/bcm2835_dma.c tests/qtest/bcm2835-dma-test.c include/hw/arm/raspi_platform.h hw/core/machine-smp.c qapi/machine.json > "$e/upstream-sources.sha256"
+          mkdir build
+          cd build
+          ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp 2>&1 | tee "$e/configure.log"
+          set +e
+          /usr/bin/time -v ninja -j 3 "qemu-system-$TARGET" 2>&1 | tee "$e/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > "$e/build-exit.txt"
+          test "$rc" -eq 0
+          "./qemu-system-$TARGET" --version | tee "$e/version.txt"
+          sha256sum "qemu-system-$TARGET" > "$e/executable.sha256"
+      - name: Matched synthetic multiblock PIO DMA FIFO-tail and DREQ discriminator
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/pi-evidence"
+          cat > "$e/probe.py" <<'PY'
+          import hashlib, json, os, socket, struct, subprocess, tempfile, time
+          from pathlib import Path
+          E=Path(os.environ["RUNNER_TEMP"])/"pi-evidence"
+          B=Path(os.environ["RUNNER_TEMP"])/"pi-source/build"/("qemu-system-"+os.environ["TARGET"])
+          board=os.environ["BOARD"]
+          SD=0x3f202000
+          G=0x3f200000
+          DMA=0x3f007000
+          IC=0x3f00b200
+          SD_BUS=0x7e202040
+          DREQ=13
+          ALIAS=0x40000000
+          GUARD=0xa5a5a5a5
+          def check(ok,why):
+              if not ok: raise ValueError(why)
+          def sector(n):
+              return b"".join(hashlib.sha256(b"rdte-sdhost-r56:"+struct.pack("<II",n,i)).digest() for i in range(16))
+          def digest(path):
+              with path.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+          def connect(path,p):
+              deadline=time.monotonic()+10
+              while time.monotonic()<deadline:
+                  check(p.poll() is None,"child exited")
+                  s=socket.socket(socket.AF_UNIX); s.settimeout(4)
+                  try:
+                      s.connect(str(path)); return s
+                  except OSError:
+                      s.close(); time.sleep(.025)
+              raise TimeoutError("socket startup")
+          def trial(kind,rep):
+              tag=f"r{rep}-{kind}"
+              c={"case":tag,"board":board,"outcome":"UNKNOWN","guest_execution":"NOT_RUN","guest_irq_service":"NOT_RUN","physical_timing":"NOT_RUN"}
+              p=q=t=qf=tf=None
+              with tempfile.TemporaryDirectory(prefix="sdhost-rdte-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
+                  root=Path(root); img=root/"card.img"; lba=32
+                  if kind!="absent":
+                      with img.open("xb") as f:
+                          f.truncate(8*1024*1024)
+                          for n in (31,32,33):
+                              data=bytearray(sector(n))
+                              if n==33: data[237]^=1
+                              f.seek(512*n); f.write(data)
+                      c["card_sha_before"]=digest(img)
+                      with img.open("rb") as f:
+                          f.seek(lba*512); expected=f.read(1024)
+                      (E/(tag+".expected.bin")).write_bytes(expected)
+                  qp,tp=root/"qmp",root/"qtest"
+                  argv=[str(B),"-machine",board,"-accel","qtest","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block"]
+                  if kind!="absent": argv+=["-drive",f"file={img},format=raw,if=sd,snapshot=on"]
+                  c["argv"]=argv; seq=0; ident=0; events=[]
+                  def log(ch,d,raw):
+                      nonlocal seq
+                      seq+=1
+                      wire.write(json.dumps({"seq":seq,"monotonic_ns":time.monotonic_ns(),"channel":ch,"direction":d,"raw_hex":raw.hex()})+"\n"); wire.flush()
+                  def qr():
+                      raw=qf.readline(131073); log("qmp","recv",raw)
+                      check(0<len(raw)<=131072 and raw.endswith(b"\n"),"incomplete QMP")
+                      v=json.loads(raw)
+                      if "event" in v: events.append(v)
+                      return v
+                  def qmp(name):
+                      nonlocal ident
+                      ident+=1; raw=json.dumps({"execute":name,"id":ident}).encode()+b"\n"
+                      log("qmp","send",raw); q.sendall(raw)
+                      for _ in range(64):
+                          x=qr()
+                          if "event" in x: continue
+                          check(x.get("id")==ident and "return" in x and "error" not in x,"QMP refusal/crossed ID")
+                          return x["return"]
+                      raise ValueError("missing QMP response")
+                  def qt(command):
+                      raw=command.encode()+b"\n"; log("qtest","send",raw); t.sendall(raw)
+                      b=tf.readline(513); log("qtest","recv",b)
+                      check(0<len(b)<=512 and b.endswith(b"\n"),"incomplete QTest")
+                      w=b.split(); check(w and w[0]==b"OK","QTest refusal")
+                      return w[1:]
+                  def wr(addr,v): check(qt(f"writel 0x{addr:x} 0x{v:x}")==[],"write response")
+                  def rd(addr):
+                      w=qt(f"readl 0x{addr:x}"); check(len(w)==1,"read response"); return int(w[0],16)
+                  def cmd(n,arg=0,flags=0,fail=False):
+                      wr(SD+0x20,0xffffffff); wr(SD+4,arg); wr(SD,0x8000|flags|n)
+                      status=rd(SD+0x20); command=rd(SD)
+                      check(not(command&0x8000),"NEW flag remained")
+                      if fail: check(command&0x4000 and status&0x40,"expected timeout absent")
+                      else: check(not(command&0x4000) and not(status&0xf8),"command error")
+                      return rd(SD+0x10)
+                  try:
+                      p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err); c["pid"]=p.pid
+                      q=connect(qp,p); qf=q.makefile("rb"); t=connect(tp,p); tf=t.makefile("rb")
+                      check("QMP" in qr(),"missing greeting"); qmp("qmp_capabilities")
+                      check(qmp("query-status").get("running") is False,"not paused")
+                      c["block_inventory"]=qmp("query-block")
+                      # GPIO48-53 ALT0 selects SDHOST instead of SDHCI.
+                      wr(G+0x10,(4<<24)|(4<<27)); wr(G+0x14,4|(4<<3)|(4<<6)|(4<<9))
+                      check(rd(G+0x10)==((4<<24)|(4<<27)) and rd(G+0x14)==(4|(4<<3)|(4<<6)|(4<<9)),"GPIO routing")
+                      wr(SD+0x30,1)
+                      cmd(0,0,0x400); check(cmd(8,0x1aa)&0xfff==0x1aa,"CMD8 response")
+                      cmd(55); ocr=cmd(41,0x40ff8000); check(ocr&0x80000000,"card not powered")
+                      cmd(2,0,0x200); rca=cmd(3)&0xffff0000; cmd(7,rca,0x800); cmd(16,512)
+                      # Same programmed SDHOST data IRQ configuration in every arm.
+                      # This is a paused model test, not the Linux driver's exact IRQ setup.
+                      wr(SD+0x38,1<<4)
+                      wr(IC+0x10,1<<16); wr(IC+0x14,1<<24)
+                      check(not(rd(IC+4)&(1<<16)) and not(rd(IC+8)&(1<<24)),"initial IRQ pending")
+                      def memory(addr,n):
+                          check(n%4==0,"word alignment")
+                          return b"".join(struct.pack("<I",rd(addr+off)) for off in range(0,n,4))
+                      def seed(addr,n):
+                          for off in range(-16,n+16,4): wr(addr+off,GUARD)
+                      def guard(addr,n):
+                          a=memory(addr-16,16); b=memory(addr+n,16)
+                          check(a==struct.pack("<I",GUARD)*4 and b==a,"DMA guard changed")
+                          return (a+b).hex()
+                      def dma(segments,pace):
+                          # Control blocks in bounded fresh guest RAM; no CPU running.
+                          # Bus alias deliberately differs from ARM CPU addresses.
+                          cb=0x10000
+                          for j,(dest,n) in enumerate(segments):
+                              check(n>0 and n%4==0 and 0x20000<=dest<=0x24000 and n<=1024,"bounded DMA")
+                              seed(dest,n)
+                              ti=(1<<4)|((1<<10)|(DREQ<<16) if pace else 0)|(1 if j==len(segments)-1 else 0)
+                              nxt=(ALIAS|cb+32*(j+1)) if j+1<len(segments) else 0
+                              words=(ti,SD_BUS,ALIAS|dest,n,0,nxt,0,0)
+                              for k,v in enumerate(words): wr(cb+32*j+4*k,v)
+                          descriptors=[memory(cb+32*j,32).hex() for j in range(len(segments))]
+                          wr(DMA+4,ALIAS|cb)
+                          before=rd(DMA)
+                          wr(DMA,1)
+                          cs=rd(DMA); pending=rd(DMA+0xfe0); ic=rd(IC+4)
+                          observed=b"".join(memory(dest,n) for dest,n in segments)
+                          guards=[guard(dest,n) for dest,n in segments]
+                          # Require exact source-defined completion, not a Linux ISR.
+                          check(cs&6==6 and not(cs&1) and pending&1 and ic&(1<<16),"DMA end/IRQ not observed")
+                          wr(DMA,6)
+                          cleared=(rd(DMA),rd(DMA+0xfe0),rd(IC+4))
+                          check(not(cleared[0]&6) and not(cleared[1]&1) and not(cleared[2]&(1<<16)),"DMA IRQ clear")
+                          return observed,{"pace_flag":pace,"segments":segments,"descriptors":descriptors,"guards":guards,
+                                           "cs_before":before,"cs_after":cs,"pending":pending,"ic_pending":ic,
+                                           "cleared":cleared}
+                      if kind in ("early-dreq","early-unpaced"):
+                          # Before any read command the FIFO is empty. Capture the
+                          # pinned model's behavior, not a claim about real hardware.
+                          edm0=rd(SD+0x34)
+                          check((edm0&0x1f0)==0,"FIFO not empty before command")
+                          early,meta=dma([(0x20000,16)],kind=="early-dreq")
+                          c["early_dma"]=meta
+                          c["early_fifo_edm"]=edm0
+                          c["early_bytes"]=early.hex()
+                          (E/(tag+".early.bin")).write_bytes(early)
+                          check(early==bytes(16),"unexpected pre-command DMA signature")
+                          c["early_model_signature"]="COMPLETED_WITH_EMPTY_FIFO_ZERO_DATA"
+                      wr(SD+0x3c,512); wr(SD+0x50,2)
+                      cmd(18,lba if ocr&0x40000000 else 512*lba,0x40)
+                      c["fifo_at_command"]=rd(SD+0x34)
+                      if kind=="dma-whole":
+                          data,c["dma"]=dma([(0x20000,1024)],True)
+                      elif kind=="dma-chain-tail":
+                          data,c["dma"]=dma([(0x20000,512),(0x22000,500)],True)
+                          c["fifo_before_tail"]=rd(SD+0x34)
+                          tail=b"".join(struct.pack("<I",rd(SD+0x40)) for _ in range(3))
+                          (E/(tag+".tail.bin")).write_bytes(tail)
+                          c["tail_bytes"]=tail.hex()
+                          data+=tail
+                      else:
+                          data=b"".join(struct.pack("<I",rd(SD+0x40)) for _ in range(256))
+                      (E/(tag+".actual.bin")).write_bytes(data)
+                      edm,sts,pending2=rd(SD+0x34),rd(SD+0x20),rd(IC+8)
+                      c.update(lba=lba,blocks=2,ocr=ocr,edm=edm,status=sts,sdhost_ic_pending=pending2,
+                               actual_sha=hashlib.sha256(data).hexdigest(),expected_sha=hashlib.sha256(expected).hexdigest())
+                      check(data==expected,"delivered multi-block bytes differ")
+                      check((edm&0x1f0)==0 and (edm&0xf)==1,"FIFO/FSM completion not observed")
+                      check(not(sts&0xf8) and sts&0x100 and pending2&(1<<24),"SDHOST IRQ/status")
+                      wr(SD+0x20,0xffffffff)
+                      c["sdhost_cleared"]=[rd(SD+0x20),rd(IC+8)]
+                      check(not(c["sdhost_cleared"][0]&0x100) and not(c["sdhost_cleared"][1]&(1<<24)),"SDHOST IRQ clear")
+                      cmd(12,0,0x800)
+                      c["probe"]="MULTIBLOCK_DATA_STATUS"
+                      qmp("quit"); c["quit_ack"]=True; c["process_exit"]=p.wait(timeout=10)
+                      check(c["process_exit"]==0,"process exit")
+                      try:
+                          while True:
+                              raw=qf.readline(131073)
+                              if not raw: c["qmp_closure"]="EOF"; break
+                              log("qmp","recv",raw); x=json.loads(raw); check("event" in x,"trailing response"); events.append(x)
+                      except (ConnectionResetError,TimeoutError) as ex: c["qmp_closure"]=type(ex).__name__
+                      check(any(x.get("event")=="SHUTDOWN" and x.get("data",{}).get("reason")=="host-qmp-quit" for x in events),"shutdown not observed")
+                      if kind!="absent":
+                          c["card_sha_after"]=digest(img); check(c["card_sha_before"]==c["card_sha_after"],"image changed")
+                      c["outcome"]="MATCH"
+                  except Exception as ex: c["error"]=type(ex).__name__+": "+str(ex)
+                  finally:
+                      c["events"]=events; c["forced_cleanup"]=p is not None and p.poll() is None
+                      if p is not None and p.poll() is None: p.kill(); c["process_exit"]=p.wait(timeout=5)
+                      for o in (tf,qf,t,q):
+                          if o is not None: o.close()
+              c["temporary_directory_removed"]=not root.exists()
+              return c
+          before=digest(B)
+          order=["pio-multiblock","dma-whole","dma-chain-tail","early-dreq","early-unpaced"]
+          cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
+          result={"source_commit":os.environ["PIN"],"board":board,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
+          (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print(json.dumps(result))
+          check(result["binary_unchanged"] and len(cases)==10 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
+          PY
+          python3 -m py_compile "$e/probe.py"
+          rm -rf "$e/__pycache__"
+          set +e
+          /usr/bin/time -v timeout 180 python3 "$e/probe.py" 2>&1 | tee "$e/probe.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > "$e/probe-exit.txt"
+          exit "$rc"
+      - name: Hash retained public-safe receipts
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-evidence"
+          cd "$RUNNER_TEMP/pi-evidence"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.lane }}
+          path: ${{ runner.temp }}/pi-evidence/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove disposable build and receipt staging
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/pi-source" "$RUNNER_TEMP/pi-evidence"
