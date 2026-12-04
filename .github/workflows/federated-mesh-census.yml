@@ -19,6 +19,7 @@ jobs:
           python3 qualification/federated_mesh_census/abi.py selftest
           python3 qualification/federated_mesh_census/loader.py selftest
           python3 qualification/federated_mesh_census/primitives.py selftest
+          python3 qualification/federated_mesh_census/boundary.py selftest
   guest-dependency-audit:
     strategy:
       fail-fast: false
