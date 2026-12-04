@@ -1,0 +1,38 @@
+name: Public synthetic VM persistence qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/federated-state.yml'
+      - 'qualification/federated_state_lab/**'
+permissions:
+  contents: read
+jobs:
+  synthetic-state-reboot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install distribution emulator and guest dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual busybox-static cpio zstd kmod gcc libc6-dev
+      - name: Execute isolated synthetic state lifecycle and independent disk verification
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/state-facts"
+          build="$(mktemp -d "$RUNNER_TEMP/state-guest.XXXXXX")"
+          trap 'sudo rm -rf "$build"' EXIT
+          sudo bash qualification/federated_state_lab/build.sh "$build"
+          python3 qualification/federated_state_lab/state.py "$RUNNER_TEMP/state-facts/receipt.json" "$build"
+      - name: Upload fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-state-persistence-facts
+          path: ${{ runner.temp }}/state-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
