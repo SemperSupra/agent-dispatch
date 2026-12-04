@@ -12,6 +12,7 @@ from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_m
 from native_probe import QEMU_PATH,MAX_TRACE,verify_scope,prepare_mounts,trace_facts
 from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
 from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
+from inventory_screen import install_inventory,predecessor_audit,schedule,evaluate
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -144,13 +145,15 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result):
+def helper(root,target,uid,gid,result,dummy):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
     try:
         if os.geteuid()!=0 or uid==0 or gid==0:raise ValueError("identity")
-        report.update(verify_scope());last_cap=int(P("/proc/sys/kernel/cap_last_cap").read_text())
+        report["initialIsolation"]=verify_scope()
+        report["inventory"]=install_inventory(dummy)
+        last_cap=int(P("/proc/sys/kernel/cap_last_cap").read_text())
         if not 0<=last_cap<=63:raise ValueError("capability budget")
         names,_=index_root(root)
         if len(names["meshd"])!=1:raise ValueError("mesh cardinality")
@@ -174,7 +177,8 @@ def helper(root,target,uid,gid,result):
             m.update(guestConnects=len(gs),hostConnects=len(hs),orderedWitnessMatched=ok,
                      distinctDecodedEndpoints=len(endpoints),hostConnectResults=dict(collections.Counter(x[1] for x in hs)))
             report["consumer"]=m
-            if not ok or not m["launcherReaped"]:raise ValueError("consumer witness unavailable")
+            if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
+            if not ok:endpoints=set()
             pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
             p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
                      startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)})
@@ -186,7 +190,7 @@ def helper(root,target,uid,gid,result):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-original-provider-startup/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-inventory-screen/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -210,22 +214,25 @@ def main(target,out,donor):
             stage="provider_admission";provider,admission=provider_admission(root,cohort["meshd"],idx)
             r["providerAdmission"]=admission
             r["staticProviderClosure"]=Audit(root,elf_identity(provider)).closure(provider)
+            r["stockPredecessorAudit"]=predecessor_audit(root,provider,UNIT_PIN)
             qemu=shutil.which("qemu-mips-static" if idx==0 else "qemu-arm-static")
             if not qemu or interpreter(metadata(P(qemu),"-l")) is not None:raise ValueError("static emulator")
             q=root/QEMU_PATH.lstrip("/")
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            for n in range(2):
+            r["design"]={"factor":"GENERIC_ISOLATED_DUMMY_INTERFACE","seed":87+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_COUNTERBALANCED_SECOND","predecessorExecuted":False}
+            for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result)],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),"1" if cell["dummy"] else "0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
-                row={"rep":n+1,"namespaceExitCode":cp.returncode}
+                row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
                 else:row["observation"]=json.loads(result.read_text())
                 r["replicates"].append(row)
+            stage="comparison";r["comparison"]=evaluate(r["replicates"])
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
@@ -269,5 +276,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6])))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
