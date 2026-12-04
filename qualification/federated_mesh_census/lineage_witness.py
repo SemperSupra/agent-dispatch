@@ -8,6 +8,7 @@ lineage/re-exec. Retain no PID, path, raw arguments or protocol data.
 import collections,json,pathlib,re,subprocess,sys,tempfile,unittest
 from ipc_witness import PATH
 from runtime_screen import ERRNOS
+from endpoint_context import facts as endpoint_facts
 
 P=pathlib.Path
 EXTRA_LINEAGE_TRACE="clone,clone3,fork,vfork,execveat,flock,unlink,unlinkat"
@@ -47,7 +48,7 @@ def parsed(raw):
     gaps+=sum(name in WATCH for _,name,_ in pending.values())
     return calls,exits,gaps
 
-def lineage_facts(raw,qemu,endpoints,pidfiles):
+def lineage_facts(raw,qemu,endpoints,pidfiles,rootfs=None,provider=None,closure=()):
     calls,exits,gaps=parsed(raw)
     marker=json.dumps(qemu)+","
     roots=[x for x in calls if x[3]=="execve" and x[4].startswith(marker) and x[5]==0]
@@ -88,7 +89,7 @@ def lineage_facts(raw,qemu,endpoints,pidfiles):
     r["lineageComplete"]=not ambiguous and not reexecs and not gaps and not r["unattributedWatchedCalls"]
     # Do not claim complete descriptor tracking across shared file tables.
     # A same-tracee bind/listen sequence is a bounded positive witness.
-    binds=collections.Counter();matched=collections.Counter();paths=collections.Counter();bound={};listens=0
+    binds=collections.Counter();matched=collections.Counter();paths=collections.Counter();bound={};listens=0;observed_binds=[]
     for start,end,pid,name,args,ret,err in sorted(cs,key=lambda x:x[1]):
         if pid not in members or start<members[pid]:continue
         if name in ("open","openat","creat","unlink","unlinkat"):
@@ -112,6 +113,7 @@ def lineage_facts(raw,qemu,endpoints,pidfiles):
             elif name=="bind":
                 st="SUCCESS" if ret==0 else err if err in ERRNO_NAMES else "OTHER_FAILURE"
                 binds[st]+=1
+                observed_binds.append((args,st,"ROOT" if pid==rootpid else kind[pid]))
                 p=PATH.search(args) if re.search(r"\bsa_family=AF_(?:UNIX|LOCAL)\b",args) else None
                 if p and p[1] in endpoints:
                     matched[st]+=1
@@ -122,6 +124,9 @@ def lineage_facts(raw,qemu,endpoints,pidfiles):
     r["matchedEndpointListenCount"]=listens
     r["matchedEndpointBindWitness"]=bool(r["lineageComplete"] and matched["SUCCESS"])
     r["matchedEndpointListenWitness"]=bool(r["lineageComplete"] and listens)
+    if rootfs is not None and provider is not None:
+        r["endpointContext"]=endpoint_facts(rootfs,observed_binds if r["lineageComplete"] else [],endpoints,provider,closure)
+        r["endpointContext"]["lineageAdmitted"]=r["lineageComplete"]
     return r
 
 class Controls(unittest.TestCase):

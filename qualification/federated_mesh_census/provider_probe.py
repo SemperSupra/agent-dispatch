@@ -185,10 +185,12 @@ def helper(root,target,uid,gid,result,runtime):
             if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
             if not ok:endpoints=set()
             pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
+            closure_audit=Audit(root,elf_identity(provider));closure_audit.closure(provider)
+            closure_paths=tuple(x for x in closure_audit.cache if x!=provider)
             p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
                      startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)},
                      pidfileWitness=pidfile_facts(ph,QEMU_PATH,candidates),
-                     lineageWitness=lineage_facts(ph,QEMU_PATH,endpoints,candidates))
+                     lineageWitness=lineage_facts(ph,QEMU_PATH,endpoints,candidates,root,provider,closure_paths))
             report["provider"]=p
             report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:report["errorClass"]=type(e).__name__
@@ -197,7 +199,7 @@ def helper(root,target,uid,gid,result,runtime):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-runtime-lineage/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-bind-context/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -232,8 +234,8 @@ def main(target,out,donor):
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            r["design"]={"factor":"VOLATILE_RUNTIME_DIRECTORY","seed":90+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_BLOCK_REVERSED_SECOND","predecessorExecuted":False}
-            for n,cell in enumerate(schedule(target)):
+            r["design"]={"factor":"FIXED_PRESENT_RW_DIAGNOSTIC","freshNamespacePerTrial":True,"repetitions":2,"predecessorExecuted":False}
+            for n,cell in enumerate([{"block":1,"runtime":"PRESENT_RW"},{"block":2,"runtime":"PRESENT_RW"}]):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
@@ -243,7 +245,9 @@ def main(target,out,donor):
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
                 else:row["observation"]=json.loads(result.read_text())
                 r["replicates"].append(row)
-            stage="comparison";r["comparison"]=evaluate(r["replicates"])
+            stage="comparison"
+            if len(r["replicates"])!=2:raise ValueError("diagnostic repetitions")
+            r["comparison"]={"claim":"BIND_CONTEXT_OBSERVATION_ONLY","providerReadyVerified":False}
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
