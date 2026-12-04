@@ -116,7 +116,23 @@ int main(void) {
         u32 next=0xfeedface;
         buf[0]=8;assert(!frame(buf,pad,version,32,128,&next));++refusals;buf[0]=7;
         buf[4]=1;assert(!frame(buf,pad,version,32,128,&next));++refusals;buf[4]=0;
-        buf[total]=1;assert(!frame(buf,pad,version,32,128,&next));++refusals;buf[total]=0;
+        /* Only mutate bytes inside the declared frame. V3 has no
+         * alignment padding; the next byte belongs to a different extent. */
+        for(size_t p=total;p<pad;++p) {
+            buf[p]=1;
+            assert(!frame(buf,pad,version,32,128,&next)&&next==0xfeedface);
+            ++refusals;buf[p]=0;
+        }
+        /* An appended byte is rejected even when the frame needs no padding. */
+        buf[pad]=1;
+        assert(!frame(buf,pad+1,version,32,128,&next)&&next==0xfeedface);
+        ++refusals;buf[pad]=0;
+        if(total==pad) {
+            u32 observed=0;
+            buf[pad]=1;
+            assert(frame(buf,pad,version,32,128,&observed)&&observed==32+pad);
+            buf[pad]=0;
+        }
         assert(!frame(buf,pad,version,33,128,&next));++refusals;
         assert(!frame(buf,pad,version,32,31,&next));++refusals;
         assert(!frame(buf,pad,version,32,32+(u32)pad-1,&next));++refusals;
