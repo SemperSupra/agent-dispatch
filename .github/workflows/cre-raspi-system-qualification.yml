@@ -1,4 +1,4 @@
-name: CRE protected Raspberry Pi system QEMU
+name: CRE protected Raspberry Pi system QEMU scratch recovery
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -256,7 +256,7 @@ jobs:
           #endif
           ASM
           cat > probe.py <<'PY'
-          import hashlib, json, os, socket, struct, subprocess, tempfile, time
+          import errno, hashlib, json, os, socket, struct, subprocess, tempfile, time
           from pathlib import Path
           E=Path(os.environ["RUNNER_TEMP"])/"pi-evidence"
           B=Path(os.environ["RUNNER_TEMP"])/"pi-source/build"/("qemu-system-"+os.environ["TARGET"])
@@ -460,7 +460,66 @@ jobs:
                           if o is not None: o.close()
               c["temporary_directory_removed"]=not root.exists()
               return c
+          def scratch_preflight():
+              r={"board":board,"scope":"paused synthetic snapshot; no guest execution","outcome":"UNKNOWN"}
+              try:
+                  scratch=Path("/var/tmp")
+                  st=scratch.stat()
+                  fs=os.statvfs(scratch)
+                  lines=[l for l in Path("/proc/self/mountinfo").read_text().splitlines() if l.split()[4]==str(scratch)]
+                  check(len(lines)==1,"scratch mount missing or ambiguous")
+                  fields=lines[0].split()
+                  opts=set(fields[5].split(","))
+                  check({"rw","nosuid","nodev","noexec"}<=opts and fields[fields.index("-")+1]=="tmpfs","scratch mount flags")
+                  check(st.st_uid==os.geteuid()==65534 and st.st_gid==os.getegid()==65534 and st.st_mode&0o777==0o700,"scratch ownership/mode")
+                  r["scratch_bytes"]=fs.f_frsize*fs.f_blocks
+                  r["mountinfo"]=lines[0]
+                  check(0<r["scratch_bytes"]<=64*1024*1024,"scratch size cap")
+                  with tempfile.NamedTemporaryFile(dir=scratch,prefix="cre-preflight-") as f:
+                      f.write(b"synthetic scratch test"); f.flush(); f.seek(0)
+                      check(f.read()==b"synthetic scratch test","scratch write/read")
+                  r["scratch_write"]="MATCH"
+                  forbidden=Path("/opt")/("cre-preflight-forbidden-"+str(os.getpid()))
+                  try:
+                      with forbidden.open("xb") as f: f.write(b"unexpected")
+                  except OSError as ex:
+                      check(ex.errno in (errno.EROFS,errno.EACCES,errno.EPERM),"unexpected outside-scratch error")
+                      r["outside_write_refused_errno"]=ex.errno
+                  else:
+                      forbidden.unlink()
+                      raise ValueError("outside-scratch write allowed")
+                  with tempfile.TemporaryDirectory(dir="/tmp",prefix="cre-snapshot-") as tmp:
+                      card=Path(tmp)/"card.img"
+                      with card.open("xb") as f:
+                          f.write(b"CRE public synthetic snapshot preflight")
+                          f.truncate(8*1024*1024)
+                      r["card_sha_before"]=digest(card)
+                      argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-drive",f"file={card},format=raw,if=sd,snapshot=on","-qmp","stdio"]
+                      r["argv"]=argv
+                      requests=[{"execute":name,"id":i} for i,name in enumerate(("qmp_capabilities","query-status","query-block","quit"),1)]
+                      wire=b"".join((json.dumps(req)+"\n").encode() for req in requests)
+                      (E/"scratch-preflight.qmp.in").write_bytes(wire)
+                      p=subprocess.run(argv,input=wire,capture_output=True,timeout=25)
+                      (E/"scratch-preflight.qmp.out").write_bytes(p.stdout)
+                      (E/"scratch-preflight.stderr").write_bytes(p.stderr)
+                      r["qemu_exit"]=p.returncode
+                      r["card_sha_after"]=digest(card)
+                      check(r["card_sha_before"]==r["card_sha_after"],"snapshot original mutated")
+                      check(p.returncode==0,"paused snapshot QEMU failed")
+                      messages=[json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+                      check(any("QMP" in m for m in messages),"QMP greeting missing")
+                      replies=[m for m in messages if "id" in m]
+                      check([m["id"] for m in replies]==[1,2,3,4] and all("return" in m and "error" not in m for m in replies),"QMP receipt mismatch")
+                      check(replies[1]["return"].get("running") is False,"preflight guest not paused")
+                      check(any(b.get("inserted") for b in replies[2]["return"]),"snapshot block inventory missing")
+                      r["outcome"]="MATCH"
+              except Exception as ex:
+                  r["error"]=type(ex).__name__+": "+str(ex)
+                  raise
+              finally:
+                  (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           before=digest(B)
+          scratch_preflight()
           order=["sdhost-enabled","sdhost-masked","dma-enabled","dma-masked"]
           cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
           result={"source_commit":os.environ["PIN"],"board":board,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
@@ -536,6 +595,7 @@ jobs:
                       "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges","--user=65534:65534",
                       "--memory=2g","--memory-swap=2g","--cpus=2","--pids-limit=128",
                       "--tmpfs","/tmp:rw,nosuid,nodev,size=256m",
+                      "--tmpfs","/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=65534,gid=65534",
                       "--mount",f"type=bind,src={E},dst=/work/pi-evidence",image)
               require(re.fullmatch("[0-9a-f]{64}",cid),"container identity")
               r["container_id"]=cid
@@ -545,6 +605,8 @@ jobs:
               require(cfg["NetworkMode"]=="none" and cfg["ReadonlyRootfs"] and not cfg["Privileged"] and cfg["CapDrop"]==["ALL"] and "no-new-privileges" in cfg["SecurityOpt"],"protector config")
               require(cfg["Memory"]==2*1024**3 and cfg["MemorySwap"]==cfg["Memory"] and cfg["NanoCpus"]==2000000000 and cfg["PidsLimit"]==128 and state["Config"]["User"]=="65534:65534","resource bounds")
               require({m["Destination"]:(m["Type"],m["RW"]) for m in state["Mounts"] if m["Type"]=="bind"}=={"/work/pi-evidence":("bind",True)},"bind scope")
+              r["scratch_mounts"]=cfg.get("Tmpfs",{})
+              require(set(r["scratch_mounts"])=={"/tmp","/var/tmp"} and set(r["scratch_mounts"]["/var/tmp"].split(","))=={"rw","nosuid","nodev","noexec","size=64m","mode=0700","uid=65534","gid=65534"},"scratch mount scope/options")
               pid=state["State"]["Pid"]
               ticks=int(Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19])
               cg=observe_cgroup(pid)
@@ -562,7 +624,10 @@ jobs:
                   result=json.loads((E/"result.json").read_text())
                   r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"cpu_irq":c.get("outcome_cpu_irq"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
+              if (E/"scratch-preflight.json").is_file():
+                  r["scratch_preflight"]=json.loads((E/"scratch-preflight.json").read_text())
               require(rc==0,"native fixture nonzero")
+              require(r.get("scratch_preflight",{}).get("outcome")=="MATCH","scratch preflight incomplete")
               require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" for c in r["native_cases"]),"guest cases")
               r["outcome"]="MATCH"
           except Exception as e:
