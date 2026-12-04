@@ -494,24 +494,54 @@ jobs:
                           f.write(b"CRE public synthetic snapshot preflight")
                           f.truncate(8*1024*1024)
                       r["card_sha_before"]=digest(card)
-                      argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-drive",f"file={card},format=raw,if=sd,snapshot=on","-qmp","stdio"]
+                      qp=Path(tmp)/"qmp"
+                      argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-drive",f"file={card},format=raw,if=sd,snapshot=on","-qmp",f"unix:{qp},server=on,wait=off"]
                       r["argv"]=argv
-                      requests=[{"execute":name,"id":i} for i,name in enumerate(("qmp_capabilities","query-status","query-block","quit"),1)]
-                      wire=b"".join((json.dumps(req)+"\n").encode() for req in requests)
-                      (E/"scratch-preflight.qmp.in").write_bytes(wire)
-                      p=subprocess.run(argv,input=wire,capture_output=True,timeout=25)
-                      (E/"scratch-preflight.qmp.out").write_bytes(p.stdout)
-                      (E/"scratch-preflight.stderr").write_bytes(p.stderr)
-                      r["qemu_exit"]=p.returncode
-                      r["card_sha_after"]=digest(card)
-                      check(r["card_sha_before"]==r["card_sha_after"],"snapshot original mutated")
-                      check(p.returncode==0,"paused snapshot QEMU failed")
-                      messages=[json.loads(line) for line in p.stdout.splitlines() if line.strip()]
-                      check(any("QMP" in m for m in messages),"QMP greeting missing")
-                      replies=[m for m in messages if "id" in m]
-                      check([m["id"] for m in replies]==[1,2,3,4] and all("return" in m and "error" not in m for m in replies),"QMP receipt mismatch")
-                      check(replies[1]["return"].get("running") is False,"preflight guest not paused")
-                      check(any(b.get("inserted") for b in replies[2]["return"]),"snapshot block inventory missing")
+                      p=q=qf=None
+                      with (E/"scratch-preflight.qmp.in").open("wb") as sent, (E/"scratch-preflight.qmp.out").open("wb") as received, (E/"scratch-preflight.stderr").open("wb") as err:
+                          try:
+                              p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err)
+                              q=connect(qp,p); qf=q.makefile("rb")
+                              pid,uid,gid=struct.unpack("iII",q.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                              check(pid==p.pid and uid==os.geteuid(),"preflight QMP peer")
+                              r["qmp_peer_bound"]=True
+                              def read():
+                                  raw=qf.readline(131073); received.write(raw); received.flush()
+                                  check(0<len(raw)<=131072 and raw.endswith(b"\n"),"incomplete preflight QMP")
+                                  return json.loads(raw)
+                              check("QMP" in read(),"QMP greeting missing")
+                              replies={}
+                              for i,name in enumerate(("qmp_capabilities","query-status","query-block","quit"),1):
+                                  wire=(json.dumps({"execute":name,"id":i})+"\n").encode()
+                                  sent.write(wire); sent.flush(); q.sendall(wire)
+                                  for _ in range(32):
+                                      msg=read()
+                                      if "event" in msg: continue
+                                      check(msg.get("id")==i and "return" in msg and "error" not in msg,"preflight QMP receipt mismatch")
+                                      replies[name]=msg["return"]
+                                      break
+                                  check(name in replies,"missing preflight reply")
+                                  if name=="query-block":
+                                      r["block_inventory"]=replies[name]
+                                      check(any(b.get("inserted") for b in replies[name]),"snapshot block inventory missing")
+                                      scratch_fds=[]
+                                      try:
+                                          for fd in Path(f"/proc/{p.pid}/fd").iterdir():
+                                              try: target=os.readlink(fd)
+                                              except OSError: continue
+                                              if target.startswith("/var/tmp/"): scratch_fds.append(target)
+                                      except OSError as ex: r["fd_observation_error"]=str(ex)
+                                      r["snapshot_scratch_fds"]=sorted(scratch_fds)
+                              check(replies["query-status"].get("running") is False,"preflight guest not paused")
+                              r["qemu_exit"]=p.wait(timeout=10)
+                              check(r["qemu_exit"]==0,"paused snapshot QEMU failed")
+                          finally:
+                              r["forced_cleanup"]=p is not None and p.poll() is None
+                              if r["forced_cleanup"]: p.kill(); p.wait(timeout=5)
+                              for obj in (qf,q):
+                                  if obj is not None: obj.close()
+                              r["card_sha_after"]=digest(card)
+                              check(r["card_sha_before"]==r["card_sha_after"],"snapshot original mutated")
                       r["outcome"]="MATCH"
               except Exception as ex:
                   r["error"]=type(ex).__name__+": "+str(ex)
