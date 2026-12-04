@@ -1,0 +1,58 @@
+name: RDTE WRT R23 transaction and allocator frontier
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave15/**'
+      - '.github/workflows/rdte-wrt-r23-wave15.yml'
+permissions:
+  contents: read
+jobs:
+  transaction-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Execute deterministic factorial and trace controls
+        run: |
+          set -euo pipefail
+          timeout 90 python3 qualification/cre_wrt_r23_wave15/transaction_evidence.py
+          sha256sum out-transaction/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r23-wave15-transaction-receipt
+          path: out-transaction/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+  original-allocator-frontier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a9da6653c265ef17c7f6faecbd626246deb71f75
+          path: historical-donor
+          sparse-checkout: scripts/wrt3200acm_fw_to_elf.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated pinned emulator
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r23-w15"
+          "$RUNNER_TEMP/r23-w15/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute bounded original allocator entry
+        run: |
+          set -euo pipefail
+          timeout 150 "$RUNNER_TEMP/r23-w15/bin/python" qualification/cre_wrt_r23_wave15/allocator_frontier.py
+          sha256sum out-allocator/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave15-allocator-receipt
+          path: out-allocator/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
