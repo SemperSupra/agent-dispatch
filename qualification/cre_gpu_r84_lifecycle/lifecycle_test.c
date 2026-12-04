@@ -7,7 +7,7 @@
 typedef uint32_t u32;
 struct gk20a {
     int ctxsw_disable_lock,ctxsw_disable_count;
-    struct {
+    struct gr_gk20a {
         int fecs_mutex;
         struct {
             bool golden_image_initialized;
