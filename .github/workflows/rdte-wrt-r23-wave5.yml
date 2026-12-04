@@ -1,0 +1,98 @@
+name: RDTE WRT R23 diagnostic integration and compiled board contract
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave5/**'
+      - '.github/workflows/rdte-wrt-r23-wave5.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostic-transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: donor-command
+          sparse-checkout: qualification/cre_wrt_r23_wave4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9d0f6f836a0b8854c007f3089d537ce192d3b743
+          path: donor-transport
+          sparse-checkout: qualification/cre_wrt_r23_wave3_envelope
+          persist-credentials: false
+      - name: Materialize isolated ARM assembler and emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w5"
+          "$RUNNER_TEMP/r23-w5/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 120 "$RUNNER_TEMP/r23-w5/bin/python" qualification/cre_wrt_r23_wave5/integrated_diagnostic.py
+      - name: Validate narrow receipt
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-integrated-diagnostic/receipt.json"))
+          assert r["verdict"]=="PASS_SOURCE_BUILT_DIAGNOSTIC_IN_SYNTHETIC_TRANSPORT"
+          assert len(r["cases"])==20 and sum(c["outcome"]=="COMPLETE" for c in r["cases"])==6
+          assert all(not r[k] for k in ("native_driver_executed","original_firmware_executed","original_equivalence_proven","firmware_replaced","physical_device_or_rf","f3_accepted"))
+          PY
+          sha256sum out-integrated-diagnostic/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-integrated-diagnostic-receipt
+          path: out-integrated-diagnostic/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  compiled-rango:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: donor-command
+          sparse-checkout: qualification/cre_wrt_r23_wave4
+          persist-credentials: false
+      - name: Install existing board compilation prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler gcc
+      - name: Build actual upstream Rango DTB through existing inventory
+        env:
+          CRE_BOARD_WORK: ${{ runner.temp }}/r23-w5-rango
+          GITHUB_TOKEN: ${{ github.token }}
+        run: timeout 180 python3 qualification/cre_wrt_r04/inventory.py
+      - name: Compare compiled partition geometry with source facts
+        env:
+          CRE_BOARD_WORK: ${{ runner.temp }}/r23-w5-rango
+        run: timeout 90 python3 qualification/cre_wrt_r23_wave5/compiled_rango.py
+      - name: Validate narrow receipt
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-compiled-rango/receipt.json"))
+          assert r["verdict"]=="PASS_COMPILED_RANGO_PARTITION_GEOMETRY"
+          assert r["partition_count"]==11 and len(r["intentional_overlaps"])==2
+          assert r["compiled_geometry_matches_source_projection"] is True
+          assert all(not r[k] for k in ("actual_image_built","physical_device_accessed","device_write","firmware_executed","boot_environment_changed","firmware_replaced"))
+          PY
+          sha256sum out-compiled-rango/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-compiled-rango-receipt
+          path: |
+            out-compiled-rango/receipt.json
+            ${{ runner.temp }}/r23-w5-rango/evidence/virtual-motherboard.json
+          retention-days: 7
+          if-no-files-found: warn
