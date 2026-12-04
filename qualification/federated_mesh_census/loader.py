@@ -8,6 +8,7 @@ semantics are asserted. Only aggregate observations leave scratch.
 import collections,json,os,pathlib,re,shlex,stat,struct,subprocess,sys,tempfile,unittest
 from census import TARGETS,extract,elf,digest,MAX_ENTRIES,MAX_FILE
 from abi import PINS,metadata,dynamic
+from primitives import primitive_facts
 P=pathlib.Path
 MAX_OBJECTS=256
 MAX_EDGES=4096
@@ -299,6 +300,12 @@ def target_run(target,donor,report):
                 report["components"][name]={"status":"UNCLASSIFIED","errorClass":type(e).__name__,
                     "reason":safe_reason(e)}
         for name in UNIT_PINS:report["units"][name]=unit_facts(root,names[name][0],cohort["meshd"])
+        report["primitiveReferences"]={}
+        for name in ("libavmuspmesh.so.1.0.0","libmeshd.so.0","libmesh_shared.so.0"):
+            try:report["primitiveReferences"][name]=primitive_facts(cohort[name])
+            except (OSError,ValueError,subprocess.SubprocessError) as e:
+                report["primitiveReferences"][name]={"status":"UNCLASSIFIED","errorClass":type(e).__name__}
+        report["primitiveStatus"]="PASS_STATIC_REFERENCES" if all(v.get("claim")=="LEXICAL_REFERENCES_ONLY" for v in report["primitiveReferences"].values()) else "PARTIAL_STATIC_REFERENCES"
         if digest(image)!=pin:raise BoundaryError("image drift")
         report["status"]="PASS_STATIC_AUDIT" if all("edgeStates" in v for v in report["components"].values()) else "PARTIAL_STATIC_AUDIT"
 
@@ -314,9 +321,11 @@ def main(target,out,donor):
     out.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
     for name,row in report.get("components",{}).items():print("LOADER_COMPONENT",target,name,json.dumps(row,sort_keys=True),flush=True)
     for name,row in report.get("units",{}).items():print("LOADER_UNIT",target,name,json.dumps(row,sort_keys=True),flush=True)
+    for name,row in report.get("primitiveReferences",{}).items():print("PRIMITIVE_COMPONENT",target,name,json.dumps(row,sort_keys=True),flush=True)
+    print("PRIMITIVE_VERDICT",target,report.get("primitiveStatus","NOT_QUALIFIED"),flush=True)
     print("LOADER_VERDICT",target,report["status"],"componentPins",report.get("componentPinsMatched",0),
           "unitPins",report.get("unitPinsMatched",0),"error",report.get("errorClass","NONE"),flush=True)
-    return 0 if report["status"]=="PASS_STATIC_AUDIT" else 2
+    return 0 if report["status"]=="PASS_STATIC_AUDIT" and report.get("primitiveStatus")=="PASS_STATIC_REFERENCES" else 2
 
 class Controls(unittest.TestCase):
     def setUp(self):
