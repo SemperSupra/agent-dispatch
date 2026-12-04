@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 jobs:
+  packet-evidence-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic TCP correlation and producer drain negative controls
+        run: python3 -m unittest discover -s qualification/federated_heterogeneous -p 'test_mixed_capture.py' -v
   target-arm-userspace:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

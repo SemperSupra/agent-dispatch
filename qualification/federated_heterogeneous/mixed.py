@@ -61,6 +61,26 @@ def no_peer_payload(events,role,token):
     reply=b"echo:"+role.encode()+b":"+token
     return not any(e[-1] in (token,reply) for e in events)
 
+def capture_complete(events):
+    # This is a producer flush barrier, not a substitute for dual-vantage proof.
+    for stage,wup,aup,bup in STAGES:
+        for role,peer_up in (("a",aup),("b",bup)):
+            if not (wup and peer_up):continue
+            token=(stage+"-"+role+"\n").encode()
+            if not flow_match(events,events,role,token):return False
+    return True
+
+def wait_capture(path,proc,timeout=4):
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        if proc.poll() is not None:return False
+        try:
+            if capture_complete(read_tcp(path)):return True
+        except (OSError,ValueError):
+            pass  # A producer may be between writing a record header and bytes.
+        time.sleep(.05)
+    return False
+
 def read_log(p):
     return p.read_text(errors="replace") if p.exists() else ""
 
@@ -137,7 +157,7 @@ def execute(guest,build,root,uid,gid):
             checks[role+"GuestReady"]="GUEST_READY role="+role in log and "default_route=none" in log
             checks[role+"RouteGuard"]="GUEST_ROUTE_GUARD_PASS role="+role in log
         capture_log=root/"arm-capture.log"
-        tcp=subprocess.Popen(["ip","netns","exec",ns["w"],"tcpdump","-p","-U","-n","-s","0","-i","eth0",
+        tcp=subprocess.Popen(["ip","netns","exec",ns["w"],"tcpdump","--immediate-mode","-p","-U","-n","-s","0","-i","eth0",
                               "-Z",pwd.getpwuid(int(uid)).pw_name,"-w",str(root/"w.pcap"),"tcp","port",str(PORT)],
                               stdout=subprocess.DEVNULL,stderr=open_log(capture_log))
         await_text(capture_log,"listening on eth0",tcp,10)
@@ -160,6 +180,7 @@ def execute(guest,build,root,uid,gid):
         for role in ROLES:
             expected=[stage+"-"+role for stage,wup,aup,bup in STAGES if wup and (aup if role=="a" else bup)]
             checks[role+"ExactLedger"]=ledger(root,role)==expected
+        checks["captureDrainBeforeRetire"]=wait_capture(root/"w.pcap",tcp)
         for role in ROLES:
             procs[role].stdin.write(b"retire\n");procs[role].stdin.flush()
         for role in ROLES:
@@ -173,6 +194,11 @@ def execute(guest,build,root,uid,gid):
             for role,peer_up in (("a",aup),("b",bup)):
                 token=(stage+"-"+role+"\n").encode()
                 checks[stage+role+"PacketEvidence"]=flow_match(captures["w"],captures[role],role,token) if wup and peer_up else no_peer_payload(captures[role],role,token)
+                if not checks[stage+role+"PacketEvidence"]:
+                    reply=b"echo:"+role.encode()+b":"+token
+                    a={e for e in captures["w"] if e[-1] in (token,reply)}
+                    b={e for e in captures[role] if e[-1] in (token,reply)}
+                    print("MIXED_CAPTURE_COUNTS",stage,role,"arm",len(a),"peer",len(b),"common",len(a&b),flush=True)
     except Exception as e:
         print("MIXED_BLOCKED",type(e).__name__,str(e)[:1000],flush=True)
         for role in ROLES:
@@ -214,7 +240,7 @@ def main(out,build):
         print("MIXED_MAIN_BLOCKED",type(e).__name__,str(e)[:300]);result["error"]=type(e).__name__
     checks=result.get("checks",{})
     result["passedChecks"]=sum(checks.values());result["executedChecks"]=len(checks)
-    result["qualification"]="PASS" if len(checks)==55 and all(checks.values()) else "NOT_QUALIFIED"
+    result["qualification"]="PASS" if len(checks)==56 and all(checks.values()) else "NOT_QUALIFIED"
     out.write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
     print("MIXED_SYSTEM_ARM",result["qualification"],result["passedChecks"],result["executedChecks"],flush=True)
     return 0 if result["qualification"]=="PASS" else 2
