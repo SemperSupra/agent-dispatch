@@ -1,0 +1,54 @@
+name: Public federated device lab qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - '.github/workflows/federated-device-lab.yml'
+      - 'qualification/federated_device_lab/**'
+permissions:
+  contents: read
+jobs:
+  source-census:
+    # Origin checks are explicit; ordinary source updates do not redownload firmware.
+    if: github.event.action == 'opened' || github.event.action == 'reopened' || (github.event.action == 'labeled' && github.event.label.name == 'rdte-origin-refresh')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Hash two exact public vendor images in temporary custody only
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/federated-source-facts"
+          python3 qualification/federated_device_lab/acquire.py "$RUNNER_TEMP/federated-source-facts/receipt.json"
+      - name: Upload fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vendor-origin-facts
+          path: ${{ runner.temp }}/federated-source-facts/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+  synthetic-federation:
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify isolated synthetic multi-node transport and recovery
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/federated-lab-facts"
+          sudo python3 qualification/federated_device_lab/lab.py "$RUNNER_TEMP/federated-lab-facts/receipt.json"
+      - name: Upload synthetic experiment receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-federation-facts
+          path: ${{ runner.temp }}/federated-lab-facts/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
