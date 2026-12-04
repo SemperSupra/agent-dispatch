@@ -181,11 +181,11 @@ def helper(root,target,uid,gid,result,traced):
 SEED=84
 def schedule(target):
     rng=random.Random(SEED+int(target))
-    rows=[]
-    for block in (1,2):
-        levels=[False,True];rng.shuffle(levels)
-        rows.extend({"block":block,"traced":level} for level in levels)
-    return rows
+    # Randomize first pair, then reverse the order in the second block.
+    # This avoids accidental complete aliasing of treatment and run order.
+    levels=[False,True];rng.shuffle(levels)
+    return [{"block":block,"traced":level}
+            for block,order in ((1,levels),(2,list(reversed(levels)))) for level in order]
 
 def compare_trials(rows):
     if len(rows)!=4 or {r["block"] for r in rows}!={1,2}:raise ValueError("DOE cardinality")
@@ -232,7 +232,7 @@ def main(target,out,donor):
             q=root/QEMU_PATH.lstrip("/")
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
-            report["design"]={"factor":"QEMU_STRACE","seed":SEED+int(target),"freshNamespacePerTrial":True,"replicatesPerLevel":2}
+            report["design"]={"factor":"QEMU_STRACE","seed":SEED+int(target),"freshNamespacePerTrial":True,"replicatesPerLevel":2,"order":"RANDOM_FIRST_PAIR_COUNTERBALANCED_SECOND"}
             report["trials"]=[]
             for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
@@ -287,6 +287,7 @@ class Controls(unittest.TestCase):
         for target in ("7590","3000"):
             a=schedule(target);self.assertEqual(a,schedule(target));self.assertEqual(len(a),4)
             for block in (1,2):self.assertEqual({r["traced"] for r in a if r["block"]==block},{True,False})
+            self.assertEqual([r["traced"] for r in a[:2]],list(reversed([r["traced"] for r in a[2:]])))
     def test_doe_comparison_and_failure(self):
         def row(block,level,code,ms):
             return {"block":block,"traced":level,"observation":{"status":"OBSERVED_QEMU_STARTUP","meshdAttempt":{"exitCode":code,"runningAtObservation":False,"elapsedMilliseconds":ms}}}
