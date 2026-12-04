@@ -164,7 +164,7 @@ class Audit:
             return None,False,"WRONG_ELF",1
         return path,links>0,"FOUND",1
     def closure(self,start):
-        todo=collections.deque([start]);seen=set();edges=collections.Counter()
+        todo=collections.deque([start]);scheduled={start};seen=set();edges=collections.Counter()
         counts=collections.Counter();direct=collections.Counter();version_edges=0
         for _ in range(MAX_OBJECTS+1):
             if not todo:break
@@ -184,7 +184,11 @@ class Audit:
                         if not required<=obj["defs"]:status="VERSION_UNSATISFIED"
                     if obj["soname"] not in (None,name):counts["sonameDifferences"]+=1
                     if via_link:counts["resolvedViaSymlink"]+=1
-                    todo.append(dep)
+                    # A dense dependency graph may have hundreds of edges to
+                    # the same providers. Admit each object only once.
+                    if dep not in scheduled:
+                        if len(scheduled)>=MAX_OBJECTS:raise BoundaryError("object budget")
+                        scheduled.add(dep);todo.append(dep)
                 edges[status]+=1
                 if path==start:direct[status]+=1
         if todo:raise BoundaryError("closure budget")
@@ -236,6 +240,34 @@ def unit_facts(root,path,meshd):
     except (OSError,ValueError):pass
     return out
 
+def safe_reason(e):
+    # Explicit, closed reason vocabulary; do not emit readelf output or paths.
+    reasons={
+        "invalid guest path":"INVALID_GUEST_PATH",
+        "path budget":"PATH_BUDGET",
+        "root traversal":"ROOT_TRAVERSAL",
+        "symlink budget":"SYMLINK_BUDGET",
+        "non-directory parent":"NON_DIRECTORY_PARENT",
+        "not a regular file":"NOT_REGULAR",
+        "object byte budget":"OBJECT_BYTES",
+        "search path shape":"SEARCH_PATH_SHAPE",
+        "version provider shape":"VERSION_PROVIDER_SHAPE",
+        "version need shape":"VERSION_NEED_SHAPE",
+        "version definition shape":"VERSION_DEFINITION_SHAPE",
+        "interpreter shape":"INTERPRETER_SHAPE",
+        "entry budget":"ENTRY_BUDGET",
+        "object budget":"OBJECT_BUDGET",
+        "ELF identity mismatch":"ELF_IDENTITY_MISMATCH",
+        "unparsed version needs":"UNPARSED_VERNEED",
+        "unparsed version definitions":"UNPARSED_VERDEF",
+        "edge budget":"EDGE_BUDGET",
+        "closure budget":"CLOSURE_BUDGET",
+        "dynamic name shape":"DYNAMIC_NAME_SHAPE",
+        "dynamic cardinality":"DYNAMIC_CARDINALITY",
+        "readelf rejected or exceeded bound":"READELF_REFUSED",
+    }
+    return reasons.get(str(e),"UNCLASSIFIED_BOUNDARY") if isinstance(e,ValueError) else "IO_OR_TOOL_FAILURE"
+
 def target_run(target,donor,report):
     version,url,size,pin,source=TARGETS[target]
     sys.path.insert(0,str(donor/"scripts"))
@@ -264,7 +296,8 @@ def target_run(target,donor,report):
         for name,path in cohort.items():
             try:report["components"][name]=Audit(root,expected).closure(path)
             except (OSError,ValueError,subprocess.SubprocessError) as e:
-                report["components"][name]={"status":"UNCLASSIFIED","errorClass":type(e).__name__}
+                report["components"][name]={"status":"UNCLASSIFIED","errorClass":type(e).__name__,
+                    "reason":safe_reason(e)}
         for name in UNIT_PINS:report["units"][name]=unit_facts(root,names[name][0],cohort["meshd"])
         if digest(image)!=pin:raise BoundaryError("image drift")
         report["status"]="PASS_STATIC_AUDIT" if all("edgeStates" in v for v in report["components"].values()) else "PARTIAL_STATIC_AUDIT"
@@ -348,6 +381,24 @@ class Controls(unittest.TestCase):
         self.assertEqual(facts["entrypoint"],"EXACT_PINNED_MESHD")
         self.assertEqual(facts["argumentCount"],1)
         self.assertNotIn("SECRET_FIXTURE",json.dumps(facts))
+    def test_dense_graph_unique_admission(self):
+        from unittest import mock
+        # 25 distinct providers and 600 edges; the old per-queue-pop
+        # budget rejected this even though the object count was small.
+        names=[P("provider-"+str(i)) for i in range(25)]
+        class Fixture(Audit):
+            def info(self,path):
+                return dict(needed={str(p) for p in names if p!=path},soname=None,needs={},
+                            defs=set(),paths=["/lib"],unsupported=0)
+            def lookup(self,name,paths):return P(name),False,"FOUND",1
+        with mock.patch(__name__+".metadata",return_value=""):
+            c=Fixture(self.root,{}).closure(names[0])
+        self.assertEqual(c["objects"],25)
+        self.assertEqual(c["edges"],600)
+        self.assertTrue(c["allEdgesFoundInModel"])
+    def test_closed_failure_reason(self):
+        self.assertEqual(safe_reason(BoundaryError("closure budget")),"CLOSURE_BUDGET")
+        self.assertEqual(safe_reason(ValueError("/private/fixture SECRET")),"UNCLASSIFIED_BOUNDARY")
 if __name__=="__main__":
     if sys.argv[1]=="selftest":unittest.main(argv=[sys.argv[0]],verbosity=2)
     else:raise SystemExit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
