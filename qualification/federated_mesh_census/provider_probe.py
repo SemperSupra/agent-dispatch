@@ -15,6 +15,7 @@ from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit
 from inventory_screen import install_inventory,predecessor_audit
 from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts
 from tmp_screen import install_tmp,stock_alias,schedule,evaluate
+from kernel_witness import observe as observe_kernel
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 
 P=pathlib.Path
@@ -116,7 +117,7 @@ def bind_facts(raw,exe,expected):
             "consumerEndpointListenWitness":bool(valid and listens&expected),
             "endpointOwnerVerified":False,"serviceReadyVerified":False}
 
-def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
+def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=()):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
     ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
@@ -124,26 +125,30 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
          QEMU_PATH,"-cpu",cpu,"-strace",*argv]
     def limits():
         resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_TRACE,MAX_TRACE));resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    running=False
+    running=False;kernel={}
     start=time.monotonic()
     with out.open("wb") as o,err.open("wb") as e:
         proc=subprocess.Popen(cmd,stdout=o,stderr=e,stdin=subprocess.DEVNULL,close_fds=True,start_new_session=True,
                               env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","HOME":"/"},preexec_fn=limits)
-        try:proc.wait(timeout=DURATION)
-        except subprocess.TimeoutExpired:
-            running=True
-            try:os.killpg(proc.pid,signal.SIGTERM)
-            except ProcessLookupError:pass
-            try:proc.wait(timeout=2)
+        if label=="provider":
+            running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION)
+        else:
+            try:proc.wait(timeout=DURATION)
             except subprocess.TimeoutExpired:
-                try:os.killpg(proc.pid,signal.SIGKILL)
+                running=True
+                try:os.killpg(proc.pid,signal.SIGTERM)
                 except ProcessLookupError:pass
-                proc.wait(timeout=2)
+                try:proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    proc.wait(timeout=2)
     raw=err.read_bytes()[:MAX_TRACE].decode("utf-8","replace")
     host=trace.read_bytes()[:MAX_TRACE].decode("utf-8","replace") if trace.is_file() else ""
     r={"exitCode":proc.returncode,"runningAtObservation":running,"launcherReaped":proc.poll() is not None,
        "elapsedMilliseconds":round((time.monotonic()-start)*1000),
        "traceAtByteLimit":err.stat().st_size>=MAX_TRACE or (trace.is_file() and trace.stat().st_size>=MAX_TRACE)}
+    r.update(kernel)
     for f in (out,err,trace):
         if f.is_file():f.unlink()
     return raw,host,r
@@ -186,7 +191,7 @@ def helper(root,target,uid,gid,result,runtime,tmp_present):
             report["consumer"]=m
             if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
             if not ok:endpoints=set()
-            pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
+            pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider",endpoints)
             closure_audit=Audit(root,elf_identity(provider));closure_audit.closure(provider)
             closure_paths=tuple(x for x in closure_audit.cache if x!=provider)
             p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
@@ -201,7 +206,7 @@ def helper(root,target,uid,gid,result,runtime,tmp_present):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-temp-storage-screen/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-kernel-witness/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -237,7 +242,7 @@ def main(target,out,donor):
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            r["design"]={"factor":"ORDINARY_VOLATILE_TMP_DIRECTORY","fixedRuntime":"PRESENT_RW","seed":91+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","predecessorExecuted":False}
+            r["design"]={"factor":"ORDINARY_VOLATILE_TMP_DIRECTORY","fixedRuntime":"PRESENT_RW","seed":91+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","predecessorExecuted":False,"passiveKernelWitness":True}
             for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",

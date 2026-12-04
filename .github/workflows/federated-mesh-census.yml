@@ -32,6 +32,7 @@ jobs:
           python3 qualification/federated_mesh_census/lineage_witness.py
           python3 qualification/federated_mesh_census/endpoint_context.py
           python3 qualification/federated_mesh_census/tmp_screen.py
+          python3 qualification/federated_mesh_census/kernel_witness.py
   qemu-original-ipc-provider:
     strategy:
       fail-fast: false
@@ -53,7 +54,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
-      - name: Original provider ordinary temporary storage DOE under QEMU
+      - name: Original provider passive kernel socket and retirement witness under QEMU
         run: |
           set -euo pipefail
           umask 077
@@ -65,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qemu-provider-temp-storage-facts-${{ matrix.device }}
+          name: qemu-provider-kernel-facts-${{ matrix.device }}
           path: ${{ runner.temp }}/loader-facts/receipt.json
           retention-days: 7
           if-no-files-found: warn
