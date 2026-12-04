@@ -34,6 +34,29 @@ ip route del default via "$peer" dev eth0 || fail route-control-delete
 if has_default; then fail route-control-residual; fi
 echo "GUEST_ROUTE_GUARD_PASS role=$role"
 echo "GUEST_READY role=$role ip=$own mac=$mac default_route=none"
+case "$(cat /proc/cmdline)" in
+  *labmode=phased*)
+    for expected in baseline partition recovery; do
+      IFS= read -r stage < /dev/ttyS0 || fail stage-read
+      [ "$stage" = "$expected" ] || fail stage-order
+      case "$stage" in
+        baseline) size=31;;
+        partition) size=47;;
+        recovery) size=63;;
+      esac
+      if ping -c 1 -W 3 -s "$size" "$peer" >/dev/null 2>&1; then
+        result=REACHABLE
+      else
+        result=UNREACHABLE
+      fi
+      echo "GUEST_STAGE role=$role stage=$stage result=$result"
+    done
+    IFS= read -r stage < /dev/ttyS0 || fail retire-read
+    [ "$stage" = retire ] || fail retire-order
+    echo "GUEST_SHUTDOWN role=$role"
+    poweroff -f
+    exit 0;;
+esac
 for i in $(seq 1 45); do
   if ping -c 1 -W 1 "$peer" >/dev/null 2>&1; then
     echo "GUEST_PING_PASS role=$role peer=$peer"

@@ -8,7 +8,7 @@ B = socket.inet_aton("192.0.2.2")
 MAGIC = {b"\xd4\xc3\xb2\xa1":"<", b"\xa1\xb2\xc3\xd4":">",
          b"\x4d\x3c\xb2\xa1":"<", b"\xa1\xb2\x3c\x4d":">"}
 
-def read_capture(path):
+def read_capture(path, payload_size=None):
     events = set()
     with path.open("rb") as f:
         hdr = f.read(24)
@@ -45,6 +45,8 @@ def read_capture(path):
                 continue
             icmp = p[14+ihl:14+total]
             if icmp[0] not in (0,8) or icmp[1] != 0:
+                continue
+            if payload_size is not None and len(icmp[8:]) != payload_size:
                 continue
             events.add(("a" if src == A else "b",
                         "request" if icmp[0] == 8 else "reply",

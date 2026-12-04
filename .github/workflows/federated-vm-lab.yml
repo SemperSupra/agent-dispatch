@@ -1,7 +1,7 @@
 name: Public federated VM and origin expansion qualification
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - '.github/workflows/federated-vm-lab.yml'
       - 'qualification/federated_vm_lab/**'
@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   capture-evidence-controls:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -18,6 +19,8 @@ jobs:
       - name: Independent synthetic capture evidence controls
         run: python3 -m unittest discover -s qualification/federated_vm_lab -p 'test_capture.py' -v
   expanded-origin-census:
+    # Origin checks are explicit; ordinary source updates do not redownload firmware.
+    if: github.event.action == 'opened' || github.event.action == 'reopened' || (github.event.action == 'labeled' && github.event.label.name == 'rdte-origin-refresh')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -39,6 +42,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   actual-two-vm:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -57,6 +61,23 @@ jobs:
           trap 'sudo rm -rf "$build"' EXIT
           sudo bash qualification/federated_vm_lab/build-guest.sh "$build"
           sudo python3 qualification/federated_vm_lab/vm.py "$build" "$RUNNER_TEMP/federated-vm-facts/receipt.json"
+      - name: Qualify explicit synthetic link partition and recovery with two QEMU guests
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/federated-medium-facts"
+          build="$(mktemp -d "$RUNNER_TEMP/federated-medium.XXXXXX")"
+          trap 'sudo rm -rf "$build"' EXIT
+          sudo bash qualification/federated_vm_lab/build-guest.sh "$build"
+          sudo python3 qualification/federated_vm_lab/medium.py "$build" "$RUNNER_TEMP/federated-medium-facts/receipt.json"
+      - name: Upload medium fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: medium-intervention-facts
+          path: ${{ runner.temp }}/federated-medium-facts/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload synthetic fact receipt only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

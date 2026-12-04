@@ -1,7 +1,7 @@
 name: Public federated device lab qualification
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - '.github/workflows/federated-device-lab.yml'
       - 'qualification/federated_device_lab/**'
@@ -9,6 +9,8 @@ permissions:
   contents: read
 jobs:
   source-census:
+    # Origin checks are explicit; ordinary source updates do not redownload firmware.
+    if: github.event.action == 'opened' || github.event.action == 'reopened' || (github.event.action == 'labeled' && github.event.label.name == 'rdte-origin-refresh')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -30,6 +32,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   synthetic-federation:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
