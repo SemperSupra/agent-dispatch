@@ -17,7 +17,13 @@ jobs:
       - run: |
           python3 qualification/federated_mesh_census/census.py selftest
           python3 qualification/federated_mesh_census/abi.py selftest
-  cross-architecture-abi:
+          python3 qualification/federated_mesh_census/loader.py selftest
+  guest-dependency-audit:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: ['7590', '3000']
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -33,19 +39,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils
-      - name: Compare exact public firmware components without retaining symbol text
+      - name: Read-only guest dependency audit
         run: |
           set -euo pipefail
           umask 077
           test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
           test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
-          mkdir -p "$RUNNER_TEMP/abi-facts"
-          python3 qualification/federated_mesh_census/abi.py "$RUNNER_TEMP/abi-facts/receipt.json" "$PWD/donor"
+          mkdir -p "$RUNNER_TEMP/loader-facts"
+          python3 qualification/federated_mesh_census/loader.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor"
       - name: Retain bounded fact-only receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cross-architecture-component-facts
-          path: ${{ runner.temp }}/abi-facts/receipt.json
+          name: guest-dependency-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/loader-facts/receipt.json
           retention-days: 7
           if-no-files-found: warn
