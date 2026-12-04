@@ -146,20 +146,31 @@ def retire(proc):
     return {"namespaceSupervisorVerified":True,"phases":phases,"launcherReaped":proc.poll() is not None,
             "remainingNamespaceProcesses":len(remaining),"allNamespaceChildrenRetired":not remaining}
 
-def observe(proc,root,qemu,guest,endpoints,duration):
+def observe(proc,root,qemu,guest,endpoints,duration,during=None):
     samples=[]
     started=time.monotonic()
     if namespace_children().get(proc.pid) is None and proc.poll() is None:raise ValueError("launcher outside namespace")
-    while time.monotonic()-started<duration and proc.poll() is None:
-        time.sleep(.2)
-        if proc.poll() is not None:break
-        if time.monotonic()-started>=.5:
-            samples.append(snapshot(root,qemu,guest,endpoints))
-    active=proc.poll() is None
-    retirement=retire(proc)
-    # Only the last two observations are used for stability, not the
-    # initialization samples where the emulator may still be starting.
-    return active,{"kernelSocketWitness":repeat_facts(samples[-2:]),"retirementWitness":retirement}
+    during_facts={"executed":False,"availabilityAdmitted":False}
+    active=False
+    try:
+        while time.monotonic()-started<duration and proc.poll() is None:
+            time.sleep(.2)
+            if proc.poll() is not None:break
+            if time.monotonic()-started>=.5:
+                samples.append(snapshot(root,qemu,guest,endpoints))
+                if during is not None and len(samples)>=2:
+                    from cohort_screen import availability
+                    if availability(samples[-2:]) and proc.poll() is None:
+                        prior=samples[-2:]
+                        during_facts=during()
+                        after=snapshot(root,qemu,guest,endpoints) if proc.poll() is None else None
+                        during_facts.update(executed=True,availabilityAdmitted=True,
+                            sameOwnershipAfter=bool(after and availability([prior[-1],after])))
+                        break
+        active=proc.poll() is None
+    finally:
+        retirement=retire(proc)
+    return active,{"kernelSocketWitness":repeat_facts(samples[-2:]),"retirementWitness":retirement,"duringObservation":during_facts}
 
 class Controls(unittest.TestCase):
     def test_table(self):

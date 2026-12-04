@@ -14,8 +14,9 @@ from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
 from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
 from inventory_screen import install_inventory,predecessor_audit
 from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts
-from tmp_screen import install_tmp,stock_alias,schedule,evaluate
-from kernel_witness import observe as observe_kernel
+from tmp_screen import install_tmp,stock_alias
+from cohort_screen import schedule,evaluate,consumer_facts
+from kernel_witness import observe as observe_kernel,namespace_children,retire
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 
 P=pathlib.Path
@@ -117,7 +118,7 @@ def bind_facts(raw,exe,expected):
             "consumerEndpointListenWitness":bool(valid and listens&expected),
             "endpointOwnerVerified":False,"serviceReadyVerified":False}
 
-def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=()):
+def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=None):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
     ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
@@ -131,7 +132,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=()):
         proc=subprocess.Popen(cmd,stdout=o,stderr=e,stdin=subprocess.DEVNULL,close_fds=True,start_new_session=True,
                               env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","HOME":"/"},preexec_fn=limits)
         if label=="provider":
-            running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION)
+            running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION,during)
         else:
             try:proc.wait(timeout=DURATION)
             except subprocess.TimeoutExpired:
@@ -153,7 +154,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=()):
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,runtime,tmp_present):
+def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
@@ -191,22 +192,35 @@ def helper(root,target,uid,gid,result,runtime,tmp_present):
             report["consumer"]=m
             if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
             if not ok:endpoints=set()
-            pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider",endpoints)
-            closure_audit=Audit(root,elf_identity(provider));closure_audit.closure(provider)
-            closure_paths=tuple(x for x in closure_audit.cache if x!=provider)
-            p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
-                     startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)},
-                     pidfileWitness=pidfile_facts(ph,QEMU_PATH,candidates),
-                     lineageWitness=lineage_facts(ph,QEMU_PATH,endpoints,candidates,root,provider,closure_paths))
-            report["provider"]=p
-            report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
+            if not ok or not endpoints:raise ValueError("baseline identity unavailable")
+            def repeat_consumer():
+                g2,h2,m2=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"consumer-repeat")
+                m2,e2=consumer_facts(g2,h2,m2,QEMU_PATH)
+                return {"repeatConsumer":m2,"sameDecodedEndpointSetAsBaseline":bool(e2 and e2==endpoints)}
+            if provider_present:
+                pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider",endpoints,repeat_consumer)
+                closure_audit=Audit(root,elf_identity(provider));closure_audit.closure(provider)
+                closure_paths=tuple(x for x in closure_audit.cache if x!=provider)
+                p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
+                         lineageWitness=lineage_facts(ph,QEMU_PATH,endpoints,candidates,root,provider,closure_paths))
+                report["provider"]=p
+                d=p["duringObservation"]
+                if not d["executed"] or not d["availabilityAdmitted"] or not d.get("sameOwnershipAfter") or not p["retirementWitness"]["allNamespaceChildrenRetired"] or p["traceAtByteLimit"]:
+                    raise ValueError("provider availability or retirement not witnessed")
+                report.update(repeatConsumer=d["repeatConsumer"],sameDecodedEndpointSetAsBaseline=d["sameDecodedEndpointSetAsBaseline"],availabilityAdmitted=True)
+            else:
+                if namespace_children():raise ValueError("unexpected baseline processes")
+                report.update(repeat_consumer(),availabilityAdmitted=True)
+                if namespace_children():raise ValueError("repeat consumer retirement incomplete")
+            c=report["repeatConsumer"]
+            report["status"]="OBSERVED_COHORT" if c["launcherReaped"] and not c["traceAtByteLimit"] else "PARTIAL_COHORT"
     except Exception as e:report["errorClass"]=type(e).__name__
     result.write_text(json.dumps(report,sort_keys=True)+"\n")
     return 0
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-kernel-witness/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-original-consumer-cohort/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -242,12 +256,12 @@ def main(target,out,donor):
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            r["design"]={"factor":"ORDINARY_VOLATILE_TMP_DIRECTORY","fixedRuntime":"PRESENT_RW","seed":91+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","predecessorExecuted":False,"passiveKernelWitness":True}
+            r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
             for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0"],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
@@ -259,11 +273,11 @@ def main(target,out,donor):
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            r["status"]="OBSERVED_PROVIDER_STARTUP" if all(x["observation"]["status"]=="OBSERVED_PROVIDER_STARTUP" for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
+            r["status"]="OBSERVED_COHORT" if all(x["observation"]["status"]=="OBSERVED_COHORT" for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
     print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
-    return 0 if r["status"]=="OBSERVED_PROVIDER_STARTUP" else 2
+    return 0 if r["status"]=="OBSERVED_COHORT" else 2
 
 class Controls(unittest.TestCase):
     def trace(self,result="0",endpoint="/synthetic/socket"):
@@ -297,5 +311,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1"))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
