@@ -1,0 +1,96 @@
+name: CRE GPU R84 FECS lifecycle and BPMP power observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r84-lifecycle-bpmp.yml'
+      - 'qualification/cre_gpu_r84_lifecycle/**'
+      - 'qualification/cre_gpu_r84_bpmp/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fecs-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2dd1a6f6abd3ac51bb3f539f3e6be5649d76290e
+          path: pinned-r82
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 61af6f0cb3bb72098d2ff15b6924c710254f523f
+          path: pinned-r83
+          persist-credentials: false
+      - name: Materialize exact original host routines and run lifecycle oracle
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-r82 rev-parse HEAD)" = 2dd1a6f6abd3ac51bb3f539f3e6be5649d76290e
+          test "$(git -C pinned-r83 rev-parse HEAD)" = 61af6f0cb3bb72098d2ff15b6924c710254f523f
+          root="$RUNNER_TEMP/r84-fecs"
+          mkdir -p "$root/evidence"
+          python3 -B qualification/cre_gpu_r84_lifecycle/materialize.py pinned-r82/qualification/cre_gpu_r82_interfaces/materialize.py "$root/input" 764b284854c31fba100ff5059d3de7a1474bdef8
+          sha256sum "$root/input/original.inc" > "$root/evidence/fragment-sha256.txt"
+          git rev-parse HEAD > "$root/evidence/executing-source.txt"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I "$root/input" qualification/cre_gpu_r84_lifecycle/lifecycle_test.c -o "$root/test"
+          "$root/test" | tee "$root/evidence/lifecycle.json"
+      - name: Reuse the exact existing trace guard for a separate subsequent synthetic transition
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r84-fecs"
+          python3 -B qualification/cre_gpu_r84_lifecycle/effect_join.py pinned-r83/qualification/cre_gpu_r83_fecs_trace/trace_guard.py "$root/evidence/lifecycle.json" "$root/evidence/join.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r84-fecs-lifecycle
+          path: ${{ runner.temp }}/r84-fecs/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  bpmp-readonly-native:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exact previously qualified public QEMU archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r84-bpmp/evidence"
+          curl --fail --silent --show-error --location --retry 1 --max-time 120 --max-filesize 8388608 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15339185789/zip" -o "$RUNNER_TEMP/r84-bpmp/qemu.zip"
+      - name: Assemble original bounded ARM7 read-only status witness
+        run: |
+          set -euo pipefail
+          if ! command -v arm-none-eabi-as; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends binutils-arm-none-eabi
+          fi
+          root="$RUNNER_TEMP/r84-bpmp"
+          { cat /etc/os-release; getconf GNU_LIBC_VERSION; uname -m; } | tee "$root/evidence/host-environment.txt"
+          arm-none-eabi-as -mcpu=arm7tdmi -o "$root/witness.o" qualification/cre_gpu_r84_bpmp/witness.S
+          arm-none-eabi-ld -Ttext=0x40010000 -nostdlib -e _start -o "$root/evidence/witness.elf" "$root/witness.o"
+          arm-none-eabi-objcopy -O binary "$root/evidence/witness.elf" "$root/evidence/witness.bin"
+          arm-none-eabi-objdump -d "$root/evidence/witness.elf" > "$root/evidence/disassembly.txt"
+          arm-none-eabi-readelf -h "$root/evidence/witness.elf" > "$root/evidence/elf-header.txt"
+          grep -q '40010000' "$root/evidence/elf-header.txt"
+          grep -Eq 'Machine:.*ARM' "$root/evidence/elf-header.txt"
+          sha256sum "$root/evidence/witness.bin" > "$root/evidence/witness-sha256.txt"
+          git rev-parse HEAD > "$root/evidence/executing-source.txt"
+      - name: Run read-only modeled PMC sensor differential and two negative arms
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r84-bpmp"
+          python3 -B qualification/cre_gpu_r84_bpmp/probe.py "$root/qemu.zip" "$root/evidence/witness.bin" "$root/evidence/native"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r84-bpmp-readonly
+          path: ${{ runner.temp }}/r84-bpmp/evidence/
+          retention-days: 7
+          if-no-files-found: warn
