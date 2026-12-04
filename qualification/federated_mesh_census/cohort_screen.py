@@ -44,8 +44,12 @@ def evaluate(rows):
         for r in group:
             o=r["observation"]
             c=o.get("repeatConsumer",{})
-            if o["status"]!="OBSERVED_COHORT" or not c.get("launcherReaped") or c.get("traceAtByteLimit"):
-                raise ValueError("incomplete consumer")
+            b=o.get("consumer",{})
+            if (r.get("namespaceExitCode")!=0 or o["status"]!="OBSERVED_COHORT"
+                    or o.get("availabilityAdmitted") is not True or o.get("sameDecodedEndpointSetAsBaseline") is not True
+                    or any(x.get("launcherReaped") is not True or x.get("traceAtByteLimit") is not False
+                           or x.get("orderedWitnessMatched") is not True for x in (b,c))):
+                raise ValueError("incomplete consumer or treatment witness")
             cells.append({"block":block,"providerPresent":r["providerPresent"],
                           "consumerExitCode":c["exitCode"],"consumerRunningAtObservation":c["runningAtObservation"],
                           "consumerConnectResults":c["hostConnectResults"],"orderedWitnessMatched":c["orderedWitnessMatched"],
@@ -73,11 +77,20 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ValueError):evaluate([])
         rows=[]
         for c in schedule("7590"):
-            rows.append({**c,"observation":{"status":"OBSERVED_COHORT","availabilityAdmitted":True,
+            rows.append({**c,"namespaceExitCode":0,"observation":{"status":"OBSERVED_COHORT","availabilityAdmitted":True,
+                "consumer":{"launcherReaped":True,"traceAtByteLimit":False,"orderedWitnessMatched":True},
                 "sameDecodedEndpointSetAsBaseline":True,"repeatConsumer":{"exitCode":1,"runningAtObservation":False,
                 "launcherReaped":True,"traceAtByteLimit":False,"hostConnectResults":{"ENOENT":16},"orderedWitnessMatched":True}}})
         self.assertEqual(len(evaluate(rows)["cells"]),4);self.assertFalse(evaluate(rows)["transactionVerified"])
-        rows[0]["observation"]["status"]="NOT_QUALIFIED"
-        with self.assertRaises(ValueError):evaluate(rows)
+        import copy
+        for field in ("status","availabilityAdmitted","sameDecodedEndpointSetAsBaseline"):
+            changed=copy.deepcopy(rows);changed[0]["observation"][field]=False
+            with self.assertRaises(ValueError):evaluate(changed)
+        for phase in ("consumer","repeatConsumer"):
+            for field in ("launcherReaped","traceAtByteLimit","orderedWitnessMatched"):
+                changed=copy.deepcopy(rows);changed[0]["observation"][phase][field]=not changed[0]["observation"][phase][field]
+                with self.assertRaises(ValueError):evaluate(changed)
+        changed=copy.deepcopy(rows);changed[0]["namespaceExitCode"]=1
+        with self.assertRaises(ValueError):evaluate(changed)
 
 if __name__=="__main__":unittest.main()

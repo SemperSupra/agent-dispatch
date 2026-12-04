@@ -18,6 +18,7 @@ from tmp_screen import install_tmp,stock_alias
 from cohort_screen import schedule,evaluate,consumer_facts
 from kernel_witness import observe as observe_kernel,namespace_children,retire
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
+from owner_reference import screen as reference_screen
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -154,7 +155,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present):
+def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode="cohort"):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
@@ -193,6 +194,15 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present):
             if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
             if not ok:endpoints=set()
             if not ok or not endpoints:raise ValueError("baseline identity unavailable")
+            if mode=="owner-reference":
+                if m["hostConnectResults"]!={"ENOENT":len(hs)} or namespace_children():
+                    raise ValueError("missing resource or retirement not witnessed")
+                report["referenceScreen"]=reference_screen(root,endpoints,mesh,provider,QEMU_PATH)
+                if namespace_children():raise ValueError("unexpected child")
+                report["status"]="OBSERVED_REFERENCE_SCREEN"
+                result.write_text(json.dumps(report,sort_keys=True)+"\n")
+                return 0
+            if mode!="cohort":raise ValueError("unsupported experiment mode")
             def repeat_consumer():
                 g2,h2,m2=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"consumer-repeat")
                 m2,e2=consumer_facts(g2,h2,m2,QEMU_PATH)
@@ -218,9 +228,10 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present):
     result.write_text(json.dumps(report,sort_keys=True)+"\n")
     return 0
 
-def main(target,out,donor):
+def main(target,out,donor,mode="cohort"):
+    if mode not in ("cohort","owner-reference"):raise ValueError("unsupported experiment mode")
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-original-consumer-cohort/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-original-consumer-cohort/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -257,27 +268,35 @@ def main(target,out,donor):
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
             r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
-            for n,cell in enumerate(schedule(target)):
+            cells=schedule(target)
+            if mode=="owner-reference":
+                r["design"]={"factor":"BOUNDED_STOCK_REFERENCE_SCREEN","freshNamespacePerTrial":True,
+                    "fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"originalConsumerBaseline":True,
+                    "providerLaunched":False,"predecessorExecuted":False,"repetitions":1}
+                cells=[{"block":1,"runtime":"PRESENT_RW","tmpPresent":True,"providerPresent":False}]
+            for n,cell in enumerate(cells):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0"],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0",mode],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
                 else:row["observation"]=json.loads(result.read_text())
                 r["replicates"].append(row)
-            stage="comparison";r["comparison"]=evaluate(r["replicates"])
+            stage="comparison"
+            if mode=="cohort":r["comparison"]=evaluate(r["replicates"])
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            r["status"]="OBSERVED_COHORT" if all(x["observation"]["status"]=="OBSERVED_COHORT" for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
+            expected="OBSERVED_REFERENCE_SCREEN" if mode=="owner-reference" else "OBSERVED_COHORT"
+            r["status"]=expected if all(x["observation"]["status"]==expected for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
     print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
-    return 0 if r["status"]=="OBSERVED_COHORT" else 2
+    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN") else 2
 
 class Controls(unittest.TestCase):
     def trace(self,result="0",endpoint="/synthetic/socket"):
@@ -311,5 +330,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1"))
-    else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1",sys.argv[10] if len(sys.argv)>10 else "cohort"))
+    else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3]),sys.argv[4] if len(sys.argv)>4 else "cohort"))
