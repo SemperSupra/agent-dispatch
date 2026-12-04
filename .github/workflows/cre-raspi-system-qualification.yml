@@ -1,4 +1,4 @@
-name: CRE protected Raspberry Pi SD reset epoch
+name: CRE protected Raspberry Pi SDHOST pending interrupt epoch
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -291,8 +291,8 @@ jobs:
               p=q=t=qf=tf=None
               with tempfile.TemporaryDirectory(prefix="sdhost-rdte-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
                   root=Path(root); original=root/"original.img"; img=root/"derivative.img"; lba=32
-                  snapshot=kind.startswith("snapshot-"); write=True; reset=kind.endswith("-reset")
-                  c.update(snapshot=snapshot,write_treatment=write,reset_treatment=reset,lba=lba)
+                  snapshot=True; write=False; reset=kind.endswith("-reset"); pending=kind.startswith("pending-")
+                  c.update(snapshot=snapshot,write_treatment=write,reset_treatment=reset,pending_treatment=pending,lba=lba)
                   with original.open("xb") as f:
                       f.truncate(8*1024*1024)
                       for n in (31,32,33):
@@ -312,7 +312,7 @@ jobs:
                   c["expected_disk_sha256"]=hashlib.sha256(expected_disk).hexdigest()
                   (E/(tag+".write-pattern.bin")).write_bytes(pattern)
                   qp,tp=root/"qmp",root/"qtest"
-                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block","-d","int","-D",str(E/(tag+".cpu-int.log"))]
+                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block","-trace","enable=bcm2835_ic_set_gpu_irq","-d","int","-D",str(E/(tag+".cpu-int.log"))]
                   argv += ["-drive",f"file={img},format=raw,if=sd,snapshot={'on' if snapshot else 'off'}"]
                   check(str(original) not in " ".join(argv),"original exposed to QEMU")
                   c["argv"]=argv; seq=0; ident=0; events=[]
@@ -413,6 +413,21 @@ jobs:
                       # Native source-pinned witnesses, not inferred from RESET acknowledgement.
                       def registers():
                           return {"gpio48_49":rd(G+0x10),"gpio50_53":rd(G+0x14),"sd_cmd":rd(SD),"sd_arg":rd(SD+4),"sd_hbct":rd(SD+0x3c),"sd_hblc":rd(SD+0x50)}
+                      IC=0x3f00b200; IRQ=1<<24; BUSY=0x400
+                      def irq_state():
+                          return {"status":rd(SD+0x20),"enable2":rd(IC+0x14),"pending2":rd(IC+8)}
+                      def busy_latch():
+                          # Select a real card from standby with the busy interrupt enabled.
+                          cmd(7,0,0x400)
+                          wr(IC+0x14,IRQ); wr(SD+0x38,0x400)
+                          cmd(7,rca,0x800)
+                          state=irq_state()
+                          check(state["status"]&BUSY and state["enable2"]&IRQ and state["pending2"]&IRQ,"busy latch / delivery gate not established")
+                          return state
+                      c["generated_irq"]=busy_latch()
+                      if not pending: wr(SD+0x20,BUSY)
+                      c["before_epoch_irq"]=irq_state()
+                      check(bool(c["before_epoch_irq"]["status"]&BUSY)==pending and bool(c["before_epoch_irq"]["pending2"]&IRQ)==pending and c["before_epoch_irq"]["enable2"]&IRQ,"pending/cleared treatment not established")
                       before_reset=registers()
                       c["before_epoch_registers"]=before_reset
                       check(before_reset["gpio48_49"]==((4<<24)|(4<<27)) and before_reset["gpio50_53"]==(4|(4<<3)|(4<<6)|(4<<9)),"initial routing witness")
@@ -436,6 +451,19 @@ jobs:
                       else:
                           check(after_reset==before_reset,"sham registers changed")
                       c["epoch_effect"]="RESET_OBSERVED" if reset else "SHAM_UNCHANGED"
+                      post=irq_state(); c["after_epoch_irq"]=post
+                      if reset:
+                          check(not(post["enable2"]&IRQ) and not(post["pending2"]&IRQ),"reset did not mask delivered pending")
+                      else:
+                          check(post==c["before_epoch_irq"],"sham changed IRQ state")
+                      # Differentiate source-latch retention from masked delivery; do not assume the outcome.
+                      wr(IC+0x14,IRQ); unmasked=irq_state(); c["reenabled_irq"]=unmasked
+                      check(unmasked["enable2"]&IRQ,"re-enable failed")
+                      check(not(unmasked["status"]&BUSY) and not(unmasked["pending2"]&IRQ) if not pending else True,"cleared control unexpectedly pending")
+                      c["retained_source_latch"]=bool(unmasked["status"]&BUSY)
+                      c["redelivered_pending"]=bool(unmasked["pending2"]&IRQ)
+                      wr(SD+0x20,BUSY); ack=irq_state(); c["acknowledged_irq"]=ack
+                      check(not(ack["status"]&BUSY) and not(ack["pending2"]&IRQ),"busy ack did not clear latch/delivery")
                       # Both arms use the identical reinitialization sequence.
                       ocr,rca=init_card()
                       after_epoch=b"".join(read_sector(n) for n in (31,32,33))
@@ -443,6 +471,10 @@ jobs:
                       c["after_epoch_sha256"]=hashlib.sha256(after_epoch).hexdigest()
                       check(after_epoch==live==expected,"same-process epoch storage mismatch")
                       c["epoch_media"]="MATCH"
+                      c["fresh_irq"]=busy_latch()
+                      wr(SD+0x20,BUSY); c["fresh_ack"]=irq_state()
+                      check(not(c["fresh_ack"]["status"]&BUSY) and not(c["fresh_ack"]["pending2"]&IRQ),"fresh busy ack failed")
+                      c["irq_recovery"]="MATCH"
                       check(qmp("query-status").get("running") is False,"unexpected CPU execution")
                       qmp("quit"); c["quit_ack"]=True; c["process_exit"]=p.wait(timeout=10)
                       check(c["process_exit"]==0,"process exit")
@@ -561,7 +593,7 @@ jobs:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           before=digest(B)
           scratch_preflight()
-          order=["snapshot-reset","snapshot-sham","direct-reset","direct-sham"]
+          order=["pending-reset","pending-sham","cleared-reset","cleared-sham"]
           cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
           result={"source_commit":os.environ["PIN"],"board":board,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
           (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
@@ -593,7 +625,7 @@ jobs:
           ARG TARGET
           ENV PIN=${PIN} BOARD=${BOARD} TARGET=${TARGET} RUNNER_TEMP=/work PYTHONDONTWRITEBYTECODE=1
           RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates build-essential ninja-build pkg-config python3-venv python3 libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev clang lld llvm && rm -rf /var/lib/apt/lists/*
-          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
+          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
           COPY fixture.S probe.py entry.sh /opt/
           RUN set -e; if [ "$TARGET" = arm ]; then triplet=armv7a-none-eabi; addr=0x8000; else triplet=aarch64-none-elf; addr=0x80000; fi; clang --target="$triplet" -c /opt/fixture.S -o /opt/fixture.o; ld.lld -Ttext="$addr" --entry=_start --build-id=none /opt/fixture.o -o /opt/fixture.elf; llvm-objcopy -O binary --only-section=.text /opt/fixture.elf /opt/fixture.bin; test "$(stat -c%s /opt/fixture.bin)" -le 16384; llvm-objdump -d /opt/fixture.elf > /opt/fixture.disasm; python3 -m py_compile /opt/probe.py; chmod 755 /opt/entry.sh
           USER 65534:65534
@@ -625,7 +657,7 @@ jobs:
           tag=os.environ["CRE_IMAGE"]
           name="cre-raspi-"+uuid.uuid4().hex
           key=uuid.uuid4().hex
-          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused QEMU SDHOST reset epoch; no guest OS or private workbench","checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
+          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused QEMU SDHOST pending interrupt reset epoch; no guest OS or private workbench","checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
           cid=None
           try:
               for p,want in [("qualification/cre/retirement.py","5a9b18602d166d548ae572328d18088312cf5615"),("qualification/cre/oci_resources/static_resources.py","2d68ec9b40a554ca30ecbeb5e810c6406cb47bde")]:
@@ -663,13 +695,13 @@ jobs:
               require(not terminal["Running"] and not terminal["OOMKilled"] and terminal["ExitCode"]==rc,"provider terminal")
               if (E/"result.json").is_file():
                   result=json.loads((E/"result.json").read_text())
-                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"media":c.get("outcome_media"),"persistence":c.get("outcome_persistence"),"epoch_effect":c.get("epoch_effect"),"epoch_media":c.get("epoch_media"),"error":c.get("error")} for c in result["cases"]]
+                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"media":c.get("outcome_media"),"persistence":c.get("outcome_persistence"),"epoch_effect":c.get("epoch_effect"),"epoch_media":c.get("epoch_media"),"irq_recovery":c.get("irq_recovery"),"retained_source_latch":c.get("retained_source_latch"),"redelivered_pending":c.get("redelivered_pending"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
               if (E/"scratch-preflight.json").is_file():
                   r["scratch_preflight"]=json.loads((E/"scratch-preflight.json").read_text())
               require(rc==0,"native fixture nonzero")
               require(r.get("scratch_preflight",{}).get("outcome")=="MATCH","scratch preflight incomplete")
-              require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" and c["epoch_media"]=="MATCH" for c in r["native_cases"]),"storage epoch cases")
+              require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" and c["epoch_media"]=="MATCH" and c["irq_recovery"]=="MATCH" for c in r["native_cases"]),"IRQ epoch cases")
               r["outcome"]="MATCH"
           except Exception as e:
               r["error"]=type(e).__name__+": "+str(e)
