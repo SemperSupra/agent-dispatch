@@ -6,7 +6,7 @@ IPC/UTS namespaces, no root or capabilities in target. No credentials, enrollmen
 network access outside loopback, service mutations or raw trace publication.
 A guest syscall or library open is not proof of main(), service readiness or Mesh.
 """
-import collections,ctypes,json,os,pathlib,re,resource,shutil,signal,stat,subprocess,sys,tempfile,time,unittest
+import collections,ctypes,json,os,pathlib,random,re,resource,shutil,signal,stat,subprocess,sys,tempfile,time,unittest
 from census import TARGETS,extract,digest
 from abi import PINS,metadata
 from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_matches,interpreter,unit_facts,guest_name
@@ -19,8 +19,20 @@ CALLS={"open","openat","close","mmap","mmap2","munmap","mprotect","socket","sock
 LINE=re.compile(r'^\s*\d+\s+([a-zA-Z0-9_]+)\((.*)\)\s+=\s+(-?\d+)(?:\s|$)')
 OPEN_PATH=re.compile(r'^(?:[^,]+,\s*)?"(/[^"\\]{1,2048})"\s*,')
 
+FAMILY=re.compile(r"\b(?:AF|PF)_(UNIX|LOCAL|INET6|INET|NETLINK|PACKET|UNSPEC)\b")
+ERRNO=re.compile(r"\berrno=(\d{1,4})\b")
+def family(args):
+    # Socket creation first argument or explicit sockaddr family only.
+    m=FAMILY.fullmatch(args.split(",",1)[0].strip())
+    if not m:
+        m=re.search(r"\bsa_family\s*=\s*((?:AF|PF)_(?:UNIX|LOCAL|INET6|INET|NETLINK|PACKET|UNSPEC))\b",args)
+        if m:m=FAMILY.fullmatch(m[1])
+    if not m:return "UNKNOWN"
+    return "UNIX" if m[1]=="LOCAL" else m[1]
+
 def trace_facts(raw,root,idx):
     calls=collections.Counter();errors=collections.Counter();opens=set();lines=0
+    socket_families=collections.Counter();connect_families=collections.Counter();connect_errno=collections.Counter()
     for line in raw.splitlines():
         m=LINE.match(line)
         if not m:continue
@@ -28,6 +40,12 @@ def trace_facts(raw,root,idx):
         if name in CALLS:
             calls[name]+=1
             if int(value)<0:errors[name]+=1
+        if name=="socket":socket_families[family(args)]+=1
+        if name=="connect":
+            connect_families[family(args)]+=1
+            if int(value)<0:
+                e=ERRNO.search(line[m.end(3):])
+                connect_errno[e[1] if e else "UNKNOWN"]+=1
         if name in ("open","openat") and int(value)>=0:
             p=OPEN_PATH.match(args)
             if p is None:continue
@@ -46,7 +64,9 @@ def trace_facts(raw,root,idx):
            "ILLEGAL_INSTRUCTION" if "illegal instruction" in low else
            "TARGET_SIGNAL" if "uncaught target signal" in low else "NONE_CLASSIFIED")
     return {"guestSyscallLines":lines,"selectedCalls":dict(calls),"negativeReturnCounts":dict(errors),
-            "exactComponentSuccessfulOpens":sorted(opens),"stderrClass":error}
+            "exactComponentSuccessfulOpens":sorted(opens),"stderrClass":error,
+            "socketFamilyCounts":dict(socket_families),"connectExplicitFamilyCounts":dict(connect_families),
+            "connectNegativeErrnoCounts":dict(connect_errno)}
 
 def command(argv,timeout=15):
     result=subprocess.run(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=True)
@@ -95,11 +115,12 @@ def drop_and_chroot(root,uid,gid,last_cap):
     resource.setrlimit(resource.RLIMIT_CPU,(8,8))
     resource.setrlimit(resource.RLIMIT_NOFILE,(128,128))
 
-def observe_process(root,uid,gid,cpu,argv,idx,scratch,label,last_cap):
+def observe_process(root,uid,gid,cpu,argv,idx,scratch,label,last_cap,traced=True):
     out=scratch/(label+".out");err=scratch/(label+".err")
     running=False;retired=False;pid=None
+    started=time.monotonic()
     with out.open("wb") as o,err.open("wb") as e:
-        proc=subprocess.Popen([QEMU_PATH,"-cpu",cpu,"-strace",*argv],stdout=o,stderr=e,
+        proc=subprocess.Popen([QEMU_PATH,"-cpu",cpu,*(["-strace"] if traced else []),*argv],stdout=o,stderr=e,
             env={"PATH":"/bin:/usr/bin","HOME":"/","LANG":"C","LC_ALL":"C","QEMU_LD_PREFIX":"/"},
             stdin=subprocess.DEVNULL,close_fds=True,start_new_session=True,
             preexec_fn=lambda:drop_and_chroot(root,uid,gid,last_cap))
@@ -116,15 +137,16 @@ def observe_process(root,uid,gid,cpu,argv,idx,scratch,label,last_cap):
                 except ProcessLookupError:pass
                 proc.wait(timeout=2)
         retired=proc.poll() is not None
-    facts=trace_facts(err.read_bytes()[:MAX_TRACE].decode("utf-8","replace"),root,idx)
-    facts.update(exitCode=proc.returncode,runningAtObservation=running,launcherReaped=retired,
+    facts=trace_facts(err.read_bytes()[:MAX_TRACE].decode("utf-8","replace"),root,idx) if traced else {}
+    facts.update(traced=traced,elapsedMilliseconds=round((time.monotonic()-started)*1000),
+                 exitCode=proc.returncode,runningAtObservation=running,launcherReaped=retired,
                  guestIdentityNonroot=True,noNewPrivileges=True,capabilityBoundingSetEmpty=True,
                  stdoutBytes=out.stat().st_size,stderrBytes=err.stat().st_size,
                  traceAtByteLimit=err.stat().st_size>=MAX_TRACE)
     out.unlink();err.unlink()
     return facts
 
-def helper(root,target,uid,gid,result):
+def helper(root,target,uid,gid,result,traced):
     idx=0 if target=="7590" else 1
     report={"scope":"BOUNDED_QEMU_USER_STARTUP_ONLY","nativeMesh":False,
             "serviceReadyVerified":False,"creLiveAdapterVerified":False,"status":"NOT_QUALIFIED"}
@@ -143,24 +165,46 @@ def helper(root,target,uid,gid,result):
         report.update(prepare_mounts(root))
         with tempfile.TemporaryDirectory(prefix="native-trace-") as d:
             scratch=P(d)
-            ctl=observe_process(root,uid,gid,cpu,["/bin/busybox","true"],idx,scratch,"control",last_cap)
+            ctl=observe_process(root,uid,gid,cpu,["/bin/busybox","true"],idx,scratch,"control",last_cap,traced)
             report["shippedControl"]=ctl
-            if ctl["exitCode"]!=0 or not ctl["launcherReaped"] or not ctl["guestSyscallLines"]:
+            if ctl["exitCode"]!=0 or not ctl["launcherReaped"] or (traced and not ctl["guestSyscallLines"]):
                 report["status"]="SHIPPED_CONTROL_REFUSED"
             else:
-                report["meshdAttempts"]=[]
-                for i in range(2):
-                    report["meshdAttempts"].append(observe_process(root,uid,gid,cpu,[guest_name(root,mesh)],idx,scratch,"meshd-"+str(i),last_cap))
-                report["status"]="OBSERVED_QEMU_STARTUP" if all(r["guestSyscallLines"]>0 and r["launcherReaped"] for r in report["meshdAttempts"]) else "PARTIAL_STARTUP_OBSERVATION"
+                trial=observe_process(root,uid,gid,cpu,[guest_name(root,mesh)],idx,scratch,"meshd",last_cap,traced)
+                report["meshdAttempt"]=trial
+                report["status"]="OBSERVED_QEMU_STARTUP" if trial["launcherReaped"] and (not traced or trial["guestSyscallLines"]>0) else "PARTIAL_STARTUP_OBSERVATION"
     except Exception as e:
         report["errorClass"]=type(e).__name__
     result.write_text(json.dumps(report,sort_keys=True)+"\n")
     return 0
 
+SEED=84
+def schedule(target):
+    rng=random.Random(SEED+int(target))
+    rows=[]
+    for block in (1,2):
+        levels=[False,True];rng.shuffle(levels)
+        rows.extend({"block":block,"traced":level} for level in levels)
+    return rows
+
+def compare_trials(rows):
+    if len(rows)!=4 or {r["block"] for r in rows}!={1,2}:raise ValueError("DOE cardinality")
+    pairs=[]
+    for block in (1,2):
+        cells=[r for r in rows if r["block"]==block]
+        if len(cells)!=2 or {r["traced"] for r in cells}!={False,True}:raise ValueError("DOE imbalance")
+        if any(r["observation"]["status"]!="OBSERVED_QEMU_STARTUP" for r in cells):raise ValueError("DOE incomplete")
+        a,b=(next(r["observation"]["meshdAttempt"] for r in cells if r["traced"]==x) for x in (False,True))
+        pairs.append({"block":block,"sameExitCode":a["exitCode"]==b["exitCode"],
+                      "sameRunningAtObservation":a["runningAtObservation"]==b["runningAtObservation"],
+                      "traceMinusUntracedMilliseconds":b["elapsedMilliseconds"]-a["elapsedMilliseconds"]})
+    return {"pairs":pairs,"sameCoarseOutcomes":all(p["sameExitCode"] and p["sameRunningAtObservation"] for p in pairs),
+            "claim":"COARSE_OUTCOME_COMPARISON_ONLY"}
+
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target]
     idx=0 if target=="7590" else 1
-    report={"schema":"public.mesh-qemu-startup/v1","target":target,"version":version,"sourceClass":source,
+    report={"schema":"public.mesh-qemu-observer-doe/v1","target":target,"version":version,"sourceClass":source,
             "status":"NOT_QUALIFIED","nativeMesh":False,"creLiveAdapterVerified":False,"privateCustody":False,
             "signatureVerified":False,"physicalDeviceAccess":False,"serviceReadyVerified":False}
     try:
@@ -188,22 +232,29 @@ def main(target,out,donor):
             q=root/QEMU_PATH.lstrip("/")
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
-            result=tmp/"namespace.json"
-            cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child",
-               "--mount","--propagation","private","--mount-proc","--ipc","--uts",sys.executable,
-               str(P(__file__).resolve()),"namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result)],
-               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
-            report["namespaceExitCode"]=cp.returncode
-            if cp.returncode or not result.is_file():raise ValueError("namespace failed")
-            report["observation"]=json.loads(result.read_text())
+            report["design"]={"factor":"QEMU_STRACE","seed":SEED+int(target),"freshNamespacePerTrial":True,"replicatesPerLevel":2}
+            report["trials"]=[]
+            for n,cell in enumerate(schedule(target)):
+                result=tmp/("namespace-"+str(n)+".json")
+                cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child",
+                   "--mount","--propagation","private","--mount-proc","--ipc","--uts",sys.executable,
+                   str(P(__file__).resolve()),"namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),"1" if cell["traced"] else "0"],
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
+                row={**cell,"namespaceExitCode":cp.returncode}
+                if cp.returncode or not result.is_file():
+                    row["observation"]={"status":"NAMESPACE_REFUSED"}
+                else:row["observation"]=json.loads(result.read_text())
+                report["trials"].append(row)
+                if cp.returncode or not result.is_file():break
+            report["comparison"]=compare_trials(report["trials"])
             report["stockImageUnchanged"]=digest(image)==pin
             report["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             if not report["stockImageUnchanged"] or not report["selectedComponentsUnchanged"]:raise ValueError("stock drift")
-            report["status"]=report["observation"]["status"]
+            report["status"]="OBSERVED_QEMU_DOE"
     except Exception as e:report["errorClass"]=type(e).__name__
     out.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
     print("QEMU_MESH_RECEIPT",json.dumps(report,sort_keys=True),flush=True)
-    return 0 if report["status"]=="OBSERVED_QEMU_STARTUP" else 2
+    return 0 if report["status"]=="OBSERVED_QEMU_DOE" else 2
 
 class Controls(unittest.TestCase):
     def test_trace_counts_and_nonpublication(self):
@@ -224,8 +275,26 @@ class Controls(unittest.TestCase):
             with self.assertRaises(ValueError):regular_dir(root/"link")
     def test_root_target_refused(self):
         with self.assertRaises(ValueError):drop_and_chroot(P("/"),0,0,0)
+    def test_errno_and_family_closed_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw='123 socket(PF_LOCAL,SOCK_STREAM,0) = 3\n123 connect(3,{sa_family=AF_UNIX,secret="/synthetic"},110) = -1 errno=2 (missing)\n123 connect(3,0x1234,110) = -1 errno=146 (refused)\n123 connect(3,0x1234,110) = -1\n'
+            r=trace_facts(raw,P(d),0)
+            self.assertEqual(r["socketFamilyCounts"],{"UNIX":1})
+            self.assertEqual(r["connectExplicitFamilyCounts"],{"UNIX":1,"UNKNOWN":2})
+            self.assertEqual(r["connectNegativeErrnoCounts"],{"2":1,"146":1,"UNKNOWN":1})
+            self.assertNotIn("synthetic",json.dumps(r))
+    def test_block_schedule(self):
+        for target in ("7590","3000"):
+            a=schedule(target);self.assertEqual(a,schedule(target));self.assertEqual(len(a),4)
+            for block in (1,2):self.assertEqual({r["traced"] for r in a if r["block"]==block},{True,False})
+    def test_doe_comparison_and_failure(self):
+        def row(block,level,code,ms):
+            return {"block":block,"traced":level,"observation":{"status":"OBSERVED_QEMU_STARTUP","meshdAttempt":{"exitCode":code,"runningAtObservation":False,"elapsedMilliseconds":ms}}}
+        rows=[row(1,False,1,1),row(1,True,1,3),row(2,False,1,5),row(2,True,2,6)]
+        r=compare_trials(rows);self.assertFalse(r["sameCoarseOutcomes"]);self.assertEqual(r["pairs"][0]["traceMinusUntracedMilliseconds"],2)
+        with self.assertRaises(ValueError):compare_trials(rows[:-1])
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6])))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
