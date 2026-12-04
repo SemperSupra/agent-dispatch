@@ -1,0 +1,490 @@
+name: ARM64 TLMM control GCC dependencies and Linux timer R27
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-tlmm-gcc-linux-timer-r27.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gcc-dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Materialize exact isolated GCC configuration and compiled tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15786673072/zip" -o captured.zip
+          echo '2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35  captured.zip' | sha256sum -c
+          unzip -q captured.zip kernel.config compat.patch composed.dtb candidate.pl011 vendor-probe.py -d out
+          echo '8e9c1dc20b5f780fb1b398535ac8bfdb90834cc85aa054dcca0bc48ac6b43d05  out/kernel.config' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+      - name: Resolve actual clock and regulator phandles and native evidence
+        run: |
+          set -euo pipefail
+          cat > out/census.py <<'PY'
+          import json,pathlib,re,hashlib
+          o=pathlib.Path('out')
+          ns={}
+          # Reuse the exact captured parser without executing its boot harness.
+          exec((o/'vendor-probe.py').read_text().split("base=parse(")[0],ns)
+          n=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          ph={}
+          for node,v in n.items():
+              for k in ('phandle','linux,phandle'):
+                  if k in v:
+                      h,=cells(v[k]);assert h not in ph or ph[h]==node
+                      ph[h]=node
+          def strings(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          def desc(p):
+              d=n[p]
+              return {'node':p,'compatible':strings(d.get('compatible',b'')),'status':strings(d.get('status',b'')),'reg':cells(d.get('reg',b''))}
+          root='/soc/clock-controller@100000';g=n[root]
+          assert strings(g['compatible'])[0]=='qcom,anorak-gcc'
+          clocknames=strings(g['clock-names']);a=cells(g['clocks']);i=0;clocks=[]
+          while i<len(a):
+              p=ph[a[i]];i+=1;k,=cells(n[p]['#clock-cells'])
+              clocks.append(dict(desc(p),name=clocknames[len(clocks)],args=a[i:i+k]));i+=k
+          assert len(clocks)==len(clocknames)==10
+          supplies=[]
+          for k,v in sorted(g.items()):
+              if k.endswith('-supply'):
+                  p=ph[cells(v)[0]];parent=p.rsplit('/',1)[0]
+                  supplies.append({'property':k,'regulator':desc(p),'provider':desc(parent),'resource':strings(n[parent].get('qcom,resource-name',b''))})
+          assert len(supplies)==2 and all('qcom,rpmh-arc-regulator' in x['provider']['compatible'] for x in supplies)
+          assert clocks[0]['name']=='bi_tcxo' and 'qcom,anorak-rpmh-clk' in clocks[0]['compatible']
+          rsc=desc('/soc/rsc@17a00000')
+          assert rsc['compatible']==['qcom,rpmh-rsc']
+          for file,needle in [('drivers/regulator/Makefile','obj-$(CONFIG_REGULATOR_RPMH) += rpmh-regulator.o'),('drivers/regulator/rpmh-regulator.c','qcom,rpmh-arc-regulator'),('drivers/clk/qcom/clk-rpmh.c','qcom,anorak-rpmh-clk')]:
+              assert needle in pathlib.Path('upstream',file).read_text(),file
+          log=(o/'candidate.pl011').read_text(errors='replace')
+          witness=[l for l in log.splitlines() if 'RDTE_R24_WAIT name=100000.clock-controller' in l or 'RDTE_R24_DEVICE name=100000.clock-controller' in l or 'RDTE_R24_LINK_COUNT name=100000.clock-controller' in l]
+          assert any('value=1' in l for l in witness)
+          (o/'gcc-dependencies.json').write_text(json.dumps({'clock_controller':desc(root),'clocks':clocks,'supplies':supplies,'rsc':rsc,'prior_native_supplier_witness':witness,'scope':'compiled DT and matched public driver source; actual first missing supplier not yet experimentally isolated'},indent=2)+'\n')
+          print(json.dumps({'clock_count':len(clocks),'supplies':supplies,'native_witness':witness}),flush=True)
+          PY
+          python3 out/census.py
+      - name: Resolve isolated RPMh dependency configuration factors
+        run: |
+          set -euo pipefail
+          cat > out/config.py <<'PY'
+          import hashlib,json,pathlib,re,subprocess
+          o=pathlib.Path('out')
+          def parse(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k[7:]]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1][7:]]='n'
+              return d
+          base=parse(o/'kernel.config')
+          factors={'control':[],'rpmh-clock-only':['QCOM_CLK_RPMH'],'arc-only':['REGULATOR_RPMH'],'transport':['QCOM_RPMH','QCOM_COMMAND_DB'],'clock-chain':['QCOM_RPMH','QCOM_COMMAND_DB','QCOM_CLK_RPMH'],'arc-chain':['QCOM_RPMH','QCOM_COMMAND_DB','REGULATOR_RPMH'],'combined':['QCOM_RPMH','QCOM_COMMAND_DB','QCOM_CLK_RPMH','REGULATOR_RPMH']}
+          keys=['SXR_GCC_ANORAK','QCOM_RPMH','QCOM_COMMAND_DB','QCOM_CLK_RPMH','REGULATOR_RPMH','REGULATOR_QCOM_RPMH','QCOM_RPMHPD']
+          protected=['SXR_GCC_ANORAK','MSM_GENI_SE','SERIAL_MSM_GENI','QCOM_PDC','SPMI_MSM_PMIC_ARB','ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT','QCOM_SCM']
+          rows=[]
+          for name,request in factors.items():
+              p=pathlib.Path('upstream/.config');p.write_bytes((o/'kernel.config').read_bytes())
+              for k in request:subprocess.run(['upstream/scripts/config','--file',str(p),'-e',k],check=True)
+              with (o/(name+'.log')).open('wb') as f:
+                  subprocess.run(['make','-C','upstream','ARCH=arm64','LLVM=1','LLVM_IAS=1','CROSS_COMPILE=aarch64-linux-gnu-','REAL_CC=clang','KCFLAGS=-D__ANDROID_COMMON_KERNEL__','olddefconfig'],stdout=f,stderr=subprocess.STDOUT,check=True)
+              dest=o/(name+'.config');dest.write_bytes(p.read_bytes());d=parse(dest)
+              delta=[{'symbol':k,'before':base.get(k),'after':d.get(k)} for k in sorted(base.keys()|d.keys()) if base.get(k)!=d.get(k)]
+              row={'case':name,'requested':request,'resolved':{k:d.get(k) for k in keys},'unmet':[k for k in request if d.get(k)!='y'],'delta':delta,'protected_changes':[k for k in protected if d.get(k)!=base.get(k)],'sha256':hashlib.sha256(dest.read_bytes()).hexdigest()}
+              rows.append(row);print(json.dumps(row),flush=True)
+              (o/'gcc-config-matrix.json').write_text(json.dumps({'cases':rows,'scope':'configuration preflight only; no provider bind or runtime success'},indent=2)+'\n')
+          assert rows[0]['delta']==[] and not any(r['protected_changes'] for r in rows),rows
+          assert not rows[-1]['unmet'],rows[-1]
+          PY
+          python3 out/config.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-gcc-dependency-r27
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  linux-timer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Materialize exact diagnostic Linux and timer candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15785309033 timer.zip
+          fetch 15786673072 provider.zip
+          fetch 15570267106 vendor.zip
+          echo '17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b  timer.zip' | sha256sum -c
+          echo '2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35  provider.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '0316942605931c5cdd758a2aca9d065096911497c2ce0be706e0211af50db7d3  out/probe-initramfs.cpio.gz' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Replay Linux physical and virtual timer selection
+        run: |
+          set -euo pipefail
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          b="cases=[('physical-control','vendor.kernel','console-only.dtb','on'),('virtual','vendor.kernel','console-only.dtb','on'),('virtual-repeat','vendor.kernel','console-only.dtb','on')]"
+          anchor="    sock=pathlib.Path(name+'.sock')"
+          extra="    env['RDTE_EUREKA_PCI_REMAP']='1'\n    env.pop('RDTE_EUREKA_MTIMER_VIRTUAL',None)\n    if name.startswith('virtual'):env['RDTE_EUREKA_MTIMER_VIRTUAL']='1'\n"
+          assert s.count(a)==s.count(anchor)==1
+          t=s.replace(a,b).replace(anchor,extra+anchor)
+          assert t.replace(b,a).replace(extra+anchor,anchor)==s
+          p.write_text(t)
+          PY
+          python3 out/vendor-probe.py
+          python3 - <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');rows=[]
+          for c in json.loads((o/'vendor-probe-results.json').read_text())['cases']:
+              name=c['name'];lines=(o/(name+'.pl011')).read_text(errors='replace').splitlines()+(o/(name+'.geni')).read_text(errors='replace').splitlines()
+              modes=sorted(set(re.findall(r'cp15 and mmio timer\(s\) running at 19\.20MHz \((phys|virt)/(phys|virt)\)', '\n'.join(lines))))
+              expect='virt' if name.startswith('virtual') else 'phys'
+              rows.append({'case':name,'modes':modes,'expected_mmio':expect,'boot':c['boot_pass'],'selection_observed':any(m[1]==expect for m in modes)})
+          (o/'linux-timer-selection.json').write_text(json.dumps({'cases':rows,'scope':'actual Linux boot and reported frame selection; not stock or physical timer fidelity'},indent=2)+'\n')
+          print(json.dumps(rows),flush=True)
+          assert all(r['boot'] and r['selection_observed'] for r in rows),rows
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-linux-timer-r27
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
+  tlmm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Verify source-derived regular GPIO layout and exact prior candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15785309033 timer.zip
+          fetch 15787585800 pinctrl.zip
+          fetch 15570267106 vendor.zip
+          echo '17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b  timer.zip' | sha256sum -c
+          echo '621e636228d5bf8c974a449bcaef50cc2d5a39349bc969ce5ce4192d99d2abde  pinctrl.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          unzip -q timer.zip virtual-candidate.patch -d out
+          unzip -q pinctrl.zip candidate.kernel composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          echo '4052943008bd4e762f77a6dc09cc93519eba1054fa2dabcb151120cbc152787e  out/virtual-candidate.patch' | sha256sum -c
+          echo '878251c70c960f27fd680ede1afbb32119681923dddfd194eae63093ebfcb968  out/candidate.kernel' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/pinctrl/qcom/pinctrl-anorak.h -o out/pinctrl-anorak.h
+          test "$(git hash-object out/pinctrl-anorak.h)" = e3f6256dc699eaada051a4fb87a00812358492f1
+          python3 - <<'PY'
+          import pathlib,re,json
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          n=ns['parse'](o/'composed.dtb');d=n['/soc/pinctrl@f000000']
+          assert ns['cells'](d['reg'])==[0xf000000,0x1000000]
+          reserved=ns['cells'](d['qcom,gpios-reserved'])
+          assert reserved==[3,5,14,43,54,55,115,136],reserved
+          s=(o/'pinctrl-anorak.h').read_text()
+          groups=[(int(a),int(b)) for a,b in re.findall(r'\[(\d+)\]\s*=\s*PINGROUP\((\d+),',s)]
+          assert groups==[(i,i) for i in range(224)]
+          assert re.search(r'\[224\]\s*=\s*UFS_RESET\(ufs_reset,\s*0x1ee000\)',s)
+          for x in ('#define REG_BASE 0x100000','#define REG_SIZE 0x1000','.oe_bit = 9','.out_bit = 1','.in_bit = 0'):assert x in s,x
+          (o/'tlmm-source-layout.json').write_text(json.dumps({'base':0xf000000,'aperture':0x1000000,'regular_groups':224,'offset':0x100000,'stride':0x1000,'reserved':reserved,'ufs_offset':0x1ee000,'scope':'synthetic regular GPIO control/output latch only; unsupported groups, IRQ, wake, UFS, pin electrical behavior excluded'},indent=2)+'\n')
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu apply --check ../out/virtual-candidate.patch
+          git -C qemu apply ../out/virtual-candidate.patch
+          git -C qemu add -N include/hw/arm/rdte-counter.h
+      - name: Add bounded opt-in regular GPIO model with collision guard
+        run: |
+          set -euo pipefail
+          cat > out/tlmm.inc <<'EOF'
+          /* Original bounded diagnostic model, not an electrical GPIO or IRQ controller. */
+          #define TYPE_RDTE_TLMM "rdte-tlmm"
+          #define RDTE_TLMM_PINS 224
+          typedef struct RDTETLMM {
+              SysBusDevice parent_obj;
+              MemoryRegion mmio;
+              uint32_t ctl[RDTE_TLMM_PINS], io[RDTE_TLMM_PINS];
+          } RDTETLMM;
+          static bool rdte_tlmm_reserved(unsigned pin)
+          {
+              switch (pin) {
+              case 3: case 5: case 14: case 43: case 54: case 55: case 115: case 136:
+                  return true;
+              default: return false;
+              }
+          }
+          static bool rdte_tlmm_decode(hwaddr off, unsigned *pin, unsigned *reg)
+          {
+              if (off < 0x100000 || off >= 0x100000 + RDTE_TLMM_PINS * 0x1000) {
+                  return false;
+              }
+              *pin = (off - 0x100000) / 0x1000;
+              *reg = off & 0xfff;
+              return *reg == 0 || *reg == 4;
+          }
+          static MemTxResult rdte_tlmm_bad(hwaddr off, const char *why)
+          {
+              qemu_log_mask(LOG_GUEST_ERROR, "rdte-tlmm: %s at 0x%" HWADDR_PRIx "\n", why, off);
+              return MEMTX_ERROR;
+          }
+          static MemTxResult rdte_tlmm_read(void *opaque, hwaddr off, uint64_t *val,
+                                            unsigned size, MemTxAttrs attrs)
+          {
+              RDTETLMM *s = opaque;
+              unsigned pin, reg;
+              if (!rdte_tlmm_decode(off, &pin, &reg)) {
+                  return rdte_tlmm_bad(off, "unsupported read");
+              }
+              /* Synthetic input=0, no electrical feedback or external level. */
+              *val = reg ? s->io[pin] : s->ctl[pin];
+              return MEMTX_OK;
+          }
+          static MemTxResult rdte_tlmm_write(void *opaque, hwaddr off, uint64_t val,
+                                             unsigned size, MemTxAttrs attrs)
+          {
+              RDTETLMM *s = opaque;
+              unsigned pin, reg;
+              if (!rdte_tlmm_decode(off, &pin, &reg)) {
+                  return rdte_tlmm_bad(off, "unsupported write");
+              }
+              if (rdte_tlmm_reserved(pin)) {
+                  return rdte_tlmm_bad(off, "reserved write");
+              }
+              if (reg) {
+                  s->io[pin] = val & 2;
+              } else {
+                  /* pull[1:0], mux[5:2], drive[8:6], OE[9]; EGPIO absent. */
+                  s->ctl[pin] = val & 0x3ff;
+              }
+              return MEMTX_OK;
+          }
+          static const MemoryRegionOps rdte_tlmm_ops = {
+              .read_with_attrs = rdte_tlmm_read,
+              .write_with_attrs = rdte_tlmm_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static void rdte_tlmm_reset(Object *obj, ResetType type)
+          {
+              RDTETLMM *s = (RDTETLMM *)obj;
+              memset(s->ctl, 0, sizeof(s->ctl));
+              memset(s->io, 0, sizeof(s->io));
+          }
+          static void rdte_tlmm_init(Object *obj)
+          {
+              RDTETLMM *s = (RDTETLMM *)obj;
+              memory_region_init_io(&s->mmio, obj, &rdte_tlmm_ops, s,
+                                    "rdte-tlmm-regular-gpio", 0x1000000);
+              sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+          }
+          static void rdte_tlmm_class_init(ObjectClass *oc, void *data)
+          {
+              DEVICE_CLASS(oc)->user_creatable = false;
+              RESETTABLE_CLASS(oc)->phases.enter = rdte_tlmm_reset;
+          }
+          static const TypeInfo rdte_tlmm_info = {
+              .name = TYPE_RDTE_TLMM, .parent = TYPE_SYS_BUS_DEVICE,
+              .instance_size = sizeof(RDTETLMM), .instance_init = rdte_tlmm_init,
+              .class_init = rdte_tlmm_class_init,
+          };
+          static void rdte_tlmm_register(void) { type_register_static(&rdte_tlmm_info); }
+          type_init(rdte_tlmm_register);
+          static void rdte_create_tlmm(VirtMachineState *vms, MemoryRegion *sysmem)
+          {
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_TLMM"), "1") != 0) {
+                  return;
+              }
+              if (!tcg_enabled() || vms->secure ||
+                  g_strcmp0(g_getenv("RDTE_EUREKA_GIC"), "1") != 0 ||
+                  g_strcmp0(g_getenv("RDTE_EUREKA_SPMI"), "1") != 0) {
+                  error_report("RDTE TLMM requires nonsecure native GIC and relocated platform bus");
+                  exit(EXIT_FAILURE);
+              }
+              MemoryRegionSection overlap = memory_region_find(sysmem, 0xf000000, 0x1000000);
+              if (overlap.mr) {
+                  error_report("RDTE TLMM aperture overlaps existing memory");
+                  exit(EXIT_FAILURE);
+              }
+              DeviceState *dev = qdev_new(TYPE_RDTE_TLMM);
+              object_property_add_child(OBJECT(vms), "rdte-tlmm", OBJECT(dev));
+              sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+              sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xf000000);
+          }
+          EOF
+          python3 - <<'PY'
+          import pathlib,hashlib,json
+          o=pathlib.Path('out');p=pathlib.Path('qemu/hw/arm/virt.c');s=p.read_text()
+          marker='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          call='    rdte_create_geni_tx(vms);'
+          inc=(o/'tlmm.inc').read_text()+'\n'
+          assert s.count(marker)==s.count(call)==1
+          t=s.replace(marker,inc+marker).replace(call,call+'\n    rdte_create_tlmm(vms, sysmem);')
+          assert t.replace(inc+marker,marker).replace(call+'\n    rdte_create_tlmm(vms, sysmem);',call)==s
+          p.write_text(t)
+          (o/'tlmm-source-delta.json').write_text(json.dumps({'baseline':hashlib.sha256(s.encode()).hexdigest(),'candidate':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True},indent=2)+'\n')
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c include/hw/arm/rdte-counter.h target/arm/helper.c > out/tlmm-candidate.patch
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Native TLMM bounded register and reset differential
+        run: |
+          set -euo pipefail
+          cat > out/tlmm-probe.py <<'PY'
+          import json,os,pathlib,socket,subprocess,time
+          o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve())
+          cases=[]
+          for name,enabled in [('control',False),('tlmm',True),('tlmm-repeat',True)]:
+              env=os.environ.copy()
+              for k in list(env):
+                  if k.startswith('RDTE_EUREKA_'):env.pop(k)
+              env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_PDC='1')
+              if enabled:env['RDTE_EUREKA_TLMM']='1'
+              qt=pathlib.Path(name+'.qt');qm=pathlib.Path(name+'.qm');events=[]
+              a=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-accel','tcg','-cpu','cortex-a57,cntfrq=19200000','-smp','6','-m','1024','-display','none','-monitor','none','-nic','none','-serial','null','-L','/usr/share/qemu','-S','-qtest','unix:'+str(qt)+',server=on,wait=off','-qmp','unix:'+str(qm)+',server=on,wait=off','-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              p=None
+              try:
+                  with (o/(name+'.stderr')).open('wb') as err:
+                      p=subprocess.Popen(a,env=env,stdout=err,stderr=err)
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup '+str(p.returncode))
+                          if qt.exists() and qm.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as m:
+                          s.settimeout(8);s.connect(str(qt));f=s.makefile('rwb')
+                          m.settimeout(8);m.connect(str(qm));g=m.makefile('rwb')
+                          def test(req):
+                              events.append({'protocol':'qtest','direction':'send','line':req});f.write((req+'\n').encode());f.flush()
+                              while True:
+                                  z=f.readline().decode().strip()
+                                  if not z:raise EOFError(req)
+                                  events.append({'protocol':'qtest','direction':'recv','line':z})
+                                  if z.startswith('IRQ '):continue
+                                  assert z.startswith('OK'),z
+                                  return z.split()
+                          def recv():
+                              raw=g.readline()
+                              if not raw:raise EOFError('QMP')
+                              z=json.loads(raw);events.append({'protocol':'qmp','direction':'recv','message':z});return z
+                          def cmd(op,args=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if args is not None:v['arguments']=args
+                              events.append({'protocol':'qmp','direction':'send','message':v});g.write((json.dumps(v)+'\n').encode());g.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          mt=cmd('human-monitor-command',{'command-line':'info mtree'})
+                          (o/(name+'.mtree')).write_text(mt)
+                          assert ('rdte-tlmm-regular-gpio' in mt)==enabled
+                          def rd(a):return int(test('readl '+hex(a))[1],16)
+                          def wr(a,v):test('writel '+hex(a)+' '+hex(v))
+                          base=0xf100000
+                          if enabled:
+                              assert all(rd(base+i*0x1000)==0 for i in range(224))
+                              for i in (0,1,2,223):
+                                  wr(base+i*0x1000,0x3ff-i);wr(base+i*0x1000+4,3)
+                              for i in (0,1,2,223):
+                                  assert rd(base+i*0x1000)==0x3ff-i and rd(base+i*0x1000+4)==2
+                              wr(base+0x3000,0x3ff);assert rd(base+0x3000)==0
+                              rd(base+8);wr(base+8,1);rd(0xf1ee000)
+                              assert rd(base)==0x3ff
+                              cmd('system_reset')
+                              for _ in range(20):
+                                  cmd('query-status')
+                                  if any(x.get('message',{}).get('event')=='RESET' for x in events):break
+                                  time.sleep(.05)
+                              assert any(x.get('message',{}).get('event')=='RESET' for x in events)
+                              assert all(rd(base+i*0x1000)==0 and rd(base+i*0x1000+4)==0 for i in (0,1,2,223))
+                          cmd('quit')
+                      assert p.wait(timeout=5)==0
+                  tr=(o/(name+'.trace')).read_text(errors='replace')
+                  if enabled:
+                      assert all(x in tr for x in ('rdte-tlmm: reserved write','rdte-tlmm: unsupported read','rdte-tlmm: unsupported write')),tr
+                  cases.append({'case':name,'mapped':enabled,'regular_gpio_initial_reads':224 if enabled else 0,'register_reset':enabled,'negative_trace':enabled})
+              finally:
+                  if p is not None and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                  qt.unlink(missing_ok=True);qm.unlink(missing_ok=True)
+                  (o/(name+'.protocol.json')).write_text(json.dumps(events,indent=2)+'\n')
+          (o/'tlmm-native-results.json').write_text(json.dumps({'cases':cases,'scope':'bounded control and output latch only, no GPIO inputs/IRQ/wake/UFS or physical qualification'},indent=2)+'\n')
+          print(json.dumps(cases),flush=True)
+          PY
+          python3 out/tlmm-probe.py
+      - name: Replay exact previously failed pinctrl kernel
+        run: |
+          set -euo pipefail
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="    sock=pathlib.Path(name+'.sock')"
+          extra="    env['RDTE_EUREKA_TLMM']='1'\n"
+          assert s.count(a)==1
+          t=s.replace(a,extra+a)
+          assert t.replace(extra+a,a)==s
+          p.write_text(t)
+          PY
+          python3 out/vendor-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-tlmm-r27
+          path: |
+            out/
+            !out/vendor.kernel
+            !out/candidate.kernel
+          retention-days: 7
+          if-no-files-found: error
