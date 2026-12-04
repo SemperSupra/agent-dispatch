@@ -14,6 +14,7 @@ from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
 from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
 from inventory_screen import install_inventory,predecessor_audit
 from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts,schedule,evaluate
+from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -116,7 +117,7 @@ def bind_facts(raw,exe,expected):
 
 def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
-    ops=TRACE+(","+EXTRA_TRACE if label=="provider" else "")
+    ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
          str(P(__file__).with_name("native_probe.py").resolve()),"child",str(root),str(uid),str(gid),str(last_cap),
          QEMU_PATH,"-cpu",cpu,"-strace",*argv]
@@ -186,7 +187,8 @@ def helper(root,target,uid,gid,result,runtime):
             pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
             p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
                      startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)},
-                     pidfileWitness=pidfile_facts(ph,QEMU_PATH,candidates))
+                     pidfileWitness=pidfile_facts(ph,QEMU_PATH,candidates),
+                     lineageWitness=lineage_facts(ph,QEMU_PATH,endpoints,candidates))
             report["provider"]=p
             report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:report["errorClass"]=type(e).__name__
@@ -195,7 +197,7 @@ def helper(root,target,uid,gid,result,runtime):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-runtime-screen/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-runtime-lineage/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
