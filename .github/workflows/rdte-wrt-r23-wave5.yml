@@ -53,8 +53,6 @@ jobs:
   compiled-rango:
     runs-on: ubuntu-24.04
     timeout-minutes: 9
-    env:
-      CRE_BOARD_WORK: ${{ runner.temp }}/r23-w5-rango
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -71,9 +69,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends device-tree-compiler gcc
       - name: Build actual upstream Rango DTB through existing inventory
         env:
+          CRE_BOARD_WORK: ${{ runner.temp }}/r23-w5-rango
           GITHUB_TOKEN: ${{ github.token }}
         run: timeout 180 python3 qualification/cre_wrt_r04/inventory.py
       - name: Compare compiled partition geometry with source facts
+        env:
+          CRE_BOARD_WORK: ${{ runner.temp }}/r23-w5-rango
         run: timeout 90 python3 qualification/cre_wrt_r23_wave5/compiled_rango.py
       - name: Validate narrow receipt
         run: |
