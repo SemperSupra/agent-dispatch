@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""D0b: original IPC provider startup observation, not service readiness.
+
+Fixed public firmware subjects; original unit entrypoint only. Read-only stock
+root, isolated namespaces, nonroot target, no host network, no mock service.
+Only counts and fixed verdicts are emitted. No endpoint strings or raw traces.
+"""
+import collections,json,os,pathlib,re,resource,shlex,shutil,signal,subprocess,sys,tempfile,time,unittest
+from census import TARGETS,extract,digest,MAX_ENTRIES
+from abi import PINS,metadata
+from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_matches,interpreter,unit_facts,guest_name,Audit
+from native_probe import QEMU_PATH,MAX_TRACE,verify_scope,prepare_mounts,trace_facts
+from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
+
+P=pathlib.Path
+PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
+               "da0b51b0cbb828c99baf210770fdf7a3b44da820a14699d0e7b420e005f5790b")
+UNIT_PIN="6ed96c0646109cca73081aeb8b5fe409fb421f0069e7b4a6f51928591a258816"
+LINE=re.compile(r"^\s*(\d+)\s+(socket|bind|listen|close|dup|dup2|dup3|fcntl)\((.*)\)\s+=\s+(-?\d+)(?:\s+([A-Z][A-Z0-9_]+))?")
+ERRNOS={"EROFS","EACCES","EPERM","ENOENT","EADDRINUSE","EINVAL","ENOTSOCK","EAFNOSUPPORT","ENOSPC","ENOMEM"}
+TRACE="execve,socket,connect,bind,listen,close,dup,dup2,dup3,fcntl,exit,exit_group"
+DURATION=3
+
+def provider_admission(root,mesh,idx):
+    found={"avmipcd":[],"avmipcd.service":[]};count=0
+    for folder,dirs,files in os.walk(root,followlinks=False):
+        dirs[:]=sorted(n for n in dirs if not (P(folder)/n).is_symlink())
+        for name in sorted(files):
+            count+=1
+            if count>MAX_ENTRIES:raise ValueError("entry budget")
+            if name in found:
+                p=P(folder)/name
+                if not p.is_symlink() and p.is_file():found[name].append(p)
+    if any(len(v)!=1 for v in found.values()):raise ValueError("provider cardinality")
+    exe,unit=found["avmipcd"][0],found["avmipcd.service"][0]
+    if digest(exe)!=PROVIDER_PINS[idx] or digest(unit)!=UNIT_PIN:raise ValueError("provider pin")
+    if not machine_matches(elf_identity(exe),elf_identity(mesh)):raise ValueError("provider ABI")
+    section=None;directives=collections.defaultdict(list)
+    for line in unit.read_text(encoding="utf-8").splitlines():
+        s=line.strip()
+        if not s or s.startswith(("#",";")):continue
+        if s.endswith("\\"):raise ValueError("unit continuation")
+        if s.startswith("[") and s.endswith("]"):section=s[1:-1]
+        elif "=" in s:
+            k,v=s.split("=",1);directives[(section,k.strip())].append(v.strip())
+    entries=directives[("Service","ExecStart")]
+    if len(entries)!=1:raise ValueError("entry cardinality")
+    args=shlex.split(entries[0])
+    if len(args)!=1 or not args[0].startswith("/") or contained_regular(root,args[0])[0]!=exe:
+        raise ValueError("entry identity")
+    fact={"providerPinMatched":True,"providerUnitPinMatched":True,"entrypointMatched":True,
+          "entrypointArguments":0,"stockUnitType":next(iter(directives[("Service","Type")]),"simple"),
+          "prePostDirectiveCount":sum(len(directives[("Service",k)]) for k in ("ExecStartPre","ExecStartPost")),
+          "environmentDirectiveCount":sum(len(directives[("Service",k)]) for k in ("Environment","EnvironmentFile")),
+          "runtimeDirectoryDirectiveCount":len(directives[("Service","RuntimeDirectory")]),
+          "orderingDirectiveCount":sum(len(directives[("Unit",k)]) for k in ("After","Before")),
+          "dependencyDirectiveCount":sum(len(directives[("Unit",k)]) for k in ("Wants","Requires","BindsTo","Requisite"))}
+    if fact["stockUnitType"] not in ("simple","notify","forking","oneshot","exec","idle","dbus"):fact["stockUnitType"]="UNKNOWN"
+    return exe,fact
+
+def bind_facts(raw,exe,expected):
+    marker=re.compile(r"^\s*(\d+)\s+execve\("+re.escape(json.dumps(exe))+r",.*\)\s+=\s+0\s*$")
+    producer=None;fds={};bound={};attempts=[];listens=set();gaps=0;foreign=0;exits=0
+    for i,line in enumerate(raw.splitlines()):
+        if i>=MAX_LINES:raise ValueError("trace budget")
+        m=marker.match(line)
+        if m:
+            if producer is not None:raise ValueError("multiple target execs")
+            producer=int(m[1]);continue
+        if producer is None:continue
+        if line.lstrip().startswith(str(producer)+" ") and ("+++ exited with" in line or "+++ killed by" in line):exits+=1
+        if "<unfinished ...>" in line or "resumed>" in line:
+            if re.search(r"\b(?:socket|bind|listen|close|dup|fcntl)\b",line):gaps+=1
+            continue
+        m=LINE.match(line)
+        if not m:continue
+        pid,name,args,ret,err=m.groups();pid=int(pid);ret=int(ret)
+        if pid!=producer:
+            if name in ("socket","bind","listen"):foreign+=1
+            continue
+        if name=="socket" and ret>=0:
+            fds[ret]="UNIX" if args.split(",",1)[0].strip() in ("AF_UNIX","AF_LOCAL") else "OTHER"
+            bound.pop(ret,None);continue
+        try:fd=int(args.split(",",1)[0])
+        except ValueError:gaps+=1;continue
+        if name=="close" and ret==0:
+            fds.pop(fd,None);bound.pop(fd,None)
+        elif name in ("dup","dup2","dup3") and ret>=0 or name=="fcntl" and ret>=0 and "F_DUPFD" in args:
+            fds[ret]=fds.get(fd,"UNKNOWN")
+            if fd in bound:bound[ret]=bound[fd]
+            else:bound.pop(ret,None)
+        elif name=="bind":
+            p=PATH.search(args) if re.search(r"\bsa_family=AF_(?:UNIX|LOCAL)\b",args) else None
+            endpoint=p[1] if p and not any(x in (".","..") for x in p[1].split("/")) else None
+            state="SUCCESS" if ret==0 else err if err in ERRNOS else "OTHER"
+            tracked=fds.get(fd)=="UNIX"
+            attempts.append((endpoint,state,tracked))
+            if endpoint is not None and tracked and ret==0:bound[fd]=endpoint
+        elif name=="listen" and ret==0 and fd in bound:listens.add(bound[fd])
+    valid=producer is not None and not gaps and not foreign
+    matched=[x for x in attempts if x[0] in expected and x[2]]
+    return {"targetExecObserved":producer is not None,"traceContinuity":bool(valid),
+            "targetExitWitnesses":exits,"foreignSocketBindListenLines":foreign,"traceGaps":gaps,
+            "bindAttempts":len(attempts),"bindResults":dict(collections.Counter(x[1] for x in attempts)),
+            "decodedUnixBindAttempts":sum(x[0] is not None for x in attempts),
+            "consumerEndpointBindAttempts":len(matched),
+            "consumerEndpointBindResults":dict(collections.Counter(x[1] for x in matched)),
+            "consumerEndpointBindWitness":bool(valid and any(x[1]=="SUCCESS" for x in matched)),
+            "consumerEndpointListenWitness":bool(valid and listens&expected),
+            "endpointOwnerVerified":False,"serviceReadyVerified":False}
+
+def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
+    out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
+    cmd=["strace","-f","-q","-s","256","-e","trace="+TRACE,"-o",str(trace),"--",sys.executable,
+         str(P(__file__).with_name("native_probe.py").resolve()),"child",str(root),str(uid),str(gid),str(last_cap),
+         QEMU_PATH,"-cpu",cpu,"-strace",*argv]
+    def limits():
+        resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_TRACE,MAX_TRACE));resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    running=False
+    start=time.monotonic()
+    with out.open("wb") as o,err.open("wb") as e:
+        proc=subprocess.Popen(cmd,stdout=o,stderr=e,stdin=subprocess.DEVNULL,close_fds=True,start_new_session=True,
+                              env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","HOME":"/"},preexec_fn=limits)
+        try:proc.wait(timeout=DURATION)
+        except subprocess.TimeoutExpired:
+            running=True
+            try:os.killpg(proc.pid,signal.SIGTERM)
+            except ProcessLookupError:pass
+            try:proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                proc.wait(timeout=2)
+    raw=err.read_bytes()[:MAX_TRACE].decode("utf-8","replace")
+    host=trace.read_bytes()[:MAX_TRACE].decode("utf-8","replace") if trace.is_file() else ""
+    r={"exitCode":proc.returncode,"runningAtObservation":running,"launcherReaped":proc.poll() is not None,
+       "elapsedMilliseconds":round((time.monotonic()-start)*1000),
+       "traceAtByteLimit":err.stat().st_size>=MAX_TRACE or (trace.is_file() and trace.stat().st_size>=MAX_TRACE)}
+    for f in (out,err,trace):
+        if f.is_file():f.unlink()
+    return raw,host,r
+
+def helper(root,target,uid,gid,result):
+    report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
+            "creLiveAdapterVerified":False,"providerReadyVerified":False}
+    idx=0 if target=="7590" else 1
+    try:
+        if os.geteuid()!=0 or uid==0 or gid==0:raise ValueError("identity")
+        report.update(verify_scope());last_cap=int(P("/proc/sys/kernel/cap_last_cap").read_text())
+        if not 0<=last_cap<=63:raise ValueError("capability budget")
+        names,_=index_root(root)
+        if len(names["meshd"])!=1:raise ValueError("mesh cardinality")
+        mesh=names["meshd"][0]
+        if digest(mesh)!=PINS["meshd"][idx]:raise ValueError("mesh pin")
+        provider,admission=provider_admission(root,mesh,idx);report["providerAdmission"]=admission
+        cpu="24KEc" if idx==0 else "max"
+        report.update(prepare_mounts(root))
+        with tempfile.TemporaryDirectory(prefix="provider-witness-") as d:
+            s=P(d)
+            cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
+            ctl["guestSyscallLines"]=trace_facts(cg,root,idx)["guestSyscallLines"];report["control"]=ctl
+            if ctl["exitCode"]!=0 or not ctl["guestSyscallLines"] or ctl["traceAtByteLimit"]:raise ValueError("control refused")
+            g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"consumer")
+            gs=guest_connects(g);pid,hs,scope=host_connects(h,QEMU_PATH)
+            endpoints={x[4] for x in hs if x[4] is not None}
+            ok=bool(gs and hs and scope["targetExecObserved"] and not scope["foreignSocketOrConnectLines"] and
+                    not scope["unfinishedOrResumedLines"] and not m["traceAtByteLimit"] and
+                    len({x[0] for x in gs})==1 and [(fd,state) for _,fd,state in gs]==[(fd,state) for fd,state,_,_,_ in hs] and
+                    all(x[2]=="UNIX" and x[3]=="UNIX" and x[4] is not None for x in hs))
+            m.update(guestConnects=len(gs),hostConnects=len(hs),orderedWitnessMatched=ok,
+                     distinctDecodedEndpoints=len(endpoints),hostConnectResults=dict(collections.Counter(x[1] for x in hs)))
+            report["consumer"]=m
+            if not ok or not m["launcherReaped"]:raise ValueError("consumer witness unavailable")
+            pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
+            p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints))
+            report["provider"]=p
+            report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
+    except Exception as e:report["errorClass"]=type(e).__name__
+    result.write_text(json.dumps(report,sort_keys=True)+"\n")
+    return 0
+
+def main(target,out,donor):
+    version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
+    r={"schema":"public.mesh-original-provider-startup/v1","target":target,"status":"NOT_QUALIFIED",
+       "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
+       "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
+    stage="admission"
+    try:
+        if os.geteuid()==0 or os.getegid()==0:raise ValueError("unprivileged acquisition required")
+        sys.path.insert(0,str(donor/"scripts"))
+        from fritz_qemu_user_probe import acquire_exact
+        with tempfile.TemporaryDirectory(prefix="provider-probe-") as d:
+            tmp=P(d);image=tmp/"image"
+            stage="acquisition";r["imageIdentity"]=acquire_exact(image,url=url,expected_size=size,expected_sha256=pin)
+            stage="extraction";choices=[]
+            for root in extract(image,tmp):
+                names,_=index_root(root)
+                if all(len(names[k])==1 for k in [*PINS,*UNIT_PINS]):choices.append((root,names))
+            if len(choices)!=1:raise ValueError("cohort root")
+            root,names=choices[0];cohort={k:names[k][0] for k in PINS}
+            if any(digest(p)!=PINS[k][idx] for k,p in cohort.items()) or any(digest(names[k][0])!=v for k,v in UNIT_PINS.items()):raise ValueError("cohort pin")
+            r.update(componentPinsMatched=len(cohort),unitPinsMatched=len(UNIT_PINS))
+            unit=unit_facts(root,names["meshd.service"][0],cohort["meshd"])
+            if unit["entrypoint"]!="EXACT_PINNED_MESHD" or unit["argumentCount"]!=0:raise ValueError("consumer unit")
+            stage="provider_admission";provider,admission=provider_admission(root,cohort["meshd"],idx)
+            r["providerAdmission"]=admission
+            r["staticProviderClosure"]=Audit(root,elf_identity(provider)).closure(provider)
+            qemu=shutil.which("qemu-mips-static" if idx==0 else "qemu-arm-static")
+            if not qemu or interpreter(metadata(P(qemu),"-l")) is not None:raise ValueError("static emulator")
+            q=root/QEMU_PATH.lstrip("/")
+            if q.exists() or q.is_symlink():raise ValueError("overlay collision")
+            shutil.copyfile(qemu,q);q.chmod(0o555)
+            stage="execution";r["replicates"]=[]
+            for n in range(2):
+                result=tmp/("namespace-"+str(n)+".json")
+                cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
+                    "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result)],
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
+                row={"rep":n+1,"namespaceExitCode":cp.returncode}
+                if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
+                else:row["observation"]=json.loads(result.read_text())
+                r["replicates"].append(row)
+            stage="integrity"
+            r["stockImageUnchanged"]=digest(image)==pin
+            r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
+            r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
+            if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
+            r["status"]="OBSERVED_PROVIDER_STARTUP" if all(x["observation"]["status"]=="OBSERVED_PROVIDER_STARTUP" for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
+    except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
+    out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+    print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
+    return 0 if r["status"]=="OBSERVED_PROVIDER_STARTUP" else 2
+
+class Controls(unittest.TestCase):
+    def trace(self,result="0",endpoint="/synthetic/socket"):
+        return '11 execve("/.cre-qemu-static", ["x"], []) = 0\n11 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n11 bind(3, {sa_family=AF_UNIX, sun_path="'+endpoint+'"}, 110) = '+result+'\n11 listen(3, 5) = 0\n11 +++ exited with 0 +++\n'
+    def test_exact_endpoint(self):
+        r=bind_facts(self.trace(),QEMU_PATH,{"/synthetic/socket"})
+        self.assertTrue(r["consumerEndpointBindWitness"]);self.assertTrue(r["consumerEndpointListenWitness"])
+        self.assertEqual(r["targetExitWitnesses"],1);self.assertFalse(r["serviceReadyVerified"])
+        self.assertNotIn("synthetic",json.dumps(r))
+    def test_readonly_failure(self):
+        r=bind_facts(self.trace("-1 EROFS (Read-only file system)"),QEMU_PATH,{"/synthetic/socket"})
+        self.assertEqual(r["consumerEndpointBindResults"],{"EROFS":1})
+        self.assertFalse(r["consumerEndpointBindWitness"]);self.assertFalse(r["consumerEndpointListenWitness"])
+    def test_other_path(self):
+        r=bind_facts(self.trace(endpoint="/synthetic/other"),QEMU_PATH,{"/synthetic/socket"})
+        self.assertEqual(r["consumerEndpointBindAttempts"],0)
+    def test_closed_fd(self):
+        s=self.trace().replace("11 listen","11 close(3) = 0\n11 listen")
+        self.assertFalse(bind_facts(s,QEMU_PATH,{"/synthetic/socket"})["consumerEndpointListenWitness"])
+    def test_foreign_or_gap(self):
+        for suffix in ('12 bind(3, {sa_family=AF_UNIX, sun_path="/synthetic/socket"}, 110) = 0\n','11 bind(3, <unfinished ...>\n'):
+            self.assertFalse(bind_facts(self.trace()+suffix,QEMU_PATH,{"/synthetic/socket"})["traceContinuity"])
+    def test_actual_host_bind_listen(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=P(d);exe=str(P(sys.executable).resolve());log=p/"host";sock=p/"socket"
+            cmd=["strace","-f","-q","-s","256","-e","trace="+TRACE,"-o",str(log),"--",exe,"-c",
+                 "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); s.close()",str(sock)]
+            subprocess.run(cmd,check=True,capture_output=True,timeout=10)
+            r=bind_facts(log.read_text(),exe,{str(sock)})
+            self.assertTrue(r["consumerEndpointBindWitness"]);self.assertTrue(r["consumerEndpointListenWitness"])
+
+if __name__=="__main__":
+    if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6])))
+    else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
