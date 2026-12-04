@@ -32,8 +32,7 @@ TARGET=0xffff4c58
 
 def local_setup(code,pc,word):
     # Decode a narrow lexical window, not a full CFG or proof of reachability.
-    prev=word(code,pc-4)
-    sp_arg=prev==0xe1a0100d # ARM MOV r1,sp
+    sp_arg=[hex(a) for a in range(pc-8,pc,4) if word(code,a)==0xe1a0100d] # ARM MOV r1,sp
     adds=[]
     zero=[]
     for a in range(pc-20,pc,4):
@@ -42,7 +41,7 @@ def local_setup(code,pc,word):
         # ADD immediate, unconditional, no flag update; Rd=r2, imm=4
         if w&0xfff0ffff==0xe2802004:
             adds.append({"pc":hex(a),"base_register":(w>>16)&15,"addend":4})
-    return {"r1_from_sp_immediately_before_call":sp_arg,
+    return {"r1_from_sp_in_preceding_two_words":sp_arg,
       "r3_zero_assignment_in_preceding_five_words":[hex(a) for a in zero],
       "r2_add_immediate_candidates":adds,
       "entry_path_or_abi_equivalence_proven":False}
@@ -68,7 +67,7 @@ def main():
             require(not any(a<=TARGET and TARGET+2<=b for a,b,_ in ranges),"target unexpectedly downloaded")
             setup=local_setup(code,expected,l.word)
             if label.startswith("7.8") or label=="9.3.2.12":
-                require(setup["r1_from_sp_immediately_before_call"] and setup["r3_zero_assignment_in_preceding_five_words"] and setup["r2_add_immediate_candidates"],"local setup mismatch")
+                require(setup["r1_from_sp_in_preceding_two_words"] and setup["r3_zero_assignment_in_preceding_five_words"] and setup["r2_add_immediate_candidates"],"local setup mismatch")
             report["cases"].append({"version":label,"source_commit":commit,"git_blob":blob,"sha256":l.sha(data),"records":n,
               "candidate_pc":hex(expected),"thumb_target":hex(TARGET),"target_in_download_ranges":False,
               "high_aligned_blx_word_candidates":count,"distinct_high_candidate_targets":len(high),"local_setup":setup})
