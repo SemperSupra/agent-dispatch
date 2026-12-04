@@ -1,0 +1,243 @@
+name: ARM64 peripheral geometry and evidence R33
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-peripheral-geometry-r33.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact prior topology and source-derived DT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15813641053/zip" -o prior.zip
+          echo '8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078  prior.zip' | sha256sum -c
+          unzip -q prior.zip -d out
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+      - name: Translate device ranges and screen relocation candidates without mutation
+        run: |
+          set -euo pipefail
+          cat > out/geometry-r33.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          root='/' if '/' in dt else ''
+          def parent(p):
+              return p.rsplit('/',1)[0] or root
+          def n(p,k,default):
+              v=dt[p].get(k)
+              if v is None:return default
+              x,=cells(v);return x
+          def val(cs):
+              v=0
+              for c in cs:v=(v<<32)|c
+              return v
+          def enabled(p):
+              while True:
+                  if dt[p].get('status',b'okay\0') not in (b'okay\0',b'ok\0'):return False
+                  if p==root:return True
+                  p=parent(p)
+          def translate(bus,a,z):
+              while bus!=root:
+                  up=parent(bus);d=dt[bus]
+                  if 'ranges' not in d:raise ValueError('missing ranges '+bus)
+                  raw=cells(d['ranges'])
+                  if raw:
+                      ca,pa,sz=n(bus,'#address-cells',2),n(up,'#address-cells',2),n(bus,'#size-cells',1)
+                      width=ca+pa+sz
+                      if not ca or not pa or not sz or len(raw)%width:raise ValueError('invalid range geometry '+bus)
+                      options=[]
+                      for i in range(0,len(raw),width):
+                          c=val(raw[i:i+ca]);p=val(raw[i+ca:i+ca+pa]);s=val(raw[i+ca+pa:i+width])
+                          if c<=a and a+z<=c+s:options.append(p+a-c)
+                      if len(options)!=1:raise ValueError('unmapped or ambiguous '+bus)
+                      a=options[0]
+                  bus=up
+              return a
+          intervals=[];unknown=[];address_only=[];disabled=[]
+          for p,d in sorted(dt.items()):
+              if p==root or 'reg' not in d:continue
+              if not enabled(p):disabled.append(p);continue
+              bus=parent(p);ac,sc=n(bus,'#address-cells',2),n(bus,'#size-cells',1)
+              raw=cells(d['reg'])
+              if sc==0:address_only.append(p);continue
+              if not ac or len(raw)%(ac+sc):
+                  unknown.append({'node':p,'reason':'invalid reg geometry'});continue
+              for i in range(0,len(raw),ac+sc):
+                  a,z=val(raw[i:i+ac]),val(raw[i+ac:i+ac+sc])
+                  if not z:continue
+                  try:
+                      b=translate(bus,a,z)
+                      intervals.append({'node':p,'index':i//(ac+sc),'lo':b,'hi':b+z})
+                  except ValueError as e:unknown.append({'node':p,'index':i//(ac+sc),'reason':str(e)})
+          mt=(o/'remap.mtree').read_text()
+          section=mt.split('address-space: memory\n',1)[1].split('\n\n',1)[0]
+          top=[{'lo':int(a,16),'hi':int(b,16)+1,'name':label} for a,b,label in re.findall(r'^    ([0-9a-f]+)-([0-9a-f]+) \(prio [^)]*\): (.+)$',section,re.M)]
+          assert len(top)>10
+          pb=[x for x in top if x['name']=='platform bus'];assert len(pb)==1
+          old=pb[0];width=old['hi']-old['lo'];assert width==0x2000000
+          def hits(rows,lo,hi):return [r for r in rows if r['lo']<hi and r['hi']>lo]
+          rsc=0x15720000
+          assert hits(pb,rsc,rsc+0x10000)
+          assert intervals and hits(intervals,rsc,rsc+0x10000)
+          # Screen only the bounded low-address diagnostic search window.
+          # Untranslated nodes, dynamic apertures and reserved-memory semantics
+          # prevent any claim that a candidate is safe to map.
+          candidates=[]
+          for lo in range(0x08000000,0x40000000-width+1,width):
+              a=hits(top,lo,lo+width);b=hits(intervals,lo,lo+width)
+              candidates.append({'lo':lo,'hi':lo+width,'native_conflicts':a,'translated_dt_conflicts':b,'status':'REJECT' if a or b else 'UNQUALIFIED_CANDIDATE'})
+          out={'translated_intervals':intervals,'untranslated':unknown,'address_only':address_only,'disabled_nodes':disabled,'native_top_level':top,'existing_platform_bus':old,'existing_dt_intersections':hits(intervals,old['lo'],old['hi']),'display_rsc_dt_intersections':hits(intervals,rsc,rsc+0x10000),'relocation_candidates':candidates,'scope':'exact composed diagnostic DT and prior native top-level map, not production DT or proof of leaf occupancy; no mapping changes'}
+          (o/'geometry-r33.json').write_text(json.dumps(out,indent=2)+'\n')
+          print(json.dumps({'translated':len(intervals),'untranslated':len(unknown),'address_only':len(address_only),'disabled':len(disabled),'existing_intersections':len(out['existing_dt_intersections']),'screened':len(candidates),'unqualified_candidates':[hex(c['lo']) for c in candidates if c['status']=='UNQUALIFIED_CANDIDATE']}))
+          PY
+          python3 out/geometry-r33.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-peripheral-geometry-r33
+          path: |
+            out/geometry-r33.*
+          retention-days: 7
+          if-no-files-found: error
+  flatview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact prior emulator and topology observer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813641053 prior.zip
+          fetch 15790127220 emu.zip
+          echo '8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078  prior.zip' | sha256sum -c
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q prior.zip -d out
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo 'f779088d9927108795baf4e7095216e5af0b6bbeaf9551dc7e1df9e035b34f66  out/rsc-topology.py' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Observe actual resolved flat memory maps while stopped
+        run: |
+          set -euo pipefail
+          cp out/rsc-topology.py out/rsc-topology-base.py
+          for p in normal remap remap-repeat; do cp "out/$p.mtree" "out/$p.prior.mtree"; done
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/rsc-topology.py');s=p.read_text()
+          old="(o/(name+'.mtree')).write_text(mt)"
+          new=old+"\n                          flat=cmd('human-monitor-command',{'command-line':'info mtree -f'}).replace('\\r\\n','\\n')\n                          (o/(name+'.flatview')).write_text(flat)\n                          need('FlatView' in flat,'flatview unavailable')"
+          assert s.count(old)==1
+          t=s.replace(old,new);assert t.replace(new,old)==s
+          p.write_text(t)
+          PY
+          python3 -m py_compile out/rsc-topology.py
+          python3 out/rsc-topology.py
+          python3 - <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');rows=[]
+          for name in ('normal','remap','remap-repeat'):
+              flat=(o/(name+'.flatview')).read_text()
+              q=json.loads((o/(name+'.qmp.json')).read_text())
+              commands=[x['message'] for x in q if x['direction']=='send']
+              assert [x['execute'] for x in commands]==['qmp_capabilities','query-status','human-monitor-command','human-monitor-command','query-status','quit']
+              assert commands[3]['arguments']['command-line']=='info mtree -f'
+              sections=re.split(r'(?m)^FlatView\s+#',flat)[1:]
+              matches=[]
+              for sec in sections:
+                  lines=sec.splitlines()
+                  # Do not silently conflate separate flat address spaces.
+                  header=[l.strip() for l in lines if l.lstrip().startswith(('AS ','Root memory region:'))]
+                  for l in lines:
+                      m=re.match(r'^\s*([0-9a-fA-F]+)-([0-9a-fA-F]+)\s+(.+)$',l)
+                      if m and int(m[1],16)<0x15730000 and int(m[2],16)>=0x15720000:
+                          matches.append({'flatview':lines[0] if lines else '', 'address_space_header':header,'entry':l.strip()})
+              rows.append({'profile':name,'flatview_count':len(sections),'display_rsc_intersections':matches,'hierarchical_map_unchanged':(o/(name+'.mtree')).read_bytes()==(o/(name+'.prior.mtree')).read_bytes()})
+          (o/'flatview-r33.json').write_text(json.dumps({'rows':rows,'scope':'passive native flatview evidence; no guest execution or MMIO'},indent=2)+'\n')
+          print(json.dumps(rows))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-flatview-r33
+          path: |
+            out/*.flatview
+            out/*.mtree
+            out/*.qmp.json
+            out/*.stderr
+            out/rsc-topology*.py
+            out/*r33.json
+          retention-days: 7
+          if-no-files-found: error
+  gdsc-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Independently verify immutable native GDSC evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15813826137/zip" -o gdsc.zip
+          echo '168e17aec9f827a4662959f97780555e0ff569be75bd47be9a90633e4b831692  gdsc.zip' | sha256sum -c
+          unzip -tq gdsc.zip
+          unzip -q gdsc.zip -d out
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re
+          o=pathlib.Path('out')
+          def config(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1]]='n'
+              return d
+          before,after=map(config,[o/'baseline.config',o/'kernel.config'])
+          delta={k:[before.get(k),after.get(k)] for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
+          assert delta=={'CONFIG_QCOM_GDSC_REGULATOR':['n','y']},delta
+          assert after['CONFIG_ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT']=='y' and after['CONFIG_IOMMU_IO_PGTABLE_FAST']=='n'
+          assert re.search(r'(?m)^[0-9a-f]+ \w gdsc_probe$',(o/'System.map').read_text())
+          census=json.loads((o/'gdsc-census.json').read_text())
+          relevant=[g for g in census['gdsc_nodes'] if g['prior_smmu_supplier']]
+          assert len(relevant)==10
+          parents={g['supplies']['parent-supply'] for g in relevant};assert len(parents)==1
+          cases=[]
+          for name,expected in [('baseline',0),('candidate',1),('candidate-repeat',1)]:
+              raw=(o/(name+'.pl011')).read_bytes();s=raw.decode(errors='strict')
+              driver=re.findall(r'RDTE_R24_DRIVER name=gdsc registered=(\d+)',s)
+              assert driver==[str(expected)],(name,driver)
+              links=dict(re.findall(r'RDTE_R24_LINK_STATUS consumer=15000000\.apps-smmu supplier=(\S+) status=(\S+)',s))
+              assert len(links)==18 and set(links.values())=={'dormant'}
+              devices=dict((node,drv) for drv,node in re.findall(r'RDTE_R24_DEVICE name=\S+ driver=(\S+) of=\.\./\.\./\.\./\.\./firmware/devicetree/base(/[^\r\n]+)',s))
+              states={g['node']:devices.get(g['node']) for g in relevant}
+              assert set(states.values())=={'absent'},states
+              assert 'RDTE_R24_PROBE_DONE' in s
+              assert not re.search(r'Kernel panic - not syncing|Unable to handle kernel',s)
+              cases.append({'profile':name,'registration':expected,'supplier_driver_states':states,'dormant_links':len(links),'raw_sha256':hashlib.sha256(raw).hexdigest(),'deferred_counts':re.findall(r'RDTE_R24_DEFER_COUNT=(\d+)',s)})
+          result={'config_delta':delta,'common_parent':sorted(parents),'cases':cases,'scope':'independent raw serial and build/config evidence; no actual power service or DMA operation'}
+          (o/'gdsc-audit-r33.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-gdsc-audit-r33
+          path: out/gdsc-audit-r33.json
+          retention-days: 7
+          if-no-files-found: error
