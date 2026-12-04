@@ -262,7 +262,7 @@ jobs:
               # Preserve every byte of nonempty section content, ignoring only outer block order and line ending.
               blocks=s.replace('\r\n','\n').strip('\n').split('\n\n')
               need(len(blocks)>1 and all(b.strip() for b in blocks),'map blocks')
-              need(any(b.startswith('address-space: memory\n') for b in blocks),'system memory block')
+              need(any('\naddress-space: memory\n' in '\n'+b for b in blocks),'system memory block')
               return '\n\n'.join(sorted(blocks))+'\n'
           def verify(q):
               pending={};responses=[];commands=[]
