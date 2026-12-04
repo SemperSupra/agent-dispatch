@@ -43,7 +43,9 @@ def canonical_parent(root,path):
         try:
             p,n=resolve_guest(root,str(parent.parent))
             if not stat.S_ISDIR(p.lstat().st_mode):return "PARENT_UNKNOWN",None,0
-            return "PARENT_ABSENT","/"+(p/parent.name).relative_to(root).as_posix(),n
+            leaf=p/parent.name
+            if leaf.is_symlink() or leaf.exists():return "PARENT_ABSENT",None,0
+            return "PARENT_ABSENT","/"+leaf.relative_to(root).as_posix(),n
         except (OSError,ValueError):return "PARENT_ABSENT",None,0
     except (OSError,ValueError):return "PARENT_UNKNOWN",None,0
 

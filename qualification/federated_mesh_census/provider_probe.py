@@ -13,7 +13,8 @@ from native_probe import QEMU_PATH,MAX_TRACE,verify_scope,prepare_mounts,trace_f
 from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
 from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
 from inventory_screen import install_inventory,predecessor_audit
-from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts,schedule,evaluate
+from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts
+from tmp_screen import install_tmp,stock_alias,schedule,evaluate
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 
 P=pathlib.Path
@@ -147,7 +148,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,runtime):
+def helper(root,target,uid,gid,result,runtime,tmp_present):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
@@ -167,6 +168,7 @@ def helper(root,target,uid,gid,result,runtime):
         if not candidates:raise ValueError("no source-bound PID file literal")
         report.update(prepare_mounts(root))
         report["runtimeTreatment"]=install_runtime(root,runtime,uid,gid)
+        report["tmpTreatment"]=install_tmp(root,tmp_present,uid,gid)
         with tempfile.TemporaryDirectory(prefix="provider-witness-") as d:
             s=P(d)
             cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
@@ -199,7 +201,7 @@ def helper(root,target,uid,gid,result,runtime):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-bind-context/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-temp-storage-screen/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -225,6 +227,7 @@ def main(target,out,donor):
             r["staticProviderClosure"]=Audit(root,elf_identity(provider)).closure(provider)
             r["stockPredecessorAudit"]=predecessor_audit(root,provider,UNIT_PIN)
             verify_stock_var(root)
+            stock_alias(root)
             candidates=pid_candidates(provider)
             if not candidates:raise ValueError("no source-bound PID file literal")
             r["runtimeSourceEvidence"]={"stockVarEmpty":True,"pidfileLiteralCandidates":len(candidates),"stockPredecessorExecuted":False}
@@ -234,20 +237,18 @@ def main(target,out,donor):
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            r["design"]={"factor":"FIXED_PRESENT_RW_DIAGNOSTIC","freshNamespacePerTrial":True,"repetitions":2,"predecessorExecuted":False}
-            for n,cell in enumerate([{"block":1,"runtime":"PRESENT_RW"},{"block":2,"runtime":"PRESENT_RW"}]):
+            r["design"]={"factor":"ORDINARY_VOLATILE_TMP_DIRECTORY","fixedRuntime":"PRESENT_RW","seed":91+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","predecessorExecuted":False}
+            for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"]],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
                 else:row["observation"]=json.loads(result.read_text())
                 r["replicates"].append(row)
-            stage="comparison"
-            if len(r["replicates"])!=2:raise ValueError("diagnostic repetitions")
-            r["comparison"]={"claim":"BIND_CONTEXT_OBSERVATION_ONLY","providerReadyVerified":False}
+            stage="comparison";r["comparison"]=evaluate(r["replicates"])
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
@@ -291,5 +292,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
