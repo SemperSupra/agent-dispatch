@@ -122,17 +122,21 @@ def trial(image,entry,literal):
         path=Path(tmp)/"ephemeral-image.bin";path.write_bytes(image)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1",0));port=listener.getsockname()[1]
-        args=[QEMU,"-M","versatilepb","-cpu","arm926","-m","128",
-            "-nodefaults","-display","none","-monitor","none","-serial","none","-nic","none",
-            "-audiodev","none,id=audio0","-S","-gdb","tcp:127.0.0.1:%d"%port,
-            "-device","loader,file=%s,addr=0,force-raw=on,cpu-num=0"%path]
+        # QEMU vexpress.c at upstream v8.2.2 commit 11aa0b1f:
+        # -bios initializes flash0 at 0x40000000; its alias is at zero.
+        args=[QEMU,"-M","vexpress-a9,audiodev=noaudio","-cpu","cortex-a9","-smp","1","-m","256",
+            "-nodefaults","-display","none","-monitor","none","-serial","null","-nic","none",
+            "-audiodev","none,id=noaudio","-S","-gdb","tcp:127.0.0.1:%d"%port,
+            "-bios",str(path)]
         with tempfile.TemporaryFile() as err:
             proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
             try:
                 until=time.monotonic()+12
                 while True:
                     if proc.poll() is not None:
-                        raise RuntimeError("QEMU startup failed: "+str(proc.returncode))
+                        err.seek(0)
+                        detail=err.read(4096).decode("utf-8","replace").replace(str(tmp),"<ephemeral>")
+                        raise RuntimeError("QEMU startup failed: "+str(proc.returncode)+" "+detail[-180:])
                     try: sock=socket.create_connection(("127.0.0.1",port),timeout=1);break
                     except OSError:
                         if time.monotonic()>until:raise TimeoutError("loopback GDB unavailable")
@@ -163,7 +167,7 @@ def trial(image,entry,literal):
 
 def main():
     report={"schema":"rdte.sd8887.qemu-system-prestore/1","verdict":"NOT_RUN","cases":[],
-      "board":"QEMU versatilepb ARM926 CPU donor, not target board","claim_ceiling":"ORIGINAL_THREE_INSTRUCTION_CROSS_ENGINE_WITNESS",
+      "board":"QEMU vexpress-a9 Cortex-A9 CPU donor, not target board","claim_ceiling":"ORIGINAL_THREE_INSTRUCTION_CROSS_ENGINE_WITNESS",
       "peripheral_identity_proven":False,"native_boot":False,"firmware_replaced":False,
       "physical_access":False,"full_cre":False,"store_admitted":False}
     try:
