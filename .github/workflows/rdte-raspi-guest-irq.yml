@@ -491,6 +491,7 @@ jobs:
           python3 -m py_compile "$e/probe.py"
           rm -rf "$e/__pycache__"
           set +e
+          ulimit -f 65536
           /usr/bin/time -v timeout 180 python3 "$e/probe.py" 2>&1 | tee "$e/probe.log"
           rc=${PIPESTATUS[0]}
           set -e
