@@ -55,7 +55,12 @@ def hydrate(path,root):
         matches=[n for n in z.namelist() if pathlib.PurePosixPath(n).name=="tegra-qemu-system-aarch64"]
         need(len(matches)==1,"executable member")
         x=z.read(matches[0])
-    need(sha(x)==ELF and x[:4]==b"\x7fELF","executable pin")
+    observed={"archive_sha256":sha(b),"archive_bytes":len(b),"member":matches[0],
+              "member_bytes":len(x),"member_sha256":sha(x),"elf_magic_hex":x[:4].hex(),
+              "expected_member_sha256":ELF}
+    print("R84_ARTIFACT_IDENTITY",json.dumps(observed,sort_keys=True),flush=True)
+    need(len(x)==33111224 and sha(x)==ELF,"executable digest/size pin")
+    need(x[:4].hex()=="7f454c46","executable magic pin")
     p=root/"tegra-qemu-system-aarch64";p.write_bytes(x);p.chmod(0o700)
     return p
 def connect(path,proc):
