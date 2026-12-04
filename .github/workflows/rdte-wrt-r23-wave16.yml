@@ -1,0 +1,40 @@
+name: RDTE WRT R23 allocator literal frontier
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave16/**'
+      - '.github/workflows/rdte-wrt-r23-wave16.yml'
+permissions:
+  contents: read
+jobs:
+  original-literal-frontier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a9da6653c265ef17c7f6faecbd626246deb71f75
+          path: historical-donor
+          sparse-checkout: scripts/wrt3200acm_fw_to_elf.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated pinned emulator
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r23-w16"
+          "$RUNNER_TEMP/r23-w16/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute bounded original literal and callee experiment
+        run: |
+          set -euo pipefail
+          timeout 150 "$RUNNER_TEMP/r23-w16/bin/python" qualification/cre_wrt_r23_wave16/allocator_literal.py
+          sha256sum out-allocator/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave16-allocator-receipt
+          path: out-allocator/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
