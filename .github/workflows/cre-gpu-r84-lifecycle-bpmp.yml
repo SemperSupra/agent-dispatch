@@ -51,7 +51,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   bpmp-readonly-native:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +72,7 @@ jobs:
             sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends binutils-arm-none-eabi
           fi
           root="$RUNNER_TEMP/r84-bpmp"
+          { cat /etc/os-release; getconf GNU_LIBC_VERSION; uname -m; } | tee "$root/evidence/host-environment.txt"
           arm-none-eabi-as -mcpu=arm7tdmi -o "$root/witness.o" qualification/cre_gpu_r84_bpmp/witness.S
           arm-none-eabi-ld -Ttext=0x40010000 -nostdlib -e _start -o "$root/evidence/witness.elf" "$root/witness.o"
           arm-none-eabi-objcopy -O binary "$root/evidence/witness.elf" "$root/evidence/witness.bin"
