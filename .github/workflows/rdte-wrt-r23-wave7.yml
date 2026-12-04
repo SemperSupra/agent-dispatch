@@ -1,0 +1,98 @@
+name: RDTE WRT R23 ARM host integration and independent ELF admission
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave7/**'
+      - '.github/workflows/rdte-wrt-r23-wave7.yml'
+permissions:
+  contents: read
+jobs:
+  arm-linux-host-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: donor-command
+          sparse-checkout: qualification/cre_wrt_r23_wave4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5e13176afc7c7f714d1286d26b20680550ac840f
+          path: donor-start
+          sparse-checkout: qualification/cre_wrt_r23_wave6
+          persist-credentials: false
+      - name: Materialize isolated ARM assembler and emulators
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi qemu-user python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w7"
+          "$RUNNER_TEMP/r23-w7/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 360 "$RUNNER_TEMP/r23-w7/bin/python" qualification/cre_wrt_r23_wave7/host_integration.py
+      - name: Validate evidence ceiling
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-host-integration/receipt.json"))
+          assert r["verdict"]=="PASS_ARM_LINUX_HOST_AND_INDEPENDENT_FIRMWARE_OFFLINE"
+          assert len(r["cases"])==17 and sum(c["outcome"]=="COMPLETE" for c in r["cases"])==4
+          assert all(not r[k] for k in ("native_driver_executed","original_firmware_executed","firmware_replaced","radio_loader_compatible","physical_device_or_rf","f3_accepted"))
+          PY
+          sha256sum out-host-integration/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-arm-linux-host-integration-receipt
+          path: out-host-integration/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  independent-elf-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: donor-command
+          sparse-checkout: qualification/cre_wrt_r23_wave4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5e13176afc7c7f714d1286d26b20680550ac840f
+          path: donor-start
+          sparse-checkout: qualification/cre_wrt_r23_wave6
+          persist-credentials: false
+      - name: Materialize isolated ARM assembler and emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w7"
+          "$RUNNER_TEMP/r23-w7/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 240 "$RUNNER_TEMP/r23-w7/bin/python" qualification/cre_wrt_r23_wave7/elf_admission.py
+      - name: Validate evidence ceiling
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-elf-admission/receipt.json"))
+          assert r["verdict"]=="PASS_INDEPENDENT_ELF_ADMISSION_AND_OFFLINE_EXECUTION"
+          assert r["segment_count"]==2 and len(r["cases"])==13
+          assert sum(c["outcome"]=="REFUSED" for c in r["cases"])==12
+          assert all(not r[k] for k in ("vendor_loader_compatible","actual_image_built","firmware_replaced","physical_device_accessed","device_write","release_admissible","f4_accepted"))
+          PY
+          sha256sum out-elf-admission/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-independent-elf-admission-receipt
+          path: out-elf-admission/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
