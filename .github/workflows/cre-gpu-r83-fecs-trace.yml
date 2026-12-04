@@ -1,0 +1,55 @@
+name: CRE GPU R83 FECS trace sensor and evidence guard
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r83-fecs-trace.yml'
+      - 'qualification/cre_gpu_r83_fecs_trace/**'
+permissions:
+  contents: read
+jobs:
+  source-trace-decoder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact original public trace helpers
+        run: |
+          set -euo pipefail
+          python3 -B qualification/cre_gpu_r83_fecs_trace/materialize.py "$RUNNER_TEMP/r83-input"
+          mkdir -p "$RUNNER_TEMP/r83-decode"
+          sha256sum "$RUNNER_TEMP/r83-input/original.inc" > "$RUNNER_TEMP/r83-decode/fragment-sha256.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/r83-decode/executing-source.txt"
+      - name: Execute host CPU decoder and independent record oracle
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/r83-input" qualification/cre_gpu_r83_fecs_trace/decoder_test.c -o "$RUNNER_TEMP/r83-test"
+          "$RUNNER_TEMP/r83-test" | tee "$RUNNER_TEMP/r83-decode/result.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r83-fecs-decoder
+          path: ${{ runner.temp }}/r83-decode/
+          retention-days: 7
+          if-no-files-found: warn
+  synthetic-evidence-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise one-transition synthetic evidence guard
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r83-guard"
+          python3 -B qualification/cre_gpu_r83_fecs_trace/trace_guard.py "$RUNNER_TEMP/r83-guard/result.json"
+          git rev-parse HEAD > "$RUNNER_TEMP/r83-guard/executing-source.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r83-fecs-guard
+          path: ${{ runner.temp }}/r83-guard/
+          retention-days: 7
+          if-no-files-found: warn
