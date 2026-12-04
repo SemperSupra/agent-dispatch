@@ -28,6 +28,7 @@ jobs:
           python3 qualification/federated_mesh_census/provider_probe.py selftest
           python3 qualification/federated_mesh_census/provider_diagnostics.py
           python3 qualification/federated_mesh_census/inventory_screen.py
+          python3 qualification/federated_mesh_census/runtime_screen.py
   qemu-original-ipc-provider:
     strategy:
       fail-fast: false
@@ -49,7 +50,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
-      - name: Original provider isolated inventory screen under QEMU
+      - name: Original provider volatile runtime screen under QEMU
         run: |
           set -euo pipefail
           umask 077
@@ -61,7 +62,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qemu-provider-inventory-facts-${{ matrix.device }}
+          name: qemu-provider-runtime-facts-${{ matrix.device }}
           path: ${{ runner.temp }}/loader-facts/receipt.json
           retention-days: 7
           if-no-files-found: warn

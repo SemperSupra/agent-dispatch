@@ -12,7 +12,8 @@ from loader import UNIT_PINS,index_root,contained_regular,elf_identity,machine_m
 from native_probe import QEMU_PATH,MAX_TRACE,verify_scope,prepare_mounts,trace_facts
 from ipc_witness import host_connects,guest_connects,PATH,MAX_LINES
 from provider_diagnostics import EXTRA_TRACE,summarize_host,summarize_guest,unit_order
-from inventory_screen import install_inventory,predecessor_audit,schedule,evaluate
+from inventory_screen import install_inventory,predecessor_audit
+from runtime_screen import install_runtime,verify_stock_var,pid_candidates,pidfile_facts,schedule,evaluate
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -145,14 +146,14 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label):
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,dummy):
+def helper(root,target,uid,gid,result,runtime):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
     try:
         if os.geteuid()!=0 or uid==0 or gid==0:raise ValueError("identity")
         report["initialIsolation"]=verify_scope()
-        report["inventory"]=install_inventory(dummy)
+        report["inventory"]=install_inventory(False)
         last_cap=int(P("/proc/sys/kernel/cap_last_cap").read_text())
         if not 0<=last_cap<=63:raise ValueError("capability budget")
         names,_=index_root(root)
@@ -161,7 +162,10 @@ def helper(root,target,uid,gid,result,dummy):
         if digest(mesh)!=PINS["meshd"][idx]:raise ValueError("mesh pin")
         provider,admission=provider_admission(root,mesh,idx);report["providerAdmission"]=admission
         cpu="24KEc" if idx==0 else "max"
+        candidates=pid_candidates(provider)
+        if not candidates:raise ValueError("no source-bound PID file literal")
         report.update(prepare_mounts(root))
+        report["runtimeTreatment"]=install_runtime(root,runtime,uid,gid)
         with tempfile.TemporaryDirectory(prefix="provider-witness-") as d:
             s=P(d)
             cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
@@ -181,7 +185,8 @@ def helper(root,target,uid,gid,result,dummy):
             if not ok:endpoints=set()
             pg,ph,p=capture(root,uid,gid,last_cap,cpu,[guest_name(root,provider)],s,"provider")
             p.update(guestTrace=trace_facts(pg,root,idx),hostBindWitness=bind_facts(ph,QEMU_PATH,endpoints),
-                     startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)})
+                     startupDiagnostics={"host":summarize_host(ph,QEMU_PATH),"guest":summarize_guest(pg)},
+                     pidfileWitness=pidfile_facts(ph,QEMU_PATH,candidates))
             report["provider"]=p
             report["status"]="OBSERVED_PROVIDER_STARTUP" if p["guestTrace"]["guestSyscallLines"] and p["hostBindWitness"]["targetExecObserved"] and p["launcherReaped"] and not p["traceAtByteLimit"] else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:report["errorClass"]=type(e).__name__
@@ -190,7 +195,7 @@ def helper(root,target,uid,gid,result,dummy):
 
 def main(target,out,donor):
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-provider-inventory-screen/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":"public.mesh-provider-runtime-screen/v1","target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -215,18 +220,22 @@ def main(target,out,donor):
             r["providerAdmission"]=admission
             r["staticProviderClosure"]=Audit(root,elf_identity(provider)).closure(provider)
             r["stockPredecessorAudit"]=predecessor_audit(root,provider,UNIT_PIN)
+            verify_stock_var(root)
+            candidates=pid_candidates(provider)
+            if not candidates:raise ValueError("no source-bound PID file literal")
+            r["runtimeSourceEvidence"]={"stockVarEmpty":True,"pidfileLiteralCandidates":len(candidates),"stockPredecessorExecuted":False}
             qemu=shutil.which("qemu-mips-static" if idx==0 else "qemu-arm-static")
             if not qemu or interpreter(metadata(P(qemu),"-l")) is not None:raise ValueError("static emulator")
             q=root/QEMU_PATH.lstrip("/")
             if q.exists() or q.is_symlink():raise ValueError("overlay collision")
             shutil.copyfile(qemu,q);q.chmod(0o555)
             stage="execution";r["replicates"]=[]
-            r["design"]={"factor":"GENERIC_ISOLATED_DUMMY_INTERFACE","seed":87+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_COUNTERBALANCED_SECOND","predecessorExecuted":False}
+            r["design"]={"factor":"VOLATILE_RUNTIME_DIRECTORY","seed":90+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_BLOCK_REVERSED_SECOND","predecessorExecuted":False}
             for n,cell in enumerate(schedule(target)):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),"1" if cell["dummy"] else "0"],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"]],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
@@ -276,5 +285,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]=="1"))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7]))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3])))
