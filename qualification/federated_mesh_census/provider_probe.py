@@ -20,6 +20,7 @@ from kernel_witness import observe as observe_kernel,namespace_children,retire
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 from owner_reference import screen as reference_screen
 from resource_class import facts as resource_facts
+import logging_doe as logdoe
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -120,7 +121,7 @@ def bind_facts(raw,exe,expected):
             "consumerEndpointListenWitness":bool(valid and listens&expected),
             "endpointOwnerVerified":False,"serviceReadyVerified":False}
 
-def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=None):
+def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=None,logging_sink=None):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
     ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
@@ -136,7 +137,9 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
         if label=="provider":
             running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION,during)
         else:
-            try:proc.wait(timeout=DURATION)
+            try:
+                if label=="logging-consumer":logdoe.wait(proc,DURATION,logging_sink)
+                else:proc.wait(timeout=DURATION)
             except subprocess.TimeoutExpired:
                 running=True
                 try:os.killpg(proc.pid,signal.SIGTERM)
@@ -146,6 +149,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
                     try:os.killpg(proc.pid,signal.SIGKILL)
                     except ProcessLookupError:pass
                     proc.wait(timeout=2)
+    if logging_sink is not None:logging_sink.drain()
     raw=err.read_bytes()[:MAX_TRACE].decode("utf-8","replace")
     host=trace.read_bytes()[:MAX_TRACE].decode("utf-8","replace") if trace.is_file() else ""
     r={"exitCode":proc.returncode,"runningAtObservation":running,"launcherReaped":proc.poll() is not None,
@@ -156,7 +160,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode="cohort"):
+def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode="cohort",logging_present=False):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
@@ -182,6 +186,26 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
             cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
             ctl["guestSyscallLines"]=trace_facts(cg,root,idx)["guestSyscallLines"];report["control"]=ctl
             if ctl["exitCode"]!=0 or not ctl["guestSyscallLines"] or ctl["traceAtByteLimit"]:raise ValueError("control refused")
+            if mode=="logging-doe":
+                path=logdoe.verify_mount(root)
+                if namespace_children():raise ValueError("unexpected children")
+                sink=logdoe.Sink(path) if logging_present else None
+                try:
+                    report["sameUidConnectProbe"]=logdoe.probe(root,uid,gid,last_cap,sink)
+                    if report["sameUidConnectProbe"]!=("SUCCESS" if logging_present else "ENOENT"):
+                        raise ValueError("logging availability admission")
+                    g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"logging-consumer",logging_sink=sink)
+                    report["consumer"]=m
+                    report["loggingWitness"]=logdoe.connection_facts(g,h,QEMU_PATH)
+                    report["guestStartup"]=logdoe.guest_startup(g)
+                    report["capture"]=sink.report() if sink else {"receivedDatagrams":0,"receivedBytes":0,"truncatedDatagrams":0,"receiveBudgetReached":False,"replySent":False,"payloadPersisted":False,"stockLoggerExecuted":False}
+                finally:
+                    if sink is not None:sink.close()
+                report["socketRetired"]=not path.exists() and not path.is_symlink()
+                report["namespaceRetired"]=not namespace_children()
+                report["status"]="OBSERVED_LOGGING_DOE"
+                result.write_text(json.dumps(report,sort_keys=True)+"\n")
+                return 0
             g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"consumer")
             gs=guest_connects(g);pid,hs,scope=host_connects(h,QEMU_PATH)
             endpoints={x[4] for x in hs if x[4] is not None}
@@ -238,9 +262,9 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
     return 0
 
 def main(target,out,donor,mode="cohort"):
-    if mode not in ("cohort","owner-reference","resource-class"):raise ValueError("unsupported experiment mode")
+    if mode not in ("cohort","owner-reference","resource-class","logging-doe"):raise ValueError("unsupported experiment mode")
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
+    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-logging-doe/v1" if mode=="logging-doe" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -278,6 +302,9 @@ def main(target,out,donor,mode="cohort"):
             stage="execution";r["replicates"]=[]
             r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
             cells=schedule(target)
+            if mode=="logging-doe":
+                r["design"]={"factor":"CONVENTIONAL_LOGGING_CAPTURE_AVAILABILITY","freshNamespacePerTrial":True,"fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":105+int(target),"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","stockLoggerExecuted":False}
+                cells=logdoe.schedule(target)
             if mode in ("owner-reference","resource-class"):
                 r["design"]={"factor":"BOUNDED_STOCK_REFERENCE_SCREEN" if mode=="owner-reference" else "CONVENTIONAL_RESOURCE_CLASS_SCREEN","freshNamespacePerTrial":True,
                     "fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"originalConsumerBaseline":True,
@@ -287,7 +314,7 @@ def main(target,out,donor,mode="cohort"):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0",mode],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0",mode,"1" if cell.get("loggingPresent") else "0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
@@ -295,17 +322,18 @@ def main(target,out,donor,mode="cohort"):
                 r["replicates"].append(row)
             stage="comparison"
             if mode=="cohort":r["comparison"]=evaluate(r["replicates"])
+            if mode=="logging-doe":r["comparison"]=logdoe.evaluate(r["replicates"])
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT"}[mode]
+            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT","logging-doe":"OBSERVED_LOGGING_DOE"}[mode]
             r["status"]=expected if all(x["observation"]["status"]==expected for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
     print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
-    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN","OBSERVED_RESOURCE_CLASS") else 2
+    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN","OBSERVED_RESOURCE_CLASS","OBSERVED_LOGGING_DOE") else 2
 
 class Controls(unittest.TestCase):
     def trace(self,result="0",endpoint="/synthetic/socket"):
@@ -339,5 +367,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1",sys.argv[10] if len(sys.argv)>10 else "cohort"))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1",sys.argv[10] if len(sys.argv)>10 else "cohort",len(sys.argv)>11 and sys.argv[11]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3]),sys.argv[4] if len(sys.argv)>4 else "cohort"))
