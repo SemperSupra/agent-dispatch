@@ -333,7 +333,10 @@ jobs:
           elif profile=='cgroups':
               neg(base,'cgroup_mount',{errno.ENODEV,errno.EINVAL});neg(base,'bpf_create',{errno.ENOSYS})
           elif profile=='integrity':
-              neg(base,'dm_control',{errno.ENOENT,errno.ENODEV,errno.ENXIO})
+              # Device mapper may exist without the verity target; observe, do not assume.
+              if base.get('dm_control')==[0,0]:
+                  pos(base,'dm_list_versions');neg(base,'dm_verity_registered',{0})
+              else:neg(base,'dm_control',{errno.ENOENT,errno.ENODEV,errno.ENXIO})
           for r in rows[1:]:
               c=r['checks']
               if profile=='binder':
