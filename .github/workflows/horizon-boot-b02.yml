@@ -1,0 +1,381 @@
+name: ARM64 Android kernel capability restoration B02
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-boot-b02.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  feature:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [binder, cgroups, integrity]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Materialize exact public diagnostic source and retained artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15570267106 vendor.zip 3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391
+          fetch 15785309033 timer.zip 17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b
+          fetch 15786673072 provider.zip 2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35
+          fetch 15878201307 b01.zip e2555c65d5058e4e704dc0b532f3a8634c66dbb846a19fa3734661f7eee33cd3
+          unzip -p vendor.zip kernel.config > out/baseline.config
+          unzip -p vendor.zip compat.patch > out/compat.patch
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb -d out
+          unzip -q b01.zip android-init.c vendor-probe.py -d out
+          echo 'd086384e060d3df377e73d31b0aad978beb2537bd81ede6344f504d0a7df69aa  out/baseline.config' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev device-tree-compiler qemu-system-arm libfdt1 cpio
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream fetch -q --depth=1 https://github.com/facebookincubator/oculus-linux-kernel.git 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git -C upstream rev-parse 'HEAD^{tree}')" = ccffa3b3e4019fd3fea33913818ec1574d9f9e8c
+          test "$(git hash-object upstream/drivers/android/Kconfig)" = 491751ab0dbf23bc2931c51283a37e3a1d1b92b1
+          test "$(git hash-object upstream/drivers/staging/oculus/include/linux/hzos_ext.h)" = 6e68fe832f4da00a0c92ccf2049f4660c3a08c1c
+          test "$(git hash-object upstream/kernel/cgroup/cgroup.c)" = 443a0a41bc79dc5f68b4f09703a1fd58af5411bc
+          test "$(git hash-object upstream/include/uapi/linux/android/binderfs.h)" = 87410477aea91cdccf57af137c74b2c8adc08187
+          test "$(git hash-object upstream/include/uapi/linux/android/binder.h)" = cd973628dc2cde98832c887c921ea0f31907f71e
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          sha256sum out/compat.patch out/android-init.c out/vendor-probe.py > out/materialized.sha256
+      - name: Resolve one feature cohort with actual Kconfig and report every delta
+        run: |
+          set -euo pipefail
+          cp out/baseline.config upstream/.config
+          cfg=upstream/scripts/config
+          case "$PROFILE" in
+            binder) keys='ANDROID ANDROID_BINDER_IPC ANDROID_BINDERFS';;
+            cgroups) keys='META HZOS_EXT CGROUPS CGROUP_SCHED FAIR_GROUP_SCHED CGROUP_CPUACCT CGROUP_FREEZER BPF_SYSCALL CGROUP_BPF ANDROID_VENDOR_HOOKS';;
+            integrity) keys='AUDIT SECURITY SECURITY_NETWORK SECURITYFS SECURITY_SELINUX MD BLK_DEV_DM DM_VERITY CRYPTO_SHA256 FS_ENCRYPTION FS_VERITY';;
+            *) exit 2;;
+          esac
+          printf '%s\n' "$keys" > out/requested.txt
+          for k in $keys; do "$cfg" --file upstream/.config -e "$k"; done
+          if [ "$PROFILE" = binder ]; then "$cfg" --file upstream/.config --set-str ANDROID_BINDER_DEVICES binder,hwbinder,vndbinder; fi
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cp upstream/.config out/kernel.config
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,os
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def config(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  m=re.fullmatch(r'(CONFIG_\w+)=(.*)',l)
+                  if m:k,v=m[1],m[2]
+                  else:
+                      m=re.fullmatch(r'# (CONFIG_\w+) is not set',l)
+                      if not m:continue
+                      k,v=m[1],'n'
+                  need(k not in d or d[k]==v,'contradiction '+k);d[k]=v
+              return d
+          a,b=map(config,[o/'baseline.config',o/'kernel.config'])
+          keys=['CONFIG_'+k for k in (o/'requested.txt').read_text().split()]
+          diff=[{'key':k,'before':a.get(k),'after':b.get(k)} for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)]
+          unmet=[k for k in keys if b.get(k)!='y']
+          protected=['CONFIG_ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT','CONFIG_MODULE_SIG','CONFIG_SECURITY_SELINUX','CONFIG_DM_VERITY','CONFIG_FS_VERITY','CONFIG_SECCOMP','CONFIG_SECCOMP_FILTER','CONFIG_QCOM_PDC','CONFIG_SPMI_MSM_PMIC_ARB','CONFIG_SERIAL_MSM_GENI','CONFIG_SERIAL_MSM_GENI_CONSOLE']
+          regression=[k for k in protected if a.get(k)=='y' and b.get(k)!='y']
+          result={'profile':os.environ['PROFILE'],'requested':{k:b.get(k) for k in keys},'unmet':unmet,'protected_regressions':regression,'delta':diff,'config_sha256':hashlib.sha256((o/'kernel.config').read_bytes()).hexdigest(),'scope':'diagnostic isolated feature restoration; no full Android or stock config certification'}
+          (o/'config-difference.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k!='delta'}));print('CONFIG_DELTA_COUNT',len(diff))
+          need(not unmet and not regression,'configuration gate')
+          if os.environ['PROFILE']=='binder':need(b.get('CONFIG_ANDROID_BINDER_DEVICES')=='"binder,hwbinder,vndbinder"','binder names')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-b02-config-${{ matrix.profile }}
+          path: |
+            out/baseline.config
+            out/kernel.config
+            out/config-difference.json
+            out/configure.log
+            out/compat.patch
+            out/source-identity.txt
+            out/clang-version.txt
+            out/materialized.sha256
+            out/requested.txt
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compile actual linked Image for this cohort
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/System.map
+          sha256sum out/candidate.kernel out/System.map > out/candidate.sha256
+          test -s out/candidate.kernel
+      - name: Build original bounded guest interface probes against exact UAPI
+        run: |
+          set -euo pipefail
+          mkdir -p out/include/linux/android
+          cp upstream/include/uapi/linux/android/{binder,binderfs}.h out/include/linux/android/
+          cat > out/feature.inc <<'C'
+          /* Original fixture: guest-only scratch state; no physical devices or policy changes. */
+          #include <sys/ioctl.h>
+          #include <sys/wait.h>
+          #include <sys/syscall.h>
+          #include <linux/android/binderfs.h>
+          #include <linux/bpf.h>
+          #include <linux/dm-ioctl.h>
+          static void b02_result(const char *n,int rc,int error){
+            report("HOS_B02_CHECK name=%s rc=%d errno=%d\n",n,rc,error);
+          }
+          static int write_text(const char *p,const char *s){
+            int f=open(p,O_WRONLY);
+            if(f<0)return -1;
+            ssize_t n=write(f,s,strlen(s));int e=errno;close(f);errno=e;
+            return n==(ssize_t)strlen(s)?0:-1;
+          }
+          static void b02_binder(void){
+            mkdir("/b02-binder",0700);
+            int rc=mount("binder","/b02-binder","binder",0,NULL);
+            b02_result("binder_mount",rc,rc?errno:0);
+            if(rc)return;
+            int fd=open("/b02-binder/binder-control",O_RDWR|O_CLOEXEC);
+            b02_result("binder_control",fd<0?-1:0,fd<0?errno:0);
+            if(fd>=0){
+              struct binderfs_device req={0};strcpy(req.name,"cre-test");
+              rc=ioctl(fd,BINDER_CTL_ADD,&req);b02_result("binder_add",rc,rc?errno:0);
+              if(!rc){
+                struct stat st;rc=stat("/b02-binder/cre-test",&st);
+                int identity=!rc&&S_ISCHR(st.st_mode)&&major(st.st_rdev)==req.major&&minor(st.st_rdev)==req.minor;
+                b02_result("binder_identity",identity?0:-1,0);
+                int b=open("/b02-binder/cre-test",O_RDWR|O_CLOEXEC);
+                struct binder_version v={0};
+                rc=b<0?-1:ioctl(b,BINDER_VERSION,&v);
+                b02_result("binder_version",rc,rc?errno:0);
+                report("HOS_B02_BINDER_PROTOCOL=%d expected=%d\n",v.protocol_version,BINDER_CURRENT_PROTOCOL_VERSION);
+                if(b>=0)close(b);
+                struct binderfs_device dup={0};strcpy(dup.name,"cre-test");
+                rc=ioctl(fd,BINDER_CTL_ADD,&dup);b02_result("binder_duplicate",rc,rc?errno:0);
+                rc=unlink("/b02-binder/cre-test");b02_result("binder_remove",rc,rc?errno:0);
+                rc=access("/b02-binder/cre-test",F_OK);b02_result("binder_absent",rc,rc?errno:0);
+              }
+              close(fd);
+            }
+            rc=umount("/b02-binder");b02_result("binder_unmount",rc,rc?errno:0);
+          }
+          static void b02_cgroups(void){
+            mkdir("/b02-cg",0700);
+            int rc=mount("none","/b02-cg","cgroup2",0,NULL);
+            b02_result("cgroup_mount",rc,rc?errno:0);
+            if(!rc){
+              char b[512],p[128],id[32];
+              rc=readval("/b02-cg/cgroup.controllers",b,sizeof b);b02_result("cgroup_controllers",rc,rc?errno:0);
+              if(!rc)report("HOS_B02_CONTROLLERS=%s\n",b);
+              rc=mkdir("/b02-cg/cre-test",0700);b02_result("cgroup_create",rc,rc?errno:0);
+              if(!rc){
+                int f[2];
+                if(pipe(f)==0){
+                  pid_t child=fork();
+                  if(child==0){close(f[1]);char c;int ok=read(f[0],&c,1)==1;close(f[0]);_exit(ok?0:1);}
+                  close(f[0]);
+                  if(child>0){
+                    snprintf(id,sizeof id,"%ld",(long)child);
+                    rc=write_text("/b02-cg/cre-test/cgroup.procs",id);b02_result("cgroup_move",rc,rc?errno:0);
+                    snprintf(p,sizeof p,"/proc/%ld/cgroup",(long)child);
+                    rc=readval(p,b,sizeof b);
+                    int member=!rc&&strstr(b,"0::/cre-test")!=NULL;
+                    b02_result("cgroup_member",member?0:-1,rc?errno:0);
+                    if(!rc)report("HOS_B02_MEMBERSHIP=%s\n",b);
+                    rc=rmdir("/b02-cg/cre-test");b02_result("cgroup_busy_remove",rc,rc?errno:0);
+                    (void)write(f[1],"x",1);close(f[1]);int status=0;
+                    pid_t got=waitpid(child,&status,0);
+                    b02_result("cgroup_child_exit",got==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0?0:-1,0);
+                  }else{b02_result("cgroup_fork",-1,errno);close(f[1]);}
+                }
+                rc=rmdir("/b02-cg/cre-test");b02_result("cgroup_remove",rc,rc?errno:0);
+              }
+              rc=umount("/b02-cg");b02_result("cgroup_unmount",rc,rc?errno:0);
+            }
+            union bpf_attr a={0};
+            a.map_type=BPF_MAP_TYPE_ARRAY;a.key_size=4;a.value_size=8;a.max_entries=1;
+            int fd=(int)syscall(__NR_bpf,BPF_MAP_CREATE,&a,sizeof a);
+            b02_result("bpf_create",fd<0?-1:0,fd<0?errno:0);
+            if(fd>=0){
+              uint32_t key=0;uint64_t value=UINT64_C(0x1234abcd9876ef01),observed=0;
+              memset(&a,0,sizeof a);a.map_fd=fd;a.key=(uint64_t)(uintptr_t)&key;a.value=(uint64_t)(uintptr_t)&value;a.flags=BPF_ANY;
+              rc=(int)syscall(__NR_bpf,BPF_MAP_UPDATE_ELEM,&a,sizeof a);b02_result("bpf_update",rc,rc?errno:0);
+              a.value=(uint64_t)(uintptr_t)&observed;a.flags=0;
+              rc=(int)syscall(__NR_bpf,BPF_MAP_LOOKUP_ELEM,&a,sizeof a);b02_result("bpf_lookup",rc,rc?errno:0);
+              b02_result("bpf_value",observed==value?0:-1,0);
+              report("HOS_B02_BPF_VALUE=%llx\n",(unsigned long long)observed);
+              key=1;rc=(int)syscall(__NR_bpf,BPF_MAP_LOOKUP_ELEM,&a,sizeof a);b02_result("bpf_oob",rc,rc?errno:0);
+              close(fd);
+            }
+          }
+          static void b02_integrity(void){
+            mkdir("/b02-selinux",0700);
+            int rc=mount("selinuxfs","/b02-selinux","selinuxfs",0,NULL);
+            b02_result("selinux_mount",rc,rc?errno:0);
+            if(!rc){
+              char b[128];rc=readval("/b02-selinux/enforce",b,sizeof b);b02_result("selinux_enforce_read",rc,rc?errno:0);
+              if(!rc)report("HOS_B02_ENFORCE=%s\n",b);
+              rc=umount("/b02-selinux");b02_result("selinux_unmount",rc,rc?errno:0);
+            }
+            int fd=open("/dev/mapper/control",O_RDWR|O_CLOEXEC);
+            b02_result("dm_control",fd<0?-1:0,fd<0?errno:0);
+            if(fd>=0){
+              union {struct dm_ioctl d;uint64_t align;unsigned char bytes[16384];} u={0};
+              u.d.version[0]=DM_VERSION_MAJOR;u.d.version[1]=0;u.d.version[2]=0;
+              u.d.data_size=sizeof u.bytes;u.d.data_start=sizeof u.d;
+              rc=ioctl(fd,DM_LIST_VERSIONS,&u);b02_result("dm_list_versions",rc,rc?errno:0);
+              int found=0,bad=0;
+              if(!rc){
+                size_t pos=u.d.data_start,end=u.d.data_size;unsigned count=0;
+                if(end>sizeof u.bytes||(u.d.flags&DM_BUFFER_FULL_FLAG))bad=1;
+                while(!bad&&pos+sizeof(struct dm_target_versions)<end&&count++<128){
+                  struct dm_target_versions *v=(void*)(u.bytes+pos);
+                  size_t lim=v->next?v->next:end-pos;
+                  if(lim<=sizeof *v||lim>end-pos||!memchr(v->name,0,lim-sizeof *v)){bad=1;break;}
+                  if(!strcmp(v->name,"verity"))found=1;
+                  report("HOS_B02_DM_TARGET=%s %u.%u.%u\n",v->name,v->version[0],v->version[1],v->version[2]);
+                  if(!v->next)break;
+                  pos+=v->next;
+                }
+              }
+              b02_result("dm_verity_registered",found&&!bad?0:-1,0);close(fd);
+            }
+          }
+          static void b02_probe(void){
+          #if B02_PROFILE == 1
+            b02_binder();
+          #elif B02_PROFILE == 2
+            b02_cgroups();
+          #elif B02_PROFILE == 3
+            b02_integrity();
+          #else
+          #error unsupported B02_PROFILE
+          #endif
+            report("HOS_B02_DONE\n");
+          }
+          C
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out');s=(o/'android-init.c').read_text()
+          a='int main(void){';b='  android_observe();'
+          inc=(o/'feature.inc').read_text()+'\n'
+          if s.count(a)!=1 or s.count(b)!=1:raise ValueError('source anchor drift')
+          t=s.replace(a,inc+a).replace(b,b+'\n  b02_probe();')
+          if t.replace(inc+a,a).replace(b+'\n  b02_probe();',b)!=s:raise ValueError('nonlocal change')
+          (o/'feature-init.c').write_text(t)
+          p=o/'vendor-probe.py';s=p.read_text()
+          a="cases=[('android-observe','vendor.kernel','console-only.dtb','on'),('android-repeat','vendor.kernel','console-only.dtb','on')]"
+          b="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          if s.count(a)!=1:raise ValueError('case anchor drift')
+          t=s.replace(a,b)
+          if t.replace(b,a)!=s:raise ValueError('nonlocal harness change')
+          p.write_text(t)
+          PY
+          case "$PROFILE" in binder) n=1;; cgroups) n=2;; integrity) n=3;; esac
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -Iout/include -DB02_PROFILE="$n" -o rootfs/init out/feature-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/android-initramfs.cpio.gz
+          sha256sum rootfs/init out/android-initramfs.cpio.gz > out/fixture.sha256
+          python3 -m py_compile out/vendor-probe.py
+      - name: Execute baseline and repeated candidate guests and classify actual effects
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          cat > out/feature-audit.py <<'PY'
+          import json,os,pathlib,re,errno
+          o=pathlib.Path('out');profile=os.environ['PROFILE']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          runs=json.loads((o/'vendor-probe-results.json').read_text())['cases']
+          need([r['name'] for r in runs]==['baseline','candidate','candidate-repeat'],'case order')
+          rows=[]
+          for r in runs:
+              name=r['name'];raw=(o/(name+'.pl011')).read_text(errors='replace')
+              matches=re.findall(r'HOS_B02_CHECK name=(\w+) rc=(-?\d+) errno=(\d+)',raw)
+              checks={n:[int(rc),int(e)] for n,rc,e in matches}
+              need(len(checks)==len(matches),'duplicate observation')
+              rows.append({'case':name,'boot_pass':r['boot_pass'],'observer_complete':raw.count('HOS_B02_DONE')==1,'checks':checks,'values':re.findall(r'HOS_B02_(?:BINDER_PROTOCOL|CONTROLLERS|MEMBERSHIP|BPF_VALUE|ENFORCE|DM_TARGET)=[^\r\n]*',raw)})
+          # Write observations even if candidate feature is not qualified.
+          (o/'feature-result.json').write_text(json.dumps({'profile':profile,'cases':rows,'scope':'isolated source-built diagnostic guest; binder lifecycle not RPC; LSM/verity registration not policy/cryptographic behavior'},sort_keys=True,indent=2)+'\n')
+          print(json.dumps(rows,sort_keys=True))
+          for r in rows:need(r['boot_pass'] and r['observer_complete'],'guest did not complete '+r['case'])
+          def pos(c,*keys):
+              for k in keys:need(c.get(k)==[0,0],'positive '+k)
+          def neg(c,k,errors):
+              v=c.get(k);need(v is not None and v[0]==-1 and v[1] in errors,'negative '+k+': '+str(v))
+          base=rows[0]['checks']
+          if profile=='binder':
+              neg(base,'binder_mount',{errno.ENODEV,errno.EINVAL})
+          elif profile=='cgroups':
+              neg(base,'cgroup_mount',{errno.ENODEV,errno.EINVAL});neg(base,'bpf_create',{errno.ENOSYS})
+          elif profile=='integrity':
+              # Device mapper may exist without the verity target; observe, do not assume.
+              if base.get('dm_control')==[0,0]:
+                  pos(base,'dm_list_versions');neg(base,'dm_verity_registered',{0})
+              else:neg(base,'dm_control',{errno.ENOENT,errno.ENODEV,errno.ENXIO})
+          for r in rows[1:]:
+              c=r['checks']
+              if profile=='binder':
+                  pos(c,'binder_mount','binder_control','binder_add','binder_identity','binder_version','binder_remove','binder_unmount')
+                  neg(c,'binder_duplicate',{errno.EEXIST});neg(c,'binder_absent',{errno.ENOENT})
+                  m=re.fullmatch(r'HOS_B02_BINDER_PROTOCOL=(\d+) expected=(\d+)',next((v for v in r['values'] if 'BINDER_PROTOCOL' in v),''))
+                  need(m and int(m[1])==int(m[2]) and int(m[1])>0,'protocol')
+              elif profile=='cgroups':
+                  pos(c,'cgroup_mount','cgroup_controllers','cgroup_create','cgroup_move','cgroup_member','cgroup_child_exit','cgroup_remove','cgroup_unmount','bpf_create','bpf_update','bpf_lookup','bpf_value')
+                  neg(c,'cgroup_busy_remove',{errno.EBUSY});neg(c,'bpf_oob',{errno.ENOENT,errno.E2BIG})
+                  need('HOS_B02_BPF_VALUE=1234abcd9876ef01' in r['values'],'BPF value')
+              elif profile=='integrity':
+                  pos(c,'selinux_mount','selinux_enforce_read','selinux_unmount','dm_control','dm_list_versions','dm_verity_registered')
+                  need('HOS_B02_ENFORCE=1' in r['values'],'enforcement flag not enabled')
+          print('HOS_B02_SCOPED_PASS',profile)
+          PY
+          python3 -O out/feature-audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-b02-native-${{ matrix.profile }}
+          path: |
+            out/build.log
+            out/build-exit.txt
+            out/candidate.kernel
+            out/candidate.sha256
+            out/kernel.config
+            out/System.map
+            out/feature.inc
+            out/feature-init.c
+            out/feature-audit.py
+            out/vendor-probe.py
+            out/*.pl011
+            out/*.geni
+            out/*.qmp.json
+            out/*.trace
+            out/*.stderr
+            out/vendor-probe-results.json
+            out/feature-result.json
+            out/fixture.sha256
+          retention-days: 7
+          if-no-files-found: warn
