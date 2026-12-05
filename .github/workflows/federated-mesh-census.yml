@@ -1,0 +1,82 @@
+name: Public firmware component census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/federated-mesh-census.yml'
+      - 'qualification/federated_mesh_census/**'
+permissions:
+  contents: read
+jobs:
+  census-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install host observation tool
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends strace
+      - run: |
+          python3 qualification/federated_mesh_census/census.py selftest
+          python3 qualification/federated_mesh_census/abi.py selftest
+          python3 qualification/federated_mesh_census/loader.py selftest
+          python3 qualification/federated_mesh_census/primitives.py selftest
+          python3 qualification/federated_mesh_census/boundary.py selftest
+          python3 qualification/federated_mesh_census/paircompare.py selftest
+          python3 qualification/federated_mesh_census/native_probe.py selftest
+          python3 qualification/federated_mesh_census/ipc_witness.py
+          python3 qualification/federated_mesh_census/provider_probe.py selftest
+          python3 qualification/federated_mesh_census/provider_diagnostics.py
+          python3 qualification/federated_mesh_census/inventory_screen.py
+          python3 qualification/federated_mesh_census/runtime_screen.py
+          python3 qualification/federated_mesh_census/lineage_witness.py
+          python3 qualification/federated_mesh_census/endpoint_context.py
+          python3 qualification/federated_mesh_census/tmp_screen.py
+          python3 qualification/federated_mesh_census/kernel_witness.py
+          python3 qualification/federated_mesh_census/cohort_screen.py
+          python3 qualification/federated_mesh_census/owner_reference.py
+          python3 qualification/federated_mesh_census/reference_graph.py selftest
+          python3 qualification/federated_mesh_census/resource_class.py
+          python3 qualification/federated_mesh_census/candidate_compare.py selftest
+          python3 qualification/federated_mesh_census/logging_doe.py
+          python3 qualification/federated_mesh_census/logger_audit.py selftest
+          python3 qualification/federated_mesh_census/native_code_re.py selftest
+          python3 qualification/federated_mesh_census/debug_startup.py selftest
+          python3 qualification/federated_mesh_census/shm_doe.py
+  stock-shm-liveness:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: ['7590', '3000']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install QEMU and tracing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
+      - name: Shared-memory treatment and passive target liveness witness
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          mkdir -p "$RUNNER_TEMP/loader-facts"
+          python3 qualification/federated_mesh_census/provider_probe.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor" shm-liveness
+      - name: Retain bounded fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-shm-liveness-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/loader-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
