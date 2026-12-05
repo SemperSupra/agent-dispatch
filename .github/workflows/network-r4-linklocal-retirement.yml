@@ -1,0 +1,99 @@
+name: Network R4 isolated link-local forwarding and address retirement
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r4-linklocal-retirement.yml'
+      - 'qualification/network_r4_linklocal_retirement/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-r4-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-cells:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [l2, ra]
+    env:
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pin source and verify direct invocation refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=qualification/network_r4_linklocal_retirement/faults.py
+          test "$(git hash-object "$p")" = 6bc0c6c051e19836c5bede51be6bf51c6396e3a1
+          python3 -m py_compile "$p"
+          command -v ip
+          command -v bridge
+          command -v unshare
+          mkdir -p "$RUNNER_TEMP/network-r4"
+          for mode in l2 frame-send; do
+            set +e
+            env -u OUTER_NETNS -u OUTER_MNTNS python3 "$p" "$mode" > "$RUNNER_TEMP/network-r4/guard-$mode.txt" 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 1
+            grep -q '^REFUSED:' "$RUNNER_TEMP/network-r4/guard-$mode.txt"
+          done
+      - name: Execute only in isolated disposable namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          p="$PWD/qualification/network_r4_linklocal_retirement/faults.py"
+          sudo env OUTER_NETNS="$(readlink /proc/self/ns/net)" OUTER_MNTNS="$(readlink /proc/self/ns/mnt)" \
+            timeout 55s unshare -mn bash -c 'set -euo pipefail; mount --make-rprivate /; mkdir -p /run/netns; mount -t tmpfs tmpfs /run/netns; exec python3 "$1" "$2"' \
+            bash "$p" "$BATCH" > "$RUNNER_TEMP/network-r4/verdict.json" 2> "$RUNNER_TEMP/network-r4/stderr.txt"
+      - name: Independently validate exact scoped observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          batch = os.environ["BATCH"]
+          r = json.loads((Path(os.environ["RUNNER_TEMP"])/"network-r4/verdict.json").read_text())
+          assert r["batch"] == batch and r["status"] == "pass"
+          assert len(set(r["checks"])) == r["count"] == {"l2":17,"ra":9}[batch]
+          expected = ["three isolated ports", "all ports forwarding before treatment"]
+          if batch == "l2":
+              for tag, obs in [
+                  ("broadcast", ["ffffffffffff:88b5"]),
+                  ("1905-header", ["0180c2000013:893a"]),
+                  ("lldp-header", []),
+                  ("lldp-enabled", ["0180c200000e:88cc"]),
+                  ("lldp-restored", []),
+                  ("1905-blocked", []),
+                  ("1905-restored", ["0180c2000013:893a"]),
+              ]:
+                  expected.extend([tag+" sender accepted 60 bytes", tag+" receiver exact expected frames "+str(obs)])
+              expected.append("bridge port forwarding restored")
+          else:
+              expected.extend([
+                  "intended router and address present", "second router and address present",
+                  "second default withdrawn", "second address deprecated but retained after zero PIO",
+                  "remaining valid lifetime positive and bounded", "second address expires naturally",
+                  "intended state retained after expiry",
+              ])
+          assert set(r["checks"]) == set(expected)
+          print("Synthetic Linux forwarding/address-lifetime checks:", r["count"], "kernel:", r["kernel"])
+          PY
+          sha256sum "$RUNNER_TEMP/network-r4/verdict.json" | tee "$RUNNER_TEMP/network-r4/sha256.txt"
+      - name: Preserve synthetic derived receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r4-${{ matrix.batch }}-facts
+          path: ${{ runner.temp }}/network-r4/
+          retention-days: 7
+          if-no-files-found: warn
