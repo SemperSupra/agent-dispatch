@@ -36,7 +36,9 @@ jobs:
           python3 qualification/federated_mesh_census/cohort_screen.py
           python3 qualification/federated_mesh_census/owner_reference.py
           python3 qualification/federated_mesh_census/reference_graph.py selftest
-  stock-reference-graph:
+          python3 qualification/federated_mesh_census/resource_class.py
+          python3 qualification/federated_mesh_census/candidate_compare.py selftest
+  qemu-resource-class:
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -53,23 +55,56 @@ jobs:
           ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
           path: donor
           persist-credentials: false
-      - name: Install static analysis and extraction tools
+      - name: Install QEMU and extraction tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils
-      - name: Bounded stock reference dependency graph
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
+      - name: Conventional resource and socket-kind witness
         run: |
           set -euo pipefail
           umask 077
           test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
           test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
           mkdir -p "$RUNNER_TEMP/loader-facts"
-          python3 qualification/federated_mesh_census/reference_graph.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor"
+          python3 qualification/federated_mesh_census/provider_probe.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor" resource-class
       - name: Retain bounded fact-only receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stock-reference-graph-facts-${{ matrix.device }}
+          name: qemu-resource-class-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/loader-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  stock-reference-homology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install static analysis and extraction tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils
+      - name: Cross-architecture lexical candidate comparison
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          mkdir -p "$RUNNER_TEMP/loader-facts"
+          python3 qualification/federated_mesh_census/candidate_compare.py "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor"
+      - name: Retain bounded fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-reference-homology-facts
           path: ${{ runner.temp }}/loader-facts/receipt.json
           retention-days: 7
           if-no-files-found: warn

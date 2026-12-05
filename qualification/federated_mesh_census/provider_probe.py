@@ -19,6 +19,7 @@ from cohort_screen import schedule,evaluate,consumer_facts
 from kernel_witness import observe as observe_kernel,namespace_children,retire
 from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 from owner_reference import screen as reference_screen
+from resource_class import facts as resource_facts
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -194,6 +195,14 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
             if not m["launcherReaped"] or m["traceAtByteLimit"]:raise ValueError("consumer observation incomplete")
             if not ok:endpoints=set()
             if not ok or not endpoints:raise ValueError("baseline identity unavailable")
+            if mode=="resource-class":
+                if m["hostConnectResults"]!={"ENOENT":len(hs)} or namespace_children():
+                    raise ValueError("missing resource or retirement not witnessed")
+                report["resourceClass"]=resource_facts(h,QEMU_PATH)
+                if not report["resourceClass"]["orderedDescriptorKindWitness"]:raise ValueError("resource kind witness")
+                report["status"]="OBSERVED_RESOURCE_CLASS"
+                result.write_text(json.dumps(report,sort_keys=True)+"\n")
+                return 0
             if mode=="owner-reference":
                 if m["hostConnectResults"]!={"ENOENT":len(hs)} or namespace_children():
                     raise ValueError("missing resource or retirement not witnessed")
@@ -229,9 +238,9 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
     return 0
 
 def main(target,out,donor,mode="cohort"):
-    if mode not in ("cohort","owner-reference"):raise ValueError("unsupported experiment mode")
+    if mode not in ("cohort","owner-reference","resource-class"):raise ValueError("unsupported experiment mode")
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":"public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-original-consumer-cohort/v1","target":target,"status":"NOT_QUALIFIED",
+    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -269,8 +278,8 @@ def main(target,out,donor,mode="cohort"):
             stage="execution";r["replicates"]=[]
             r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
             cells=schedule(target)
-            if mode=="owner-reference":
-                r["design"]={"factor":"BOUNDED_STOCK_REFERENCE_SCREEN","freshNamespacePerTrial":True,
+            if mode in ("owner-reference","resource-class"):
+                r["design"]={"factor":"BOUNDED_STOCK_REFERENCE_SCREEN" if mode=="owner-reference" else "CONVENTIONAL_RESOURCE_CLASS_SCREEN","freshNamespacePerTrial":True,
                     "fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"originalConsumerBaseline":True,
                     "providerLaunched":False,"predecessorExecuted":False,"repetitions":1}
                 cells=[{"block":1,"runtime":"PRESENT_RW","tmpPresent":True,"providerPresent":False}]
@@ -291,12 +300,12 @@ def main(target,out,donor,mode="cohort"):
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            expected="OBSERVED_REFERENCE_SCREEN" if mode=="owner-reference" else "OBSERVED_COHORT"
+            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT"}[mode]
             r["status"]=expected if all(x["observation"]["status"]==expected for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
     print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
-    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN") else 2
+    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN","OBSERVED_RESOURCE_CLASS") else 2
 
 class Controls(unittest.TestCase):
     def trace(self,result="0",endpoint="/synthetic/socket"):
