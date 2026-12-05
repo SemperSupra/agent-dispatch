@@ -1,4 +1,4 @@
-name: CRE protected Raspberry Pi SDHOST pending interrupt epoch
+name: CRE Raspberry Pi RC2 SDHOST reset correction DOE
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -9,7 +9,7 @@ permissions:
 jobs:
   protected-native:
     if: github.event.pull_request.head.repo.full_name == github.repository
-    name: ${{ matrix.board }} protected CRE
+    name: ${{ matrix.board }} ${{ matrix.variant }} protected CRE
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -18,13 +18,22 @@ jobs:
         include:
           - board: raspi2b
             target: arm
+            variant: stock
+          - board: raspi2b
+            target: arm
+            variant: candidate
           - board: raspi3b
             target: aarch64
+            variant: stock
+          - board: raspi3b
+            target: aarch64
+            variant: candidate
     env:
-      PIN: 698104725efad4b29079d857dfdebbd804e34c99
+      PIN: 9751c62358073580cbf330a4df22077a7c6a407c
+      VARIANT: ${{ matrix.variant }}
       BOARD: ${{ matrix.board }}
       TARGET: ${{ matrix.target }}
-      CRE_IMAGE: cre-raspi:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.board }}
+      CRE_IMAGE: cre-raspi:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.board }}-${{ matrix.variant }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -261,6 +270,8 @@ jobs:
           E=Path(os.environ["RUNNER_TEMP"])/"pi-evidence"
           B=Path(os.environ["RUNNER_TEMP"])/"pi-source/build"/("qemu-system-"+os.environ["TARGET"])
           board=os.environ["BOARD"]
+          variant=os.environ["VARIANT"]
+          if variant not in ("stock","candidate"): raise ValueError("unadmitted variant")
           SD=0x3f202000
           G=0x3f200000
           DMA=0x3f007000
@@ -292,7 +303,7 @@ jobs:
               with tempfile.TemporaryDirectory(prefix="sdhost-rdte-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
                   root=Path(root); original=root/"original.img"; img=root/"derivative.img"; lba=32
                   snapshot=True; write=False; reset=kind.endswith("-reset"); pending=kind.startswith("pending-")
-                  c.update(snapshot=snapshot,write_treatment=write,reset_treatment=reset,pending_treatment=pending,lba=lba)
+                  c.update(snapshot=snapshot,write_treatment=write,reset_treatment=reset,pending_treatment=pending,lba=lba,variant=variant)
                   with original.open("xb") as f:
                       f.truncate(8*1024*1024)
                       for n in (31,32,33):
@@ -462,6 +473,10 @@ jobs:
                       check(not(unmasked["status"]&BUSY) and not(unmasked["pending2"]&IRQ) if not pending else True,"cleared control unexpectedly pending")
                       c["retained_source_latch"]=bool(unmasked["status"]&BUSY)
                       c["redelivered_pending"]=bool(unmasked["pending2"]&IRQ)
+                      # The stock reference must reproduce R63; candidate must clear only across reset.
+                      want_pending=pending and (not reset or variant=="stock")
+                      check(c["retained_source_latch"]==want_pending and c["redelivered_pending"]==want_pending,"reset correction discriminator")
+                      check(bool(post["status"]&BUSY)==want_pending,"post-action source latch discriminator")
                       wr(SD+0x20,BUSY); ack=irq_state(); c["acknowledged_irq"]=ack
                       check(not(ack["status"]&BUSY) and not(ack["pending2"]&IRQ),"busy ack did not clear latch/delivery")
                       # Both arms use the identical reinitialization sequence.
@@ -595,7 +610,7 @@ jobs:
           scratch_preflight()
           order=["pending-reset","pending-sham","cleared-reset","cleared-sham"]
           cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
-          result={"source_commit":os.environ["PIN"],"board":board,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
+          result={"source_commit":os.environ["PIN"],"board":board,"variant":variant,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
           (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
           print(json.dumps(result))
           check(result["binary_unchanged"] and len(cases)==8 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
@@ -607,7 +622,7 @@ jobs:
           e=/work/pi-evidence
           test ! -w /opt/fixture.bin
           test ! -w /work/pi-source/build/qemu-system-"$TARGET"
-          cp /opt/fixture.S /opt/fixture.elf /opt/fixture.bin /opt/fixture.disasm /opt/probe.py /opt/source.txt /opt/upstream-sources.sha256 /opt/build-exit.txt /opt/executable.sha256 "$e/"
+          cp /opt/fixture.S /opt/fixture.elf /opt/fixture.bin /opt/fixture.disasm /opt/probe.py /opt/source.txt /opt/upstream-sources.sha256 /opt/build-exit.txt /opt/executable.sha256 /opt/candidate.diff /opt/effective-sdhost.sha256 /opt/variant.txt /opt/patch_reset.py "$e/"
           sleep 5
           ulimit -f 65536
           set +e
@@ -617,15 +632,47 @@ jobs:
           echo "$rc" > "$e/probe-exit.txt"
           exit "$rc"
           SH
+          cat > patch_reset.py <<'PY'
+          import os
+          from pathlib import Path
+          p=Path("hw/sd/bcm2835_sdhost.c")
+          s=p.read_text()
+          old="""static void bcm2835_sdhost_reset(DeviceState *dev)
+          {
+              BCM2835SDHostState *s = BCM2835_SDHOST(dev);
+
+              s->cmd = 0;
+              s->cmdarg = 0;
+              s->edm = 0x0000c60f;
+              trace_bcm2835_sdhost_edm_change("device reset", s->edm);
+              s->config = 0;
+              s->hbct = 0;
+              s->hblc = 0;
+              s->datacnt = 0;
+              s->fifo_pos = 0;
+              s->fifo_len = 0;
+          }
+          """
+          assert s.count(old)==1, "exact pinned reset function mismatch"
+          v=os.environ["VARIANT"]
+          assert v in ("stock","candidate")
+          if v=="candidate":
+              new=old.replace("    s->cmdarg = 0;","    s->cmdarg = 0;\n    s->status = 0;").replace("    s->fifo_len = 0;","    s->fifo_len = 0;\n    bcm2835_sdhost_update_irq(s);")
+              assert new!=old
+              p.write_text(s.replace(old,new))
+          Path("/opt/variant.txt").write_text(v+"\n")
+          PY
           cat > Dockerfile <<'DOCKER'
           ARG BASE
           FROM ${BASE}
           ARG PIN
           ARG BOARD
           ARG TARGET
-          ENV PIN=${PIN} BOARD=${BOARD} TARGET=${TARGET} RUNNER_TEMP=/work PYTHONDONTWRITEBYTECODE=1
+          ARG VARIANT
+          ENV PIN=${PIN} BOARD=${BOARD} TARGET=${TARGET} VARIANT=${VARIANT} RUNNER_TEMP=/work PYTHONDONTWRITEBYTECODE=1
           RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates build-essential ninja-build pkg-config python3-venv python3 libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev clang lld llvm && rm -rf /var/lib/apt/lists/*
-          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
+          COPY patch_reset.py /opt/
+          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && python3 /opt/patch_reset.py && git diff --check && git diff -- hw/sd/bcm2835_sdhost.c > /opt/candidate.diff && if [ "$VARIANT" = candidate ]; then test "$(git diff --name-only)" = hw/sd/bcm2835_sdhost.c && test -s /opt/candidate.diff; else test -z "$(git diff --name-only)" && test ! -s /opt/candidate.diff; fi && sha256sum hw/sd/bcm2835_sdhost.c > /opt/effective-sdhost.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
           COPY fixture.S probe.py entry.sh /opt/
           RUN set -e; if [ "$TARGET" = arm ]; then triplet=armv7a-none-eabi; addr=0x8000; else triplet=aarch64-none-elf; addr=0x80000; fi; clang --target="$triplet" -c /opt/fixture.S -o /opt/fixture.o; ld.lld -Ttext="$addr" --entry=_start --build-id=none /opt/fixture.o -o /opt/fixture.elf; llvm-objcopy -O binary --only-section=.text /opt/fixture.elf /opt/fixture.bin; test "$(stat -c%s /opt/fixture.bin)" -le 16384; llvm-objdump -d /opt/fixture.elf > /opt/fixture.disasm; python3 -m py_compile /opt/probe.py; chmod 755 /opt/entry.sh
           USER 65534:65534
@@ -635,7 +682,7 @@ jobs:
           base="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
           test -n "$base"
           printf '%s\n' "$base" > "$d/base-pin.txt"
-          docker build --label "cre.raspi.materialization=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD" --build-arg BASE="$base" --build-arg PIN="$PIN" --build-arg BOARD="$BOARD" --build-arg TARGET="$TARGET" -t "$CRE_IMAGE" "$d"
+          docker build --label "cre.raspi.materialization=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD-$VARIANT" --build-arg BASE="$base" --build-arg PIN="$PIN" --build-arg BOARD="$BOARD" --build-arg TARGET="$TARGET" --build-arg VARIANT="$VARIANT" -t "$CRE_IMAGE" "$d"
       - name: Exercise CRE public protected runtime primitives
         shell: bash
         run: |
@@ -657,7 +704,7 @@ jobs:
           tag=os.environ["CRE_IMAGE"]
           name="cre-raspi-"+uuid.uuid4().hex
           key=uuid.uuid4().hex
-          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused QEMU SDHOST pending interrupt reset epoch; no guest OS or private workbench","checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
+          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused RC2 QEMU SDHOST reset correction; no guest OS or private workbench","variant":os.environ["VARIANT"],"checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
           cid=None
           try:
               for p,want in [("qualification/cre/retirement.py","5a9b18602d166d548ae572328d18088312cf5615"),("qualification/cre/oci_resources/static_resources.py","2d68ec9b40a554ca30ecbeb5e810c6406cb47bde")]:
@@ -695,6 +742,7 @@ jobs:
               require(not terminal["Running"] and not terminal["OOMKilled"] and terminal["ExitCode"]==rc,"provider terminal")
               if (E/"result.json").is_file():
                   result=json.loads((E/"result.json").read_text())
+                  require(result["variant"]==r["variant"] and (E/"variant.txt").read_text().strip()==r["variant"],"variant identity")
                   r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"media":c.get("outcome_media"),"persistence":c.get("outcome_persistence"),"epoch_effect":c.get("epoch_effect"),"epoch_media":c.get("epoch_media"),"irq_recovery":c.get("irq_recovery"),"retained_source_latch":c.get("retained_source_latch"),"redelivered_pending":c.get("redelivered_pending"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
               if (E/"scratch-preflight.json").is_file():
@@ -734,7 +782,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.board }}-cre-protected
+          name: ${{ matrix.board }}-${{ matrix.variant }}-cre-protected
           path: ${{ runner.temp }}/cre-raspi-evidence/
           retention-days: 7
           if-no-files-found: error
@@ -744,5 +792,5 @@ jobs:
         run: |
           set -euo pipefail
           label="$(docker image inspect "$CRE_IMAGE" --format '{{index .Config.Labels "cre.raspi.materialization"}}' 2>/dev/null)" || exit 0
-          test "$label" = "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD"
+          test "$label" = "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$BOARD-$VARIANT"
           docker image rm "$CRE_IMAGE"
