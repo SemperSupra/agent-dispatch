@@ -21,6 +21,7 @@ from lineage_witness import EXTRA_LINEAGE_TRACE,lineage_facts
 from owner_reference import screen as reference_screen
 from resource_class import facts as resource_facts
 import logging_doe as logdoe
+import shm_doe as shmdoe
 
 P=pathlib.Path
 PROVIDER_PINS=("a4ac19dc264eb2605f42e8e5ea4ec37fea112642853031b566c91cedd1b9b71c",
@@ -123,7 +124,7 @@ def bind_facts(raw,exe,expected):
 
 def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=None,logging_sink=None):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
-    ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else "")
+    ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else ",open,openat,mkdir,mkdirat,access,faccessat,faccessat2,stat,newfstatat,unlink,unlinkat,link,linkat,rename,renameat" if label=="shm-consumer" else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
          str(P(__file__).with_name("native_probe.py").resolve()),"child",str(root),str(uid),str(gid),str(last_cap),
          QEMU_PATH,"-cpu",cpu,"-strace",*argv]
@@ -138,10 +139,12 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
             running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION,during)
         else:
             try:
-                if label=="logging-consumer":logdoe.wait(proc,DURATION,logging_sink)
+                if label in ("logging-consumer","shm-consumer"):logdoe.wait(proc,DURATION,logging_sink)
                 else:proc.wait(timeout=DURATION)
             except subprocess.TimeoutExpired:
                 running=True
+                if label=="shm-consumer":
+                    kernel["boundedRetirement"]=retire(proc)
                 try:os.killpg(proc.pid,signal.SIGTERM)
                 except ProcessLookupError:pass
                 try:proc.wait(timeout=2)
@@ -160,7 +163,7 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
         if f.is_file():f.unlink()
     return raw,host,r
 
-def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode="cohort",logging_present=False):
+def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode="cohort",logging_present=False,shm_present=False):
     report={"status":"NOT_QUALIFIED","nativeMesh":False,"serviceReadyVerified":False,
             "creLiveAdapterVerified":False,"providerReadyVerified":False}
     idx=0 if target=="7590" else 1
@@ -186,6 +189,27 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
             cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
             ctl["guestSyscallLines"]=trace_facts(cg,root,idx)["guestSyscallLines"];report["control"]=ctl
             if ctl["exitCode"]!=0 or not ctl["guestSyscallLines"] or ctl["traceAtByteLimit"]:raise ValueError("control refused")
+            if mode=="shm-doe":
+                report["shmTreatment"]=shmdoe.install(root,shm_present,uid,gid,last_cap)
+                path=logdoe.verify_mount(root)
+                if namespace_children():raise ValueError("unexpected children")
+                sink=logdoe.Sink(path)
+                try:
+                    report["sameUidConnectProbe"]=logdoe.probe(root,uid,gid,last_cap,sink)
+                    if report["sameUidConnectProbe"]!="SUCCESS":raise ValueError("logging availability")
+                    g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"shm-consumer",logging_sink=sink)
+                    report["consumer"]=m
+                    report["shmWitness"]=shmdoe.facts(g,h,QEMU_PATH)
+                    report["shmInventory"]=shmdoe.inventory(root)
+                    report["guestStartup"]=logdoe.guest_startup(g)
+                    report["loggingWitness"]=logdoe.connection_facts(g,h,QEMU_PATH)
+                    report["capture"]=sink.report()
+                finally:sink.close()
+                report["socketRetired"]=not path.exists() and not path.is_symlink()
+                report["namespaceRetired"]=not namespace_children()
+                report["status"]="OBSERVED_SHM_DOE"
+                result.write_text(json.dumps(report,sort_keys=True)+"\n")
+                return 0
             if mode=="logging-doe":
                 path=logdoe.verify_mount(root)
                 if namespace_children():raise ValueError("unexpected children")
@@ -262,9 +286,9 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
     return 0
 
 def main(target,out,donor,mode="cohort"):
-    if mode not in ("cohort","owner-reference","resource-class","logging-doe"):raise ValueError("unsupported experiment mode")
+    if mode not in ("cohort","owner-reference","resource-class","logging-doe","shm-doe"):raise ValueError("unsupported experiment mode")
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-logging-doe/v1" if mode=="logging-doe" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
+    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-logging-doe/v1" if mode=="logging-doe" else "public.mesh-shm-doe/v1" if mode=="shm-doe" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -302,6 +326,9 @@ def main(target,out,donor,mode="cohort"):
             stage="execution";r["replicates"]=[]
             r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
             cells=schedule(target)
+            if mode=="shm-doe":
+                r["design"]={"factor":"EMPTY_STANDARD_SHM_DIRECTORY","fixedLoggingCapture":True,"freshNamespacePerTrial":True,"seed":107+int(target),"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND"}
+                cells=shmdoe.schedule(target)
             if mode=="logging-doe":
                 r["design"]={"factor":"CONVENTIONAL_LOGGING_CAPTURE_AVAILABILITY","freshNamespacePerTrial":True,"fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":105+int(target),"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","stockLoggerExecuted":False}
                 cells=logdoe.schedule(target)
@@ -314,7 +341,7 @@ def main(target,out,donor,mode="cohort"):
                 result=tmp/("namespace-"+str(n)+".json")
                 cp=subprocess.run(["sudo","-n","unshare","--net","--pid","--fork","--kill-child","--mount",
                     "--propagation","private","--mount-proc","--ipc","--uts",sys.executable,str(P(__file__).resolve()),
-                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0",mode,"1" if cell.get("loggingPresent") else "0"],
+                    "namespace",str(root),target,str(os.getuid()),str(os.getgid()),str(result),cell["runtime"],"1" if cell["tmpPresent"] else "0","1" if cell["providerPresent"] else "0",mode,"1" if cell.get("loggingPresent") else "0","1" if cell.get("shmPresent") else "0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
                 row={**cell,"rep":n+1,"namespaceExitCode":cp.returncode}
                 if cp.returncode or not result.is_file():row["observation"]={"status":"NAMESPACE_REFUSED"}
@@ -323,17 +350,18 @@ def main(target,out,donor,mode="cohort"):
             stage="comparison"
             if mode=="cohort":r["comparison"]=evaluate(r["replicates"])
             if mode=="logging-doe":r["comparison"]=logdoe.evaluate(r["replicates"])
+            if mode=="shm-doe":r["comparison"]=shmdoe.evaluate(r["replicates"])
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT","logging-doe":"OBSERVED_LOGGING_DOE"}[mode]
+            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT","logging-doe":"OBSERVED_LOGGING_DOE","shm-doe":"OBSERVED_SHM_DOE"}[mode]
             r["status"]=expected if all(x["observation"]["status"]==expected for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
     print("PROVIDER_RECEIPT",json.dumps(r,sort_keys=True),flush=True)
-    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN","OBSERVED_RESOURCE_CLASS","OBSERVED_LOGGING_DOE") else 2
+    return 0 if r["status"] in ("OBSERVED_COHORT","OBSERVED_REFERENCE_SCREEN","OBSERVED_RESOURCE_CLASS","OBSERVED_LOGGING_DOE","OBSERVED_SHM_DOE") else 2
 
 class Controls(unittest.TestCase):
     def trace(self,result="0",endpoint="/synthetic/socket"):
@@ -367,5 +395,5 @@ class Controls(unittest.TestCase):
 
 if __name__=="__main__":
     if sys.argv[1:]==["selftest"]:unittest.main(argv=[sys.argv[0]])
-    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1",sys.argv[10] if len(sys.argv)>10 else "cohort",len(sys.argv)>11 and sys.argv[11]=="1"))
+    elif sys.argv[1]=="namespace":sys.exit(helper(P(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),P(sys.argv[6]),sys.argv[7],sys.argv[8]=="1",sys.argv[9]=="1",sys.argv[10] if len(sys.argv)>10 else "cohort",len(sys.argv)>11 and sys.argv[11]=="1",len(sys.argv)>12 and sys.argv[12]=="1"))
     else:sys.exit(main(sys.argv[1],P(sys.argv[2]),P(sys.argv[3]),sys.argv[4] if len(sys.argv)>4 else "cohort"))
