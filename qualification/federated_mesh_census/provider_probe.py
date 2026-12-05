@@ -124,7 +124,7 @@ def bind_facts(raw,exe,expected):
 
 def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=None,logging_sink=None):
     out=scratch/(label+".out");err=scratch/(label+".err");trace=scratch/(label+".host")
-    ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else ",open,openat,mkdir,mkdirat,access,faccessat,faccessat2,stat,newfstatat,unlink,unlinkat,link,linkat,rename,renameat" if label=="shm-consumer" else "")
+    ops=TRACE+(","+EXTRA_TRACE+","+EXTRA_LINEAGE_TRACE if label=="provider" else ",open,openat,mkdir,mkdirat,access,faccessat,faccessat2,stat,newfstatat,unlink,unlinkat,link,linkat,rename,renameat" if label in ("shm-consumer","shm-liveness") else "")
     cmd=["strace","-f","-q","-s","256","-e","trace="+ops,"-o",str(trace),"--",sys.executable,
          str(P(__file__).with_name("native_probe.py").resolve()),"child",str(root),str(uid),str(gid),str(last_cap),
          QEMU_PATH,"-cpu",cpu,"-strace",*argv]
@@ -137,6 +137,8 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
                               env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","HOME":"/"},preexec_fn=limits)
         if label=="provider":
             running,kernel=observe_kernel(proc,root,QEMU_PATH,argv[0],endpoints,DURATION,during)
+        elif label=="shm-liveness":
+            running,kernel=shmdoe.observe_liveness(proc,root,QEMU_PATH,argv[0],logging_sink)
         else:
             try:
                 if label in ("logging-consumer","shm-consumer"):logdoe.wait(proc,DURATION,logging_sink)
@@ -145,13 +147,14 @@ def capture(root,uid,gid,last_cap,cpu,argv,scratch,label,endpoints=(),during=Non
                 running=True
                 if label=="shm-consumer":
                     kernel["boundedRetirement"]=retire(proc)
-                try:os.killpg(proc.pid,signal.SIGTERM)
-                except ProcessLookupError:pass
-                try:proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    try:os.killpg(proc.pid,signal.SIGKILL)
+                else:
+                    try:os.killpg(proc.pid,signal.SIGTERM)
                     except ProcessLookupError:pass
-                    proc.wait(timeout=2)
+                    try:proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        try:os.killpg(proc.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        proc.wait(timeout=2)
     if logging_sink is not None:logging_sink.drain()
     raw=err.read_bytes()[:MAX_TRACE].decode("utf-8","replace")
     host=trace.read_bytes()[:MAX_TRACE].decode("utf-8","replace") if trace.is_file() else ""
@@ -189,7 +192,7 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
             cg,ch,ctl=capture(root,uid,gid,last_cap,cpu,["/bin/busybox","true"],s,"control")
             ctl["guestSyscallLines"]=trace_facts(cg,root,idx)["guestSyscallLines"];report["control"]=ctl
             if ctl["exitCode"]!=0 or not ctl["guestSyscallLines"] or ctl["traceAtByteLimit"]:raise ValueError("control refused")
-            if mode=="shm-doe":
+            if mode in ("shm-doe","shm-liveness"):
                 report["shmTreatment"]=shmdoe.install(root,shm_present,uid,gid,last_cap)
                 path=logdoe.verify_mount(root)
                 if namespace_children():raise ValueError("unexpected children")
@@ -197,7 +200,7 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
                 try:
                     report["sameUidConnectProbe"]=logdoe.probe(root,uid,gid,last_cap,sink)
                     if report["sameUidConnectProbe"]!="SUCCESS":raise ValueError("logging availability")
-                    g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"shm-consumer",logging_sink=sink)
+                    g,h,m=capture(root,uid,gid,last_cap,cpu,[guest_name(root,mesh)],s,"shm-liveness" if mode=="shm-liveness" else "shm-consumer",logging_sink=sink)
                     report["consumer"]=m
                     report["shmWitness"]=shmdoe.facts(g,h,QEMU_PATH)
                     report["shmInventory"]=shmdoe.inventory(root)
@@ -286,9 +289,9 @@ def helper(root,target,uid,gid,result,runtime,tmp_present,provider_present,mode=
     return 0
 
 def main(target,out,donor,mode="cohort"):
-    if mode not in ("cohort","owner-reference","resource-class","logging-doe","shm-doe"):raise ValueError("unsupported experiment mode")
+    if mode not in ("cohort","owner-reference","resource-class","logging-doe","shm-doe","shm-liveness"):raise ValueError("unsupported experiment mode")
     version,url,size,pin,source=TARGETS[target];idx=0 if target=="7590" else 1
-    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-logging-doe/v1" if mode=="logging-doe" else "public.mesh-shm-doe/v1" if mode=="shm-doe" else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
+    r={"schema":("public.mesh-stock-reference-screen/v1" if mode=="owner-reference" else "public.mesh-resource-class/v1" if mode=="resource-class" else "public.mesh-logging-doe/v1" if mode=="logging-doe" else "public.mesh-shm-doe/v1" if mode in ("shm-doe","shm-liveness") else "public.mesh-original-consumer-cohort/v1"),"target":target,"status":"NOT_QUALIFIED",
        "sourceClass":source,"nativeMesh":False,"providerReadyVerified":False,"serviceReadyVerified":False,
        "creLiveAdapterVerified":False,"signatureVerified":False,"privateCustody":False}
     stage="admission"
@@ -326,9 +329,10 @@ def main(target,out,donor,mode="cohort"):
             stage="execution";r["replicates"]=[]
             r["design"]={"factor":"ORIGINAL_PROVIDER_SOCKET_AVAILABILITY","fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":93+int(target),"freshNamespacePerTrial":True,"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","baselineConsumerFirst":True,"predecessorExecuted":False,"passiveKernelWitness":True}
             cells=schedule(target)
-            if mode=="shm-doe":
+            if mode in ("shm-doe","shm-liveness"):
                 r["design"]={"factor":"EMPTY_STANDARD_SHM_DIRECTORY","fixedLoggingCapture":True,"freshNamespacePerTrial":True,"seed":107+int(target),"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND"}
                 cells=shmdoe.schedule(target)
+                if mode=="shm-liveness":r["design"].update(observationWindowSeconds=8,passiveKernelIdentityWitness=True)
             if mode=="logging-doe":
                 r["design"]={"factor":"CONVENTIONAL_LOGGING_CAPTURE_AVAILABILITY","freshNamespacePerTrial":True,"fixedRuntime":"PRESENT_RW","fixedTmpPresent":True,"seed":105+int(target),"repetitionsPerLevel":2,"order":"RANDOM_FIRST_PAIR_REVERSED_SECOND","stockLoggerExecuted":False}
                 cells=logdoe.schedule(target)
@@ -350,13 +354,13 @@ def main(target,out,donor,mode="cohort"):
             stage="comparison"
             if mode=="cohort":r["comparison"]=evaluate(r["replicates"])
             if mode=="logging-doe":r["comparison"]=logdoe.evaluate(r["replicates"])
-            if mode=="shm-doe":r["comparison"]=shmdoe.evaluate(r["replicates"])
+            if mode in ("shm-doe","shm-liveness"):r["comparison"]=shmdoe.evaluate(r["replicates"],require_liveness=mode=="shm-liveness")
             stage="integrity"
             r["stockImageUnchanged"]=digest(image)==pin
             r["selectedComponentsUnchanged"]=all(digest(p)==PINS[k][idx] for k,p in cohort.items())
             r["providerUnchanged"]=digest(provider)==PROVIDER_PINS[idx]
             if not all(r[k] for k in ("stockImageUnchanged","selectedComponentsUnchanged","providerUnchanged")):raise ValueError("stock drift")
-            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT","logging-doe":"OBSERVED_LOGGING_DOE","shm-doe":"OBSERVED_SHM_DOE"}[mode]
+            expected={"owner-reference":"OBSERVED_REFERENCE_SCREEN","resource-class":"OBSERVED_RESOURCE_CLASS","cohort":"OBSERVED_COHORT","logging-doe":"OBSERVED_LOGGING_DOE","shm-doe":"OBSERVED_SHM_DOE","shm-liveness":"OBSERVED_SHM_DOE"}[mode]
             r["status"]=expected if all(x["observation"]["status"]==expected for x in r["replicates"]) else "PARTIAL_PROVIDER_OBSERVATION"
     except Exception as e:r.update(errorClass=type(e).__name__,failureStage=stage)
     out.write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")

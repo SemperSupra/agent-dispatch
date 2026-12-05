@@ -5,11 +5,12 @@ Only an empty standard directory in the isolated guest device tmpfs is
 provided. Original binaries create their own objects. No trust/config data,
 replies, branch forcing, raw object names, or payloads are exported.
 """
-import collections,errno,json,mmap,os,pathlib,random,re,stat,tempfile,unittest
+import collections,errno,json,mmap,os,pathlib,random,re,stat,tempfile,time,unittest
 from native_probe import drop_and_chroot
 from ipc_witness import host_connects
 from provider_diagnostics import GUEST
 from logging_doe import verify_mount
+from kernel_witness import snapshot,repeat_facts,retire
 
 P=pathlib.Path
 PREFIX="/dev/shm"
@@ -87,7 +88,39 @@ def inventory(root):
         mode=x.lstat().st_mode
         counts["REGULAR" if stat.S_ISREG(mode) else "DIRECTORY" if stat.S_ISDIR(mode) else "OTHER"]+=1
     return {"presentAfter":True,"objectKinds":dict(counts)}
-def evaluate(rows):
+def validate_liveness(w):
+    samples=w.get("samples",[])
+    return bool(len(samples)==2 and w.get("stableProviderIncarnations",0)>0
+                and all(x.get("exactProviderProcesses",0)>0 and x.get("foreignQemuArgv")==0
+                        and x.get("unreadableProcEntries")==0 for x in samples)
+                and len(w.get("sampleMilliseconds",[]))==2
+                and w["sampleMilliseconds"][0]>=6500
+                and w["sampleMilliseconds"][1]>=7500
+                and w["sampleMilliseconds"][1]>w["sampleMilliseconds"][0])
+def observe_liveness(proc,root,qemu,guest,sink):
+    # Reuse the existing passive /proc witness; no new observer framework.
+    # Treat a surviving tracer as distinct from a stable guest incarnation.
+    started=time.monotonic();samples=[];times=[];active=False
+    try:
+        for until in (6.5,7.5,8.0):
+            while proc.poll() is None and time.monotonic()-started<until:
+                sink.drain();time.sleep(.025)
+            sink.drain()
+            if proc.poll() is not None:break
+            if until<8:
+                samples.append(snapshot(root,qemu,guest,set()))
+                times.append(round((time.monotonic()-started)*1000))
+        active=proc.poll() is None
+        w=repeat_facts(samples);w["sampleMilliseconds"]=times
+        w["stableTargetLivenessAdmitted"]=validate_liveness(w) and active
+        return active,{"kernelLivenessWitness":w,"observationWindowSeconds":8}
+    finally:
+        retirement=retire(proc)
+        # Update the returned mutable dict only if the observation completed.
+        if "w" in locals():
+            w["allNamespaceChildrenRetired"]=retirement["allNamespaceChildrenRetired"]
+            w["launcherReaped"]=retirement["launcherReaped"]
+def evaluate(rows,require_liveness=False):
     if len(rows)!=4 or {x["block"] for x in rows}!={1,2}:raise ValueError("cardinality")
     cells=[]
     for b in (1,2):
@@ -104,7 +137,14 @@ def evaluate(rows):
                 or w.get("targetExecObserved") is not True or d.get("receiveBudgetReached") is not False
                 or d.get("payloadPersisted") is not False or d.get("replySent") is not False):
                 raise ValueError("incomplete treatment")
+            if require_liveness:
+                k=c.get("kernelLivenessWitness",{})
+                if c.get("observationWindowSeconds")!=8 or k.get("allNamespaceChildrenRetired") is not True:
+                    raise ValueError("liveness retirement missing")
+                if c.get("runningAtObservation") and (k.get("stableTargetLivenessAdmitted") is not True or not validate_liveness(k)):
+                    raise ValueError("active tracer without stable target")
             cells.append({"block":b,"shmPresent":present,"exitCode":c["exitCode"],
+                          "kernelLivenessWitness":c.get("kernelLivenessWitness",{}),
                           "runningAtObservation":c["runningAtObservation"],"receivedDatagrams":d["receivedDatagrams"],
                           "shmWitness":w,"shmInventory":o["shmInventory"],"guestStartup":o["guestStartup"],
                           "loggingWitness":o["loggingWitness"]})
@@ -132,6 +172,14 @@ class Controls(unittest.TestCase):
             (root/"dev/shm").mkdir();(root/"dev/shm/synthetic").write_bytes(b"fixture")
             self.assertEqual(inventory(root)["objectKinds"],{"REGULAR":1})
             self.assertNotIn("synthetic",json.dumps(inventory(root)))
+    def test_liveness_gate(self):
+        import copy
+        w={"samples":[{"exactProviderProcesses":1,"foreignQemuArgv":0,"unreadableProcEntries":0} for _ in range(2)],
+           "stableProviderIncarnations":1,"sampleMilliseconds":[6500,7500]}
+        self.assertTrue(validate_liveness(w))
+        for key,val in (("stableProviderIncarnations",0),("sampleMilliseconds",[100,200]),("samples",[])):
+            q=copy.deepcopy(w);q[key]=val;self.assertFalse(validate_liveness(q))
+        q=copy.deepcopy(w);q["samples"][1]["foreignQemuArgv"]=1;self.assertFalse(validate_liveness(q))
     def test_refuse_incomplete(self):
         with self.assertRaises(ValueError):evaluate([])
         rows=[{**x,"namespaceExitCode":0,"observation":{"status":"OBSERVED_SHM_DOE"}} for x in schedule("7590")]

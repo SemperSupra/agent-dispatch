@@ -43,7 +43,7 @@ jobs:
           python3 qualification/federated_mesh_census/native_code_re.py selftest
           python3 qualification/federated_mesh_census/debug_startup.py selftest
           python3 qualification/federated_mesh_census/shm_doe.py
-  stock-shm-substrate:
+  stock-shm-liveness:
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -64,19 +64,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
-      - name: Controlled conventional shared-memory substrate availability
+      - name: Shared-memory treatment and passive target liveness witness
         run: |
           set -euo pipefail
           umask 077
           test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
           test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
           mkdir -p "$RUNNER_TEMP/loader-facts"
-          python3 qualification/federated_mesh_census/provider_probe.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor" shm-doe
+          python3 qualification/federated_mesh_census/provider_probe.py "${{ matrix.device }}" "$RUNNER_TEMP/loader-facts/receipt.json" "$PWD/donor" shm-liveness
       - name: Retain bounded fact-only receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stock-shm-substrate-facts-${{ matrix.device }}
+          name: stock-shm-liveness-facts-${{ matrix.device }}
           path: ${{ runner.temp }}/loader-facts/receipt.json
           retention-days: 7
           if-no-files-found: warn
