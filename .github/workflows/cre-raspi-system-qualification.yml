@@ -1,4 +1,4 @@
-name: CRE Raspberry Pi RC2 SDHOST reset correction DOE
+name: CRE Raspberry Pi RC2 QMP terminal transport DOE
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -19,15 +19,9 @@ jobs:
           - board: raspi2b
             target: arm
             variant: stock
-          - board: raspi2b
-            target: arm
-            variant: candidate
           - board: raspi3b
             target: aarch64
             variant: stock
-          - board: raspi3b
-            target: aarch64
-            variant: candidate
     env:
       PIN: 9751c62358073580cbf330a4df22077a7c6a407c
       VARIANT: ${{ matrix.variant }}
@@ -265,7 +259,7 @@ jobs:
           #endif
           ASM
           cat > probe.py <<'PY'
-          import errno, hashlib, json, os, shutil, socket, struct, subprocess, tempfile, time
+          import errno, hashlib, json, os, select, socket, struct, subprocess, tempfile, time
           from pathlib import Path
           E=Path(os.environ["RUNNER_TEMP"])/"pi-evidence"
           B=Path(os.environ["RUNNER_TEMP"])/"pi-source/build"/("qemu-system-"+os.environ["TARGET"])
@@ -298,224 +292,126 @@ jobs:
               raise TimeoutError("socket startup")
           def trial(kind,rep):
               tag=f"r{rep}-{kind}"
-              c={"case":tag,"board":board,"outcome":"UNKNOWN","guest_fixture":"NOT_RUN","linux_guest":"NOT_RUN","physical_timing":"NOT_RUN"}
-              p=q=t=qf=tf=None
-              with tempfile.TemporaryDirectory(prefix="sdhost-rdte-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
-                  root=Path(root); original=root/"original.img"; img=root/"derivative.img"; lba=32
-                  snapshot=True; write=False; reset=kind.endswith("-reset"); pending=kind.startswith("pending-")
-                  c.update(snapshot=snapshot,write_treatment=write,reset_treatment=reset,pending_treatment=pending,lba=lba,variant=variant)
-                  with original.open("xb") as f:
-                      f.truncate(8*1024*1024)
-                      for n in (31,32,33):
-                          data=bytearray(sector(n))
-                          if n==33: data[237]^=1
-                          f.seek(512*n); f.write(data)
-                  original.chmod(0o400)
-                  shutil.copyfile(original,img)
-                  c["original_sha_before"]=digest(original)
-                  c["card_sha_before"]=digest(img)
-                  check(c["original_sha_before"]==c["card_sha_before"],"derivative mismatch")
-                  before_bytes=original.read_bytes()
-                  pattern=bytes(x^0x5a for x in before_bytes[lba*512:(lba+1)*512])
-                  expected_live=pattern if write else before_bytes[lba*512:(lba+1)*512]
-                  expected_disk=bytearray(before_bytes)
-                  if write and not snapshot: expected_disk[lba*512:(lba+1)*512]=pattern
-                  c["expected_disk_sha256"]=hashlib.sha256(expected_disk).hexdigest()
-                  (E/(tag+".write-pattern.bin")).write_bytes(pattern)
-                  qp,tp=root/"qmp",root/"qtest"
-                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log")),"-trace","enable=bcm2835_sdhost_*","-trace","enable=sdcard_read_block","-trace","enable=bcm2835_ic_set_gpu_irq","-d","int","-D",str(E/(tag+".cpu-int.log"))]
-                  argv += ["-drive",f"file={img},format=raw,if=sd,snapshot={'on' if snapshot else 'off'}"]
-                  check(str(original) not in " ".join(argv),"original exposed to QEMU")
-                  c["argv"]=argv; seq=0; ident=0; events=[]
-                  def log(ch,d,raw):
-                      nonlocal seq
-                      seq+=1
-                      wire.write(json.dumps({"seq":seq,"monotonic_ns":time.monotonic_ns(),"channel":ch,"direction":d,"raw_hex":raw.hex()})+"\n"); wire.flush()
-                  def qr():
-                      raw=qf.readline(131073); log("qmp","recv",raw)
-                      check(0<len(raw)<=131072 and raw.endswith(b"\n"),"incomplete QMP")
-                      v=json.loads(raw)
-                      if "event" in v: events.append(v)
-                      return v
-                  def qmp(name,arguments=None):
-                      nonlocal ident
-                      ident+=1; request={"execute":name,"id":ident}
-                      if arguments is not None: request["arguments"]=arguments
-                      raw=json.dumps(request).encode()+b"\n"
-                      log("qmp","send",raw); q.sendall(raw)
-                      for _ in range(64):
-                          x=qr()
-                          if "event" in x: continue
-                          check(x.get("id")==ident and "return" in x and "error" not in x,"QMP refusal/crossed ID")
-                          return x["return"]
-                      raise ValueError("missing QMP response")
-                  def qt(command):
-                      raw=command.encode()+b"\n"; log("qtest","send",raw); t.sendall(raw)
-                      b=tf.readline(513); log("qtest","recv",b)
-                      check(0<len(b)<=512 and b.endswith(b"\n"),"incomplete QTest")
-                      w=b.split(); check(w and w[0]==b"OK","QTest refusal")
-                      return w[1:]
-                  def wr(addr,v): check(qt(f"writel 0x{addr:x} 0x{v:x}")==[],"write response")
-                  def rd(addr):
-                      w=qt(f"readl 0x{addr:x}"); check(len(w)==1,"read response"); return int(w[0],16)
-                  def cmd(n,arg=0,flags=0,fail=False):
-                      wr(SD+0x20,0x701); wr(SD+4,arg); wr(SD,0x8000|flags|n)
-                      status=rd(SD+0x20); command=rd(SD)
-                      check(not(command&0x8000),"NEW flag remained")
-                      if fail: check(command&0x4000 and status&0x40,"expected timeout absent")
-                      else: check(not(command&0x4000) and not(status&0xf8),"command error")
-                      return rd(SD+0x10)
+              qt_on=kind.startswith("qtest-")
+              dual="-dual-" in kind
+              wait_first=kind.endswith("-wait")
+              c={"case":tag,"board":board,"variant":variant,"qtest":qt_on,"dual":dual,"wait_first":wait_first,"outcome":"UNKNOWN","guest_execution":"NOT_RUN","media":"NOT_ATTACHED"}
+              p=t=None
+              peers={}
+              with tempfile.TemporaryDirectory(prefix="cre-qmp-doe-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
+                  root=Path(root); seq=0; total=0
+                  qp=root/"command"; op=root/"observer"; tp=root/"qtest"
+                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off"]
+                  if dual: argv+=["-qmp",f"unix:{op},server=on,wait=off"]
+                  if qt_on: argv+=["-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log"))]
+                  c["argv"]=argv
+                  def log(channel,direction,raw=b"",**extra):
+                      nonlocal seq,total
+                      seq+=1; total+=len(raw)
+                      check(total<=1048576,"wire byte cap")
+                      wire.write(json.dumps({"seq":seq,"monotonic_ns":time.monotonic_ns(),"channel":channel,"direction":direction,"raw_hex":raw.hex(),**extra})+"\n")
+                      wire.flush()
+                  def bind(s):
+                      pid,uid,gid=struct.unpack("iII",s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                      check(pid==p.pid and uid==os.geteuid(),"peer identity")
+                      return {"pid":pid,"uid":uid,"gid":gid}
+                  class Peer:
+                      def __init__(self,name,path):
+                          self.name=name; self.s=connect(path,p); self.identity=bind(self.s)
+                          self.buffer=b""; self.frames=[]; self.events=[]; self.terminal=None; self.ident=0
+                      def pump(self):
+                          check(self.terminal is None,"read after terminal")
+                          try: raw=self.s.recv(8192)
+                          except ConnectionResetError:
+                              self.terminal="PARTIAL_RESET" if self.buffer else "RESET"
+                              log(self.name,"terminal",self.buffer,reason=self.terminal); return
+                          except TimeoutError:
+                              return
+                          if not raw:
+                              self.terminal="PARTIAL_EOF" if self.buffer else "EOF"
+                              log(self.name,"terminal",self.buffer,reason=self.terminal); return
+                          log(self.name,"recv",raw)
+                          self.buffer+=raw
+                          while b"\n" in self.buffer:
+                              line,self.buffer=self.buffer.split(b"\n",1)
+                              check(len(line)<=131072,"frame cap")
+                              msg=json.loads(line)
+                              check(isinstance(msg,dict),"nonobject QMP")
+                              if "event" in msg: self.events.append(msg)
+                              else: self.frames.append(msg)
+                          check(len(self.buffer)<=131072,"partial frame cap")
+                      def next_frame(self):
+                          end=time.monotonic()+5
+                          while not self.frames and self.terminal is None and time.monotonic()<end:
+                              if select.select([self.s],[],[],max(0,end-time.monotonic()))[0]: self.pump()
+                          check(bool(self.frames),"missing QMP frame: "+str(self.terminal))
+                          return self.frames.pop(0)
+                      def ask(self,name):
+                          self.ident+=1; ident=f"{self.name}-{self.ident}"
+                          raw=(json.dumps({"execute":name,"id":ident})+"\n").encode()
+                          log(self.name,"send",raw); self.s.sendall(raw)
+                          msg=self.next_frame()
+                          check(msg.get("id")==ident and "return" in msg and "error" not in msg,"QMP reply identity")
+                          return msg["return"]
+                      def startup(self):
+                          check("QMP" in self.next_frame(),"greeting")
+                          self.ask("qmp_capabilities")
+                          check(self.ask("query-status").get("running") is False,"not paused")
+                  def drain():
+                      deadline=time.monotonic()+5
+                      while time.monotonic()<deadline:
+                          active=[x for x in peers.values() if x.terminal is None]
+                          if not active: break
+                          ready=select.select([x.s for x in active],[],[],max(0,deadline-time.monotonic()))[0]
+                          for x in active:
+                              if x.s in ready: x.pump()
+                      for x in peers.values():
+                          if x.terminal is None:
+                              x.terminal="TIMEOUT"; log(x.name,"terminal",x.buffer,reason=x.terminal)
+                          check(not x.frames,"unexpected trailing reply")
                   try:
-                      p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err); c["pid"]=p.pid
-                      q=connect(qp,p); qf=q.makefile("rb"); t=connect(tp,p); tf=t.makefile("rb")
-                      for peer in (q,t):
-                          pid,uid,gid=struct.unpack("iII",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
-                          check(pid==p.pid and uid==os.geteuid(),"socket peer outside owned QEMU")
-                      c["socket_peers_bound"]=True
-                      check("QMP" in qr(),"missing greeting"); qmp("qmp_capabilities")
-                      check(qmp("query-status").get("running") is False,"not paused")
-                      c["block_inventory"]=qmp("query-block")
-                      def init_card():
-                          # GPIO48-53 ALT0 selects SDHOST instead of SDHCI.
-                          wr(G+0x10,(4<<24)|(4<<27)); wr(G+0x14,4|(4<<3)|(4<<6)|(4<<9))
-                          check(rd(G+0x10)==((4<<24)|(4<<27)) and rd(G+0x14)==(4|(4<<3)|(4<<6)|(4<<9)),"GPIO routing")
-                          wr(SD+0x30,1)
-                          cmd(0,0,0x400); check(cmd(8,0x1aa)&0xfff==0x1aa,"CMD8 response")
-                          cmd(55); ocr=cmd(41,0x40ff8000); check(ocr&0x80000000,"card not powered")
-                          cmd(2,0,0x200); rca=cmd(3)&0xffff0000; cmd(7,rca,0x800); cmd(16,512)
-                          wr(SD+0x38,0)
-                          return ocr,rca
-                      ocr,rca=init_card()
-                      inserted=c["block_inventory"][0]["inserted"]
-                      check(inserted["drv"]==("qcow2" if snapshot else "raw"),"unexpected storage format")
-                      check(not inserted["ro"],"unexpected readonly treatment")
-                      check((inserted.get("backing_file")==str(img)) if snapshot else (inserted["file"]==str(img)),"derivative identity")
-                      def addr(n): return n if ocr&0x40000000 else 512*n
-                      def cardstate():
-                          return (cmd(13,rca)>>9)&15
-                      def read_sector(n):
-                          wr(SD+0x3c,512); wr(SD+0x50,1)
-                          cmd(17,addr(n),0x40)
-                          data=b"".join(struct.pack("<I",rd(SD+0x40)) for _ in range(128))
-                          check(cardstate()==4,"read did not return to transfer state")
-                          return data
-                      initial=read_sector(lba)
-                      (E/(tag+".before.bin")).write_bytes(initial)
-                      check(initial==before_bytes[lba*512:(lba+1)*512],"initial data mismatch")
-                      if write:
-                          wr(SD+0x3c,512); wr(SD+0x50,1)
-                          cmd(24,addr(lba),0x80)
-                          for off in range(0,512,4):
-                              wr(SD+0x40,struct.unpack_from("<I",pattern,off)[0])
-                          c["write_status"]=rd(SD+0x20)
-                          check(not(c["write_status"]&0xf8),"write data status error")
-                          c["post_write_cardstate"]=cardstate()
-                          check(c["post_write_cardstate"]==4,"write did not return to transfer state")
+                      p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err)
+                      c["pid"]=p.pid
+                      command=Peer("command",qp); peers["command"]=command; command.startup()
+                      if dual:
+                          observer=Peer("observer",op); peers["observer"]=observer; observer.startup()
+                      blocks=command.ask("query-block")
+                      c["block_inventory"]=blocks
+                      check(not any(b.get("inserted") for b in blocks),"unexpected media")
+                      if qt_on:
+                          t=connect(tp,p); c["qtest_peer"]=bind(t)
+                          raw=b"readl 0x3f202000\n"; log("qtest","send",raw); t.sendall(raw)
+                          answer=b""
+                          while not answer.endswith(b"\n"):
+                              part=t.recv(513-len(answer)); check(bool(part),"QTest EOF"); answer+=part
+                              check(len(answer)<=512,"QTest response cap")
+                          log("qtest","recv",answer)
+                          words=answer.split()
+                          check(len(words)==2 and words[0]==b"OK" and int(words[1],16)==0,"QTest paused read")
+                          c["qtest_read"]=int(words[1],16)
+                      check(command.ask("query-status").get("running") is False,"unexpected CPU execution")
+                      command.ask("quit"); c["quit_ack"]=True
+                      log("host","marker",phase="quit_ack")
+                      if wait_first:
+                          c["process_exit"]=p.wait(timeout=10); log("host","marker",phase="process_wait_returned")
+                          drain(); log("host","marker",phase="drain_returned")
                       else:
-                          c["write_status"]="NOT_REQUESTED"
-                      live=b"".join(read_sector(n) for n in (31,32,33))
-                      expected=before_bytes[31*512:32*512]+expected_live+before_bytes[33*512:34*512]
-                      (E/(tag+".actual.bin")).write_bytes(live)
-                      (E/(tag+".expected.bin")).write_bytes(expected)
-                      check(live==expected,"live card/adjacent data mismatch")
-                      c["live_sha256"]=hashlib.sha256(live).hexdigest()
-                      c["outcome_media"]="LIVE_READBACK_MATCH"
-                      check(qmp("query-status").get("running") is False,"unexpected CPU execution")
-                      # Native source-pinned witnesses, not inferred from RESET acknowledgement.
-                      def registers():
-                          return {"gpio48_49":rd(G+0x10),"gpio50_53":rd(G+0x14),"sd_cmd":rd(SD),"sd_arg":rd(SD+4),"sd_hbct":rd(SD+0x3c),"sd_hblc":rd(SD+0x50)}
-                      IC=0x3f00b200; IRQ=1<<24; BUSY=0x400
-                      def irq_state():
-                          return {"status":rd(SD+0x20),"enable2":rd(IC+0x14),"pending2":rd(IC+8)}
-                      def busy_latch():
-                          # Select a real card from standby with the busy interrupt enabled.
-                          cmd(7,0,0x400)
-                          wr(IC+0x14,IRQ); wr(SD+0x38,0x400)
-                          cmd(7,rca,0x800)
-                          state=irq_state()
-                          check(state["status"]&BUSY and state["enable2"]&IRQ and state["pending2"]&IRQ,"busy latch / delivery gate not established")
-                          return state
-                      c["generated_irq"]=busy_latch()
-                      if not pending: wr(SD+0x20,BUSY)
-                      c["before_epoch_irq"]=irq_state()
-                      check(bool(c["before_epoch_irq"]["status"]&BUSY)==pending and bool(c["before_epoch_irq"]["pending2"]&IRQ)==pending and c["before_epoch_irq"]["enable2"]&IRQ,"pending/cleared treatment not established")
-                      before_reset=registers()
-                      c["before_epoch_registers"]=before_reset
-                      check(before_reset["gpio48_49"]==((4<<24)|(4<<27)) and before_reset["gpio50_53"]==(4|(4<<3)|(4<<6)|(4<<9)),"initial routing witness")
-                      check(not any(e.get("event")=="RESET" for e in events),"unexpected early RESET")
-                      if reset:
-                          qmp("system_reset")
-                          deadline=time.monotonic()+5
-                          while time.monotonic()<deadline:
-                              check(qmp("query-status").get("running") is False,"CPU ran during reset")
-                              if any(e.get("event")=="RESET" for e in events): break
-                              time.sleep(.025)
-                          observed=[e for e in events if e.get("event")=="RESET"]
-                          check(len(observed)==1 and observed[0].get("data",{}).get("guest") is False and observed[0].get("data",{}).get("reason")=="host-qmp-system-reset","missing or foreign host RESET")
-                      else:
-                          check(qmp("query-status").get("running") is False,"sham CPU execution")
-                          check(not any(e.get("event")=="RESET" for e in events),"unexpected sham RESET")
-                      after_reset=registers()
-                      c["after_epoch_registers"]=after_reset
-                      if reset:
-                          check(all(v==0 for v in after_reset.values()),"reset register effect absent")
-                      else:
-                          check(after_reset==before_reset,"sham registers changed")
-                      c["epoch_effect"]="RESET_OBSERVED" if reset else "SHAM_UNCHANGED"
-                      post=irq_state(); c["after_epoch_irq"]=post
-                      if reset:
-                          check(not(post["enable2"]&IRQ) and not(post["pending2"]&IRQ),"reset did not mask delivered pending")
-                      else:
-                          check(post==c["before_epoch_irq"],"sham changed IRQ state")
-                      # Differentiate source-latch retention from masked delivery; do not assume the outcome.
-                      wr(IC+0x14,IRQ); unmasked=irq_state(); c["reenabled_irq"]=unmasked
-                      check(unmasked["enable2"]&IRQ,"re-enable failed")
-                      check(not(unmasked["status"]&BUSY) and not(unmasked["pending2"]&IRQ) if not pending else True,"cleared control unexpectedly pending")
-                      c["retained_source_latch"]=bool(unmasked["status"]&BUSY)
-                      c["redelivered_pending"]=bool(unmasked["pending2"]&IRQ)
-                      # The stock reference must reproduce R63; candidate must clear only across reset.
-                      want_pending=pending and (not reset or variant=="stock")
-                      check(c["retained_source_latch"]==want_pending and c["redelivered_pending"]==want_pending,"reset correction discriminator")
-                      check(bool(post["status"]&BUSY)==want_pending,"post-action source latch discriminator")
-                      wr(SD+0x20,BUSY); ack=irq_state(); c["acknowledged_irq"]=ack
-                      check(not(ack["status"]&BUSY) and not(ack["pending2"]&IRQ),"busy ack did not clear latch/delivery")
-                      # Both arms use the identical reinitialization sequence.
-                      ocr,rca=init_card()
-                      after_epoch=b"".join(read_sector(n) for n in (31,32,33))
-                      (E/(tag+".after-epoch.bin")).write_bytes(after_epoch)
-                      c["after_epoch_sha256"]=hashlib.sha256(after_epoch).hexdigest()
-                      check(after_epoch==live==expected,"same-process epoch storage mismatch")
-                      c["epoch_media"]="MATCH"
-                      c["fresh_irq"]=busy_latch()
-                      wr(SD+0x20,BUSY); c["fresh_ack"]=irq_state()
-                      check(not(c["fresh_ack"]["status"]&BUSY) and not(c["fresh_ack"]["pending2"]&IRQ),"fresh busy ack failed")
-                      c["irq_recovery"]="MATCH"
-                      check(qmp("query-status").get("running") is False,"unexpected CPU execution")
-                      qmp("quit"); c["quit_ack"]=True; c["process_exit"]=p.wait(timeout=10)
-                      check(c["process_exit"]==0,"process exit")
-                      try:
-                          while True:
-                              raw=qf.readline(131073)
-                              if not raw: c["qmp_closure"]="EOF"; break
-                              log("qmp","recv",raw); x=json.loads(raw); check("event" in x,"trailing response"); events.append(x)
-                      except (ConnectionResetError,TimeoutError) as ex: c["qmp_closure"]=type(ex).__name__
-                      check(any(x.get("event")=="SHUTDOWN" and x.get("data",{}).get("reason")=="host-qmp-quit" for x in events),"shutdown not observed")
-                      c["card_sha_after"]=digest(img)
-                      c["original_sha_after"]=digest(original)
-                      check(c["original_sha_before"]==c["original_sha_after"],"original image changed")
-                      check(c["card_sha_after"]==c["expected_disk_sha256"],"unexpected derivative persistence")
-                      with img.open("rb") as f:
-                          f.seek(31*512); retained=f.read(1536)
-                      (E/(tag+".retained.bin")).write_bytes(retained)
-                      check(retained==expected_disk[31*512:34*512],"retained sectors mismatch")
-                      c["outcome_persistence"]="DERIVATIVE_WRITE_RETAINED" if write and not snapshot else "DERIVATIVE_UNCHANGED"
+                          drain(); log("host","marker",phase="drain_returned")
+                          c["process_exit"]=p.wait(timeout=10); log("host","marker",phase="process_wait_returned")
+                      check(c["process_exit"]==0,"child exit")
+                      check(any(e.get("event")=="SHUTDOWN" and e.get("data")=={"guest":False,"reason":"host-qmp-quit"} for x in peers.values() for e in x.events),"host shutdown event absent")
+                      check(all(x.terminal in ("EOF","RESET") for x in peers.values()),"partial or missing terminal")
                       c["outcome"]="MATCH"
-                  except Exception as ex: c["error"]=type(ex).__name__+": "+str(ex)
+                  except Exception as ex:
+                      c["error"]=type(ex).__name__+": "+str(ex)
                   finally:
-                      c["events"]=events; c["forced_cleanup"]=p is not None and p.poll() is None
-                      if p is not None and p.poll() is None: p.kill(); c["process_exit"]=p.wait(timeout=5)
-                      for o in (tf,qf,t,q):
-                          if o is not None: o.close()
+                      c["peer_identities"]={k:x.identity for k,x in peers.items()}
+                      c["closures"]={k:x.terminal for k,x in peers.items()}
+                      c["events"]={k:x.events for k,x in peers.items()}
+                      c["forced_cleanup"]=p is not None and p.poll() is None
+                      if c["forced_cleanup"]: p.kill(); c["cleanup_exit"]=p.wait(timeout=5)
+                      if t is not None: t.close()
+                      for x in peers.values(): x.s.close()
               c["temporary_directory_removed"]=not root.exists()
               return c
           def scratch_preflight():
@@ -608,12 +504,12 @@ jobs:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           before=digest(B)
           scratch_preflight()
-          order=["pending-reset","pending-sham","cleared-reset","cleared-sham"]
+          order=[f"{q}-{m}-{d}" for q in ("noqtest","qtest") for m in ("single","dual") for d in ("drain","wait")]
           cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
           result={"source_commit":os.environ["PIN"],"board":board,"variant":variant,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
           (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
           print(json.dumps(result))
-          check(result["binary_unchanged"] and len(cases)==8 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
+          check(result["binary_unchanged"] and len(cases)==16 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
           PY
           cat > entry.sh <<'SH'
           #!/bin/bash
@@ -704,7 +600,7 @@ jobs:
           tag=os.environ["CRE_IMAGE"]
           name="cre-raspi-"+uuid.uuid4().hex
           key=uuid.uuid4().hex
-          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused RC2 QEMU SDHOST reset correction; no guest OS or private workbench","variant":os.environ["VARIANT"],"checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
+          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused RC2 QEMU QMP terminal transport DOE; no guest OS or private workbench","variant":os.environ["VARIANT"],"checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
           cid=None
           try:
               for p,want in [("qualification/cre/retirement.py","5a9b18602d166d548ae572328d18088312cf5615"),("qualification/cre/oci_resources/static_resources.py","2d68ec9b40a554ca30ecbeb5e810c6406cb47bde")]:
@@ -743,13 +639,13 @@ jobs:
               if (E/"result.json").is_file():
                   result=json.loads((E/"result.json").read_text())
                   require(result["variant"]==r["variant"] and (E/"variant.txt").read_text().strip()==r["variant"],"variant identity")
-                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"media":c.get("outcome_media"),"persistence":c.get("outcome_persistence"),"epoch_effect":c.get("epoch_effect"),"epoch_media":c.get("epoch_media"),"irq_recovery":c.get("irq_recovery"),"retained_source_latch":c.get("retained_source_latch"),"redelivered_pending":c.get("redelivered_pending"),"error":c.get("error")} for c in result["cases"]]
+                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"quit_ack":c.get("quit_ack"),"closures":c.get("closures"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
               if (E/"scratch-preflight.json").is_file():
                   r["scratch_preflight"]=json.loads((E/"scratch-preflight.json").read_text())
               require(rc==0,"native fixture nonzero")
               require(r.get("scratch_preflight",{}).get("outcome")=="MATCH","scratch preflight incomplete")
-              require(len(r.get("native_cases",[]))==8 and all(c["outcome"]=="MATCH" and c["epoch_media"]=="MATCH" and c["irq_recovery"]=="MATCH" for c in r["native_cases"]),"IRQ epoch cases")
+              require(len(r.get("native_cases",[]))==16 and all(c["outcome"]=="MATCH" and c["quit_ack"] is True for c in r["native_cases"]),"terminal transport cases")
               r["outcome"]="MATCH"
           except Exception as e:
               r["error"]=type(e).__name__+": "+str(e)
