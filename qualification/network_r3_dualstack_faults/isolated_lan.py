@@ -126,6 +126,13 @@ def dhcp():
 
 if __name__=='__main__':
     mode=sys.argv[1]
+    if mode in ('emit-ra','dhcp-server','dhcp-client'):
+        if not os.environ.get('OUTER_NETNS') or os.readlink('/proc/self/ns/net')==os.environ['OUTER_NETNS']:
+            sys.exit('REFUSED: helper outside isolated network namespace')
+        if not os.environ.get('OUTER_MNTNS') or os.readlink('/proc/self/ns/mnt')==os.environ['OUTER_MNTNS']:
+            sys.exit('REFUSED: helper outside isolated mount namespace')
+        if {x['ifname'] for x in json.loads(run('ip','-j','link','show'))}!={'lo','eth0'}:
+            sys.exit('REFUSED: helper endpoint interfaces differ')
     if mode=='emit-ra': ra_emit(*sys.argv[2:]);sys.exit(0)
     if mode=='dhcp-server': dhcp_server(*sys.argv[2:]);sys.exit(0)
     if mode=='dhcp-client': dhcp_client();sys.exit(0)
