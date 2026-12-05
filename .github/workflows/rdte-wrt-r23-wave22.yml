@@ -25,7 +25,13 @@ jobs:
         run: |
           set -euo pipefail
           command -v clang
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends lld
+          fi
           command -v ld.lld
+          clang --version
+          ld.lld --version
           python3 -m venv "$RUNNER_TEMP/r23-w22"
           "$RUNNER_TEMP/r23-w22/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
       - name: Execute actual compiled driver source slice against own ARM candidate
@@ -75,7 +81,13 @@ jobs:
         run: |
           set -euo pipefail
           command -v clang
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends lld
+          fi
           command -v ld.lld
+          clang --version
+          ld.lld --version
           python3 -m venv "$RUNNER_TEMP/r23-w22"
           "$RUNNER_TEMP/r23-w22/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
       - name: Build ARM region primitive and execute descriptor-length differential
