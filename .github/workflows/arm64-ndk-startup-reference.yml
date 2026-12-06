@@ -78,17 +78,21 @@ jobs:
               return write(1,s,sizeof(s)-1)==(ssize_t)(sizeof(s)-1)?0:31;
           }
           '''.lstrip())
-              libdir=tc/'sysroot/usr/lib/aarch64-linux-android/34'
+              arch=tc/'sysroot/usr/lib/aarch64-linux-android'
+              libdir=arch/'34'
               need(libdir.is_dir(),'missing exact API library directory')
-              (out/'crt').mkdir()
               inventory={}
-              for p in sorted(libdir.glob('crt*.o')):
-                  shutil.copyfile(p,out/'crt'/p.name)
-                  inventory[p.name]=digest(p)
-              for p in (libdir/'libc.a',libdir/'libc.so'):
-                  if p.is_file(): inventory[p.name]=digest(p)
+              for label,directory in [('arch',arch),('api34',libdir)]:
+                  dest=out/'crt'/label
+                  dest.mkdir(parents=True)
+                  for p in sorted(directory.glob('crt*.o')):
+                      shutil.copyfile(p,dest/p.name)
+                      inventory[label+'/'+p.name]=digest(p)
+                  for p in (directory/'libc.a',directory/'libc.so'):
+                      if p.is_file(): inventory[label+'/'+p.name]=digest(p)
               (out/'startup-inputs.json').write_text(json.dumps(inventory,indent=2,sort_keys=True)+'\n')
-              need('crtbegin_static.o' in inventory and 'crtbegin_dynamic.o' in inventory and 'libc.a' in inventory,'missing startup inputs')
+              names={pathlib.Path(k).name for k in inventory}
+              need({'crtbegin_static.o','crtbegin_dynamic.o','libc.a'}<=names,'missing startup inputs')
               arms=[('static',['-static','-no-pie'],'EXEC',True),('static-pie',['-static-pie'],'DYN',True),('dynamic-pie',['-pie'],'DYN',False)]
               common=['-O2','-Wall','-Wextra','-Werror']
               expected=b'BIONIC_MAIN_OK\n'
@@ -155,6 +159,7 @@ jobs:
           if lane=='freestanding':
               bad=out/'bad.elf'
               bad.write_bytes(b'not an ELF\n')
+              bad.chmod(0o755)
               observed,stdout,stderr=run('bad-elf-run',['qemu-aarch64',str(bad)],15)
               results['bad-elf']={'observation':observed,'classification':'EXPECTED_REJECTION' if type(observed.get('returncode')) is int and observed['returncode']>0 and not stdout else 'UNEXPECTED'}
           write_result(results)
