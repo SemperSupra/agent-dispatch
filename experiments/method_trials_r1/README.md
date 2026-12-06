@@ -11,7 +11,7 @@ general superiority of a development methodology.
 The immutable starting component is
 [`scripts/provider_packet_contract.py`](../../scripts/provider_packet_contract.py)
 at public source commit `4ca40e735b522212fa3a5fda4df2ded66683719f`.
-Its SHA-256 is `8cb56ba9c05c5471d75efa3ef70ce2b943fc7ea43d4a373c5179dcc8470ebc1b`.
+Its SHA-256 is `4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de`.
 The baseline is the unchanged `tests/test_provider_packet_contract.py`: eleven
 test methods, including subtests, rather than eleven distinct input cases.
 Production files are not changed by this experiment.

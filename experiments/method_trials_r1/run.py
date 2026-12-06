@@ -28,7 +28,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SOURCE = ROOT / "scripts/provider_packet_contract.py"
 TESTS = ROOT / "tests/test_provider_packet_contract.py"
-SOURCE_SHA256 = "8cb56ba9c05c5471d75efa3ef70ce2b943fc7ea43d4a373c5179dcc8470ebc1b"
+SOURCE_SHA256 = "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+TESTS_SHA256 = "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
 
 
 def sha256(raw):
@@ -138,6 +139,8 @@ def execute(seed):
     original = SOURCE.read_bytes()
     if sha256(original) != SOURCE_SHA256:
         raise ValueError("Pinned component drift: a new candidate requires a new declaration")
+    if sha256(TESTS.read_bytes()) != TESTS_SHA256:
+        raise ValueError("Pinned baseline suite drift")
     definitions = json.loads((HERE / "mutants.json").read_text())
     mutations = definitions["mutations"]
     if len({item["id"] for item in mutations}) != len(mutations):
