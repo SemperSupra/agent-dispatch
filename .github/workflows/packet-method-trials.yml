@@ -1,0 +1,36 @@
+name: Packet method trials
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/method_trials_r1/**'
+      - '.github/workflows/packet-method-trials.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packet-method-trials-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    name: Packet trial (${{ matrix.runner }}, seed ${{ matrix.seed }})
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04]
+        seed: [101, 202, 303]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute fixed public synthetic trial and emit receipt
+        env:
+          TRIAL_SEED: ${{ matrix.seed }}
+        run: python3 experiments/method_trials_r1/run.py --seed "$TRIAL_SEED"
