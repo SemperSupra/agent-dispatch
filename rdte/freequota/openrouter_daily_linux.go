@@ -34,7 +34,7 @@ func ParseOpenRouterDailyKey(raw []byte, started, observed time.Time) (OpenRoute
  var extra interface{}
  if err:=decoder.Decode(&extra);err!=io.EOF{return hold("OPENROUTER_TRAILING_DATA")}
  data,ok:=root["data"].(map[string]interface{});if !ok{return hold("OPENROUTER_KEY_DATA_MISSING")}
- if data["is_management_key"]!=false||data["is_provisioning_key"]==true{
+ if data["is_management_key"]!=false||data["is_provisioning_key"]!=false{
   return hold("OPENROUTER_INFERENCE_KEY_NOT_PROVEN")
  }
  counters,ok:=data["free_model_daily_requests"].(map[string]interface{})

@@ -44,6 +44,7 @@ func TestOpenRouterNativeInvalidCountsHold(t *testing.T) {
   nil,[]byte(""),[]byte("{}"),[]byte("{\"data\":{}}"),
   []byte("{\"data\":{\"is_management_key\":true,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
   []byte("{\"data\":{\"is_management_key\":false,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+  []byte("{\"data\":{\"is_management_key\":false,\"is_provisioning_key\":true,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
   r4eSample("0.0","50","50"),r4eSample("0","50.0","50"),
   r4eSample("0","5e1","50"),r4eSample("true","50","49"),
   r4eSample("-1","50","51"),r4eSample("0","0","0"),
