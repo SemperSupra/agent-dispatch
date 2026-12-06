@@ -1,0 +1,273 @@
+{
+  "schema": "method-oracle-falsification-r7c-evidence/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1459",
+  "base_r7_commit": "0dda3a3d7942e3263373a5399dd6ab7b8e4d2f50",
+  "native_run_id": 47621233348,
+  "original_candidate": "2c3980e4d2621e2d3caeec4f79ce24fe2ec7addb",
+  "classification": "POST_RESULT_EXPLORATORY_NOT_HELD_OUT",
+  "records": [
+    {
+      "env": "ubuntu22",
+      "job": 145992548317,
+      "receipt_sha256": "67522cbcaef79727a109d85bfae991a8067a1299af0df7f13aa2101feff22823",
+      "receipt": {
+        "blinded": false,
+        "classification": "EXECUTED_EXPLORATORY",
+        "elapsed_seconds": 1.4503,
+        "image": "ubuntu22",
+        "known_sources": true,
+        "limits": [
+          "Post-result synthetic counterexamples from known source history.",
+          "Decoys are reversible additions to old source with dead code or duplicate YAML keys.",
+          "No actual provider or product runtime executed.",
+          "One seeded decoy per defect family and no independent actor adjudication.",
+          "Measured evaluation time excludes engineering/review cost."
+        ],
+        "native_run_id": "47621233348",
+        "new_natural_defects": 0,
+        "provenance": {
+          "actual_checkout_sha": "2c3980e4d2621e2d3caeec4f79ce24fe2ec7addb",
+          "expected_pr_head_sha": "2c3980e4d2621e2d3caeec4f79ce24fe2ec7addb",
+          "github_event_sha": "bcc82e7fc57e58bdc9728eef0afec494a28ad6b6",
+          "source_scope_verified": true
+        },
+        "python": "3.10.12",
+        "records": [
+          {
+            "case": "A1",
+            "decoy_semantics": "DEAD_VALIDATOR",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "38c6a76ac58d42912ed40bc7295ccf0aa65cd91db1a59086fc25b1af80dfad83",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 3.0121,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0091,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "SemperSupra/agent-dispatch",
+            "source_delta_bytes": 249
+          },
+          {
+            "case": "A2",
+            "decoy_semantics": "DEAD_GIT_SOURCE_VALIDATION",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "d4a9d8dda51f68d3de27e3337f98a322f332da00c660c99d2bd048ee66769f6c",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 4.4527,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0152,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "SemperSupra/agent-dispatch",
+            "source_delta_bytes": 106
+          },
+          {
+            "case": "B1",
+            "decoy_semantics": "DUPLICATE_YAML_DEPLOY_IF",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "a06cbcc159c86c716012cc4d6f84277cfe6bdff40c9c82c1176fab51130da713",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 0.4157,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.003,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "mark-e-deyoung/winebot-contracts",
+            "source_delta_bytes": 83
+          },
+          {
+            "case": "B2",
+            "decoy_semantics": "DEAD_HTTP_TESTS",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "5d7af4d630a9274ada1bf7a54afc09a4bfe9016cb014a0dd82d34f1b6229bd3f",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 2.64,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0183,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "mark-e-deyoung/winebot-contracts",
+            "source_delta_bytes": 228
+          }
+        ],
+        "repositories": 2,
+        "schema": "r7c-contextual-oracle-falsification/v1",
+        "subjects": 4,
+        "summary": {
+          "contextual_false_positives": 4,
+          "evaluator_calls": 24,
+          "lexical_false_positives": 4,
+          "positive_negative_controls_valid": true
+        }
+      }
+    },
+    {
+      "env": "ubuntu24",
+      "job": 145992548089,
+      "receipt_sha256": "01dada8b01d89d69cc981714d0a63bc2dc750216a37981b5ce931fc03416df46",
+      "receipt": {
+        "blinded": false,
+        "classification": "EXECUTED_EXPLORATORY",
+        "elapsed_seconds": 1.3477,
+        "image": "ubuntu24",
+        "known_sources": true,
+        "limits": [
+          "Post-result synthetic counterexamples from known source history.",
+          "Decoys are reversible additions to old source with dead code or duplicate YAML keys.",
+          "No actual provider or product runtime executed.",
+          "One seeded decoy per defect family and no independent actor adjudication.",
+          "Measured evaluation time excludes engineering/review cost."
+        ],
+        "native_run_id": "47621233348",
+        "new_natural_defects": 0,
+        "provenance": {
+          "actual_checkout_sha": "2c3980e4d2621e2d3caeec4f79ce24fe2ec7addb",
+          "expected_pr_head_sha": "2c3980e4d2621e2d3caeec4f79ce24fe2ec7addb",
+          "github_event_sha": "bcc82e7fc57e58bdc9728eef0afec494a28ad6b6",
+          "source_scope_verified": true
+        },
+        "python": "3.12.3",
+        "records": [
+          {
+            "case": "A1",
+            "decoy_semantics": "DEAD_VALIDATOR",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "38c6a76ac58d42912ed40bc7295ccf0aa65cd91db1a59086fc25b1af80dfad83",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 2.827,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0073,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "SemperSupra/agent-dispatch",
+            "source_delta_bytes": 249
+          },
+          {
+            "case": "A2",
+            "decoy_semantics": "DEAD_GIT_SOURCE_VALIDATION",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "d4a9d8dda51f68d3de27e3337f98a322f332da00c660c99d2bd048ee66769f6c",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 3.9414,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0109,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "SemperSupra/agent-dispatch",
+            "source_delta_bytes": 106
+          },
+          {
+            "case": "B1",
+            "decoy_semantics": "DUPLICATE_YAML_DEPLOY_IF",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "a06cbcc159c86c716012cc4d6f84277cfe6bdff40c9c82c1176fab51130da713",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 0.2797,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.002,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "mark-e-deyoung/winebot-contracts",
+            "source_delta_bytes": 83
+          },
+          {
+            "case": "B2",
+            "decoy_semantics": "DEAD_HTTP_TESTS",
+            "expected_semantic_conformance": false,
+            "mutated_sha256": "5d7af4d630a9274ada1bf7a54afc09a4bfe9016cb014a0dd82d34f1b6229bd3f",
+            "oracles": {
+              "contextual": {
+                "decoy": true,
+                "elapsed_ms": 2.288,
+                "fixed": true,
+                "original": false
+              },
+              "lexical": {
+                "decoy": true,
+                "elapsed_ms": 0.0143,
+                "fixed": true,
+                "original": false
+              }
+            },
+            "repo": "mark-e-deyoung/winebot-contracts",
+            "source_delta_bytes": 228
+          }
+        ],
+        "repositories": 2,
+        "schema": "r7c-contextual-oracle-falsification/v1",
+        "subjects": 4,
+        "summary": {
+          "contextual_false_positives": 4,
+          "evaluator_calls": 24,
+          "lexical_false_positives": 4,
+          "positive_negative_controls_valid": true
+        }
+      }
+    }
+  ],
+  "limits": [
+    "The four adversarial cases were designed after viewing original R7 contextual classifier.",
+    "Both runners repeated the same one-case-per-family synthetic corpus.",
+    "Python unreachable code and duplicate YAML maps are semantically invalid by construction, no full product/runtime execution.",
+    "Parser acceptance does not establish a behavior/effect rate or independent defect discovery.",
+    "No model execution or reviewer-development cost measured.",
+    "No policy promotion or production deployment."
+  ]
+}
