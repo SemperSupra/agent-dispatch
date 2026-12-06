@@ -27,3 +27,11 @@ five-minute bound, no user data, secrets, private repos, paid resources,
 external models, dependency installation, production operation or tunnel.
 
 Run: `python3 experiments/method_trials_r7/run.py`.
+
+## Evidence and post-result challenge
+
+[The R7/R7b retained analysis](../../evidence/method-factorial-r7-r7b-20261206.md)
+and [structured native receipts](../../evidence/method-factorial-r7-r7b-20261206.json)
+are kept separately from the executable inputs. R7b is a **post-result**
+comment-only decoy challenge; its source-level results do not turn the
+original factorial pilot into a blinded or causal-method qualification.
