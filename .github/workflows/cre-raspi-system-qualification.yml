@@ -1,4 +1,4 @@
-name: CRE Raspberry Pi RC2 QMP terminal transport DOE
+name: CRE Raspberry Pi RC2 public Linux SD driver control
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -40,224 +40,101 @@ jobs:
           d="$RUNNER_TEMP/cre-raspi-build"
           mkdir "$d"
           cd "$d"
-          cat > fixture.S <<'ASM'
-          /* Original synthetic guest witness, not vendor firmware. */
-          #ifdef __aarch64__
-          .text
-          .global _start
-          _start:
-              msr daifset,#0xf
-              mrs x0,mpidr_el1
-              ands x0,x0,#3
-              b.ne park
-              msr spsel,#1
-              ldr x1,=0x120000
-              mov sp,x1
-              mrs x2,CurrentEL
-              adr x1,vectors
-              cmp x2,#12
-              b.ne el2
-              mrs x3,scr_el3
-              orr x3,x3,#2
-              msr scr_el3,x3
-              msr vbar_el3,x1
-              b ready
-          el2:
-              cmp x2,#8
-              b.ne el1
-              mrs x3,hcr_el2
-              orr x3,x3,#0x10
-              msr hcr_el2,x3
-              msr vbar_el2,x1
-              b ready
-          el1:
-              msr vbar_el1,x1
-          ready:
-              isb
-              ldr x0,=0x100000
-              str w2,[x0,#56]
-          .macro observe addr, off
-              ldr x1,=\addr
-              ldr w2,[x1]
-              str w2,[x0,#\off]
-          .endm
-              observe 0x40000060,4
-              observe 0x3f00b204,8
-              observe 0x3f00b208,12
-              ldr w2,=0x43524531
-              str w2,[x0]
-              dsb sy
-              msr daifclr,#2
-              ldr w3,=1000000
-          wait:
-              ldr w2,[x0,#16]
-              cbnz w2,done
-              subs w3,w3,#1
-              b.ne wait
-          done:
-              msr daifset,#2
-              observe 0x3f202020,60
-              observe 0x3f007000,64
-              ldr w2,=0x43524532
-              str w2,[x0,#52]
-              dsb sy
-          park:
-              wfe
-              b park
-          fault:
-              ldr x0,=0x100000
-              ldr w2,=0xbad00001
-              str w2,[x0,#52]
-              b park
-          irq:
-              stp x0,x1,[sp,#-32]!
-              stp x2,x3,[sp,#16]
-              ldr x0,=0x100000
-              observe 0x40000060,20
-              observe 0x3f00b204,24
-              observe 0x3f00b208,28
-              observe 0x3f202020,32
-              observe 0x3f007000,36
-              ldr w2,[x0,#28]
-              tbz w2,#24,irq_dma
-              ldr x1,=0x3f202020
-              mov w2,#0x701
-              str w2,[x1]
-          irq_dma:
-              ldr w2,[x0,#24]
-              tbz w2,#16,irq_post
-              ldr x1,=0x3f007000
-              mov w2,#6
-              str w2,[x1]
-          irq_post:
-              dsb sy
-              observe 0x40000060,40
-              observe 0x3f00b204,44
-              observe 0x3f00b208,48
-              ldr w2,[x0,#16]
-              add w2,w2,#1
-              str w2,[x0,#16]
-              dsb sy
-              ldp x2,x3,[sp,#16]
-              ldp x0,x1,[sp],#32
-              eret
-              .ltorg
-              .balign 2048
-          vectors:
-              .rept 4
-              b fault
-              .balign 128
-              b irq
-              .balign 128
-              b fault
-              .balign 128
-              b fault
-              .balign 128
-              .endr
-          #else
-          .syntax unified
-          .arm
-          .text
-          .global _start
-          _start:
-              cpsid if
-              mrc p15,0,r0,c0,c0,5
-              ands r0,r0,#3
-              bne park
-              cps #0x12
-              ldr sp,=0x110000
-              cps #0x13
-              ldr sp,=0x120000
-              ldr r1,=vectors
-              mcr p15,0,r1,c12,c0,0
-              mrc p15,0,r1,c1,c0,0
-              bic r1,r1,#0x2000
-              mcr p15,0,r1,c1,c0,0
-              isb
-              ldr r0,=0x100000
-              mrs r2,cpsr
-              and r2,r2,#31
-              str r2,[r0,#56]
-          .macro observe addr, off
-              ldr r1,=\addr
-              ldr r2,[r1]
-              str r2,[r0,#\off]
-          .endm
-              observe 0x40000060,4
-              observe 0x3f00b204,8
-              observe 0x3f00b208,12
-              ldr r2,=0x43524531
-              str r2,[r0]
-              dsb sy
-              cpsie i
-              ldr r3,=1000000
-          wait:
-              ldr r2,[r0,#16]
-              cmp r2,#0
-              bne done
-              subs r3,r3,#1
-              bne wait
-          done:
-              cpsid i
-              observe 0x3f202020,60
-              observe 0x3f007000,64
-              ldr r2,=0x43524532
-              str r2,[r0,#52]
-              dsb sy
-          park:
-              wfe
-              b park
-          fault:
-              ldr r0,=0x100000
-              ldr r2,=0xbad00001
-              str r2,[r0,#52]
-              b park
-          irq:
-              sub lr,lr,#4
-              push {r0-r3,r12,lr}
-              ldr r0,=0x100000
-              observe 0x40000060,20
-              observe 0x3f00b204,24
-              observe 0x3f00b208,28
-              observe 0x3f202020,32
-              observe 0x3f007000,36
-              ldr r2,[r0,#28]
-              tst r2,#0x1000000
-              beq irq_dma
-              ldr r1,=0x3f202020
-              movw r2,#0x701
-              str r2,[r1]
-          irq_dma:
-              ldr r2,[r0,#24]
-              tst r2,#0x10000
-              beq irq_post
-              ldr r1,=0x3f007000
-              mov r2,#6
-              str r2,[r1]
-          irq_post:
-              dsb sy
-              observe 0x40000060,40
-              observe 0x3f00b204,44
-              observe 0x3f00b208,48
-              ldr r2,[r0,#16]
-              add r2,r2,#1
-              str r2,[r0,#16]
-              dsb sy
-              pop {r0-r3,r12,lr}
-              subs pc,lr,#0
-              .ltorg
-              .balign 32
-          vectors:
-              b fault
-              b fault
-              b fault
-              b fault
-              b fault
-              b fault
-              b irq
-              b fault
-          #endif
-          ASM
+          cat > guest.go <<'GO'
+          package main
+          import (
+           "crypto/sha256"
+           "encoding/hex"
+           "encoding/json"
+           "fmt"
+           "os"
+           "path/filepath"
+           "regexp"
+           "strings"
+           "syscall"
+           "time"
+          )
+          type reading struct { LBA int `json:"lba"`; Bytes int `json:"bytes"`; SHA string `json:"sha256"` }
+          type report struct {
+           Status string; Error string; Model string; Release string; Controller string; Device string; DevicePath string; Driver string
+           Reads []reading; BeforeStat string; AfterStat string; IRQBefore string; IRQAfter string
+          }
+          func read(p string) string { b,_:=os.ReadFile(p); return strings.TrimSpace(strings.TrimRight(string(b),"\x00")) }
+          func emit(r report) { b,_:=json.Marshal(r); fmt.Printf("CRE_R66 %s\n",b) }
+          func mount(s,p,t string) error { e:=syscall.Mount(s,p,t,0,""); if e==syscall.EBUSY {return nil}; return e }
+          func irq() string {
+           var a []string
+           for _,l:=range strings.Split(read("/proc/interrupts"),"\n") { if strings.Contains(l,"mmc")||strings.Contains(l,"dma") {a=append(a,l)} }
+           return strings.Join(a,"\n")
+          }
+          func run() report {
+           r:=report{Status:"FAIL",Reads:[]reading{}}
+           fail:=func(e error) report {r.Error=e.Error();return r}
+           for _,m:=range [][3]string{{"proc","/proc","proc"},{"sysfs","/sys","sysfs"},{"devtmpfs","/dev","devtmpfs"}} {if e:=mount(m[0],m[1],m[2]);e!=nil{return fail(e)}}
+           r.Model=read("/proc/device-tree/model");r.Release=read("/proc/sys/kernel/osrelease")
+           fmt.Printf("CRE_R66_INIT release=%s model=%s\n",r.Release,r.Model)
+           deadline:=time.Now().Add(25*time.Second); re:=regexp.MustCompile("^mmcblk[0-9]+$")
+           for time.Now().Before(deadline) {
+            paths,_:=filepath.Glob("/sys/bus/platform/drivers/sdhost-bcm2835/*mmc")
+            if len(paths)==1 {
+             ctrl,e:=filepath.EvalSymlinks(paths[0]); if e==nil {
+              r.Controller=ctrl;r.Driver="sdhost-bcm2835"
+              blocks,_:=filepath.Glob("/sys/class/block/mmcblk*")
+              for _,b:=range blocks {if !re.MatchString(filepath.Base(b)){continue}; p,e:=filepath.EvalSymlinks(b+"/device");if e==nil && strings.HasPrefix(p,ctrl+"/"){r.Device=filepath.Base(b);r.DevicePath=p;break}}
+             }
+            }
+            if r.Device!="" {break};time.Sleep(250*time.Millisecond)
+           }
+           if r.Controller=="" {return fail(fmt.Errorf("SDHOST driver not observed"))}
+           if r.Device=="" {r.Status="NO_DEVICE";return r}
+           fd,e:=syscall.Open("/dev/"+r.Device,syscall.O_RDONLY|syscall.O_DIRECT|syscall.O_CLOEXEC,0);if e!=nil{return fail(e)};defer syscall.Close(fd)
+           buf,e:=syscall.Mmap(-1,0,32768,syscall.PROT_READ|syscall.PROT_WRITE,syscall.MAP_PRIVATE|syscall.MAP_ANON);if e!=nil{return fail(e)};defer syscall.Munmap(buf)
+           r.BeforeStat=read("/sys/class/block/"+r.Device+"/stat");r.IRQBefore=irq()
+           for _,lba:=range []int{32,256,512}{
+            n,e:=syscall.Pread(fd,buf,int64(lba)*512);if e!=nil{return fail(e)}
+            if n!=len(buf){return fail(fmt.Errorf("short read %d",n))}
+            sum:=sha256.Sum256(buf);r.Reads=append(r.Reads,reading{lba,n,hex.EncodeToString(sum[:])})
+           }
+           r.AfterStat=read("/sys/class/block/"+r.Device+"/stat");r.IRQAfter=irq();r.Status="READ";return r
+          }
+          func main(){emit(run());for{time.Sleep(time.Second)}}
+          GO
+          cat > mkinit.py <<'PY'
+          import gzip, pathlib, stat
+          out=bytearray()
+          def entry(name,mode,data=b"",rmaj=0,rmin=0):
+              global out
+              n=name.encode()+b"\0"
+              fields=[len(out)+1,mode,0,0,1,0,len(data),0,0,rmaj,rmin,len(n),0]
+              out.extend(b"070701"+b"".join(f"{v:08x}".encode() for v in fields)+n)
+              out.extend(b"\0"*((-len(out))%4));out.extend(data);out.extend(b"\0"*((-len(out))%4))
+          for d in ("dev","proc","sys"): entry(d,stat.S_IFDIR|0o755)
+          entry("dev/console",stat.S_IFCHR|0o600,rmaj=5,rmin=1)
+          entry("dev/null",stat.S_IFCHR|0o666,rmaj=1,rmin=3)
+          entry("init",stat.S_IFREG|0o755,pathlib.Path("/opt/guest-init").read_bytes())
+          entry("TRAILER!!!",0)
+          pathlib.Path("/opt/initramfs.cpio.gz").write_bytes(gzip.compress(out,mtime=0))
+          PY
+          cat > materialize.py <<'PY'
+          import hashlib,json,os,pathlib,subprocess
+          root="https://raw.githubusercontent.com/raspberrypi/firmware/d38af811ee125d19492fc0666a29477619b2bc07/"
+          board=os.environ["BOARD"]
+          pinned={
+          "raspi2b":[("boot/kernel7.img","2700ab58d71e2f30d80c64a577d396a59f925d0b","pi-kernel"),("boot/bcm2709-rpi-2-b.dtb","df725c4527476153c27011acb36cfaffe0051e5c","pi-dtb"),("extra/uname_string7","a75c3b85529c8aa70d2c528f0671d363973649ba","pi-uname")],
+          "raspi3b":[("boot/kernel8.img","c5a54f6c0fb2939497ca2089bdc80c5a7cb0ea9d","pi-kernel"),("boot/bcm2710-rpi-3-b.dtb","ccd93cb4e2411fdb4978598c909c53278674b5db","pi-dtb"),("extra/uname_string8","65fa58f5ea9d4e78018846d8d096b6c883af3748","pi-uname")]
+          }
+          assets=pinned[board]+[("extra/git_hash","9a84ac68d1dbb1d039299137b4e038a4500d5d3a","pi-linux-source"),("boot/COPYING.linux","ca442d313d86dc67e0a2e5d584b465bd382cbf5c","COPYING.linux")]
+          receipt=[]
+          for relative,blob,destination in assets:
+              p=pathlib.Path("/opt")/destination
+              subprocess.run(["curl","--fail","--location","--retry","3","--connect-timeout","15","--max-time","120","--output",str(p),root+relative],check=True)
+              data=p.read_bytes()
+              actual=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+              if actual!=blob: raise ValueError("pinned public Git blob mismatch: "+relative)
+              receipt.append(dict(url=root+relative,git_blob_sha1=actual,sha256=hashlib.sha256(data).hexdigest(),bytes=len(data),filename=destination))
+          assert pathlib.Path("/opt/pi-linux-source").read_text().strip()=="c9052a63bb0e133439573d6eb78cfa98c36f19bf"
+          pathlib.Path("/opt/kernel-inputs.json").write_text(json.dumps(dict(firmware_repository_commit="d38af811ee125d19492fc0666a29477619b2bc07",linux_source_commit="c9052a63bb0e133439573d6eb78cfa98c36f19bf",board=board,assets=receipt),indent=2)+"\n")
+          PY
           cat > probe.py <<'PY'
           import errno, hashlib, json, os, select, socket, struct, subprocess, tempfile, time
           from pathlib import Path
@@ -292,18 +169,21 @@ jobs:
               raise TimeoutError("socket startup")
           def trial(kind,rep):
               tag=f"r{rep}-{kind}"
-              qt_on=kind.startswith("qtest-")
-              dual="-dual-" in kind
-              wait_first=kind.endswith("-wait")
-              c={"case":tag,"board":board,"variant":variant,"qtest":qt_on,"dual":dual,"wait_first":wait_first,"outcome":"UNKNOWN","guest_execution":"NOT_RUN","media":"NOT_ATTACHED"}
-              p=t=None
+              attached=kind!="absent"
+              c={"case":tag,"board":board,"variant":variant,"outcome":"UNKNOWN","media_attached":attached,"guest_execution":"UNKNOWN"}
+              p=None
               peers={}
-              with tempfile.TemporaryDirectory(prefix="cre-qmp-doe-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
+              with tempfile.TemporaryDirectory(prefix="cre-linux-sd-") as root, (E/(tag+".wire.jsonl")).open("w") as wire, (E/(tag+".stderr")).open("wb") as err:
                   root=Path(root); seq=0; total=0
-                  qp=root/"command"; op=root/"observer"; tp=root/"qtest"
-                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-serial","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off"]
-                  if dual: argv+=["-qmp",f"unix:{op},server=on,wait=off"]
-                  if qt_on: argv+=["-qtest",f"unix:{tp},server=on,wait=off","-qtest-log",str(E/(tag+".qtest.log"))]
+                  qp=root/"command"; op=root/"observer"; card=root/"synthetic.img"
+                  uart=[E/(tag+".uart0"),E/(tag+".uart1")]
+                  tty="ttyAMA0" if board=="raspi2b" else "ttyAMA1"
+                  argv=[str(B),"-machine",board,"-accel","tcg,thread=single","-S","-m","1G","-smp","4","-nodefaults","-display","none","-monitor","none","-net","none","-qmp",f"unix:{qp},server=on,wait=off","-qmp",f"unix:{op},server=on,wait=off","-serial",f"file:{uart[0]}","-serial",f"file:{uart[1]}","-kernel","/opt/pi-kernel","-dtb","/opt/pi-dtb","-initrd","/opt/initramfs.cpio.gz","-append",f"earlycon=pl011,0x3f201000 console={tty} rdinit=/init loglevel=5 panic=-1 dwc_otg.fiq_fsm_enable=0","-trace","enable=sdcard_normal_command","-trace","enable=sdcard_read_block","-trace","enable=sdcard_reset"]
+                  if attached:
+                      with card.open("xb") as f:
+                          for n in range(16384): f.write(b"\0"*512 if n==0 else sector(n))
+                      c["card_sha_before"]=digest(card)
+                      argv+=["-drive",f"file={card},format=raw,if=sd,snapshot=on"]
                   c["argv"]=argv
                   def log(channel,direction,raw=b"",**extra):
                       nonlocal seq,total
@@ -369,38 +249,74 @@ jobs:
                           if x.terminal is None:
                               x.terminal="TIMEOUT"; log(x.name,"terminal",x.buffer,reason=x.terminal)
                           check(not x.frames,"unexpected trailing reply")
+          
+                  def reports():
+                      frames=[]
+                      for path in uart:
+                          if not path.exists(): continue
+                          check(path.stat().st_size<=2*1024*1024,"UART cap")
+                          for line in path.read_bytes().splitlines():
+                              if line.startswith(b"CRE_R66 "):
+                                  frames.append((path.name,json.loads(line[len(b"CRE_R66 "):])))
+                      return frames
                   try:
                       p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=err)
                       c["pid"]=p.pid
                       command=Peer("command",qp); peers["command"]=command; command.startup()
-                      if dual:
-                          observer=Peer("observer",op); peers["observer"]=observer; observer.startup()
-                      blocks=command.ask("query-block")
-                      c["block_inventory"]=blocks
-                      check(not any(b.get("inserted") for b in blocks),"unexpected media")
-                      if qt_on:
-                          t=connect(tp,p); c["qtest_peer"]=bind(t)
-                          raw=b"readl 0x3f202000\n"; log("qtest","send",raw); t.sendall(raw)
-                          answer=b""
-                          while not answer.endswith(b"\n"):
-                              part=t.recv(513-len(answer)); check(bool(part),"QTest EOF"); answer+=part
-                              check(len(answer)<=512,"QTest response cap")
-                          log("qtest","recv",answer)
-                          words=answer.split()
-                          check(len(words)==2 and words[0]==b"OK" and int(words[1],16)==0,"QTest paused read")
-                          c["qtest_read"]=int(words[1],16)
-                      check(command.ask("query-status").get("running") is False,"unexpected CPU execution")
+                      observer=Peer("observer",op); peers["observer"]=observer; observer.startup()
+                      blocks=command.ask("query-block"); c["block_inventory"]=blocks
+                      inserted=[b["inserted"] for b in blocks if b.get("inserted")]
+                      if attached: check(len(inserted)==1 and inserted[0].get("drv")=="qcow2" and inserted[0].get("backing_file")==str(card),"exact disposable snapshot backing")
+                      else: check(not inserted,"unexpected inserted media")
+                      command.ask("cont")
+                      deadline=time.monotonic()+90
+                      seen=[]
+                      while time.monotonic()<deadline and p.poll() is None:
+                          ready=select.select([observer.s],[],[],.15)[0] if observer.terminal is None else []
+                          if ready: observer.pump()
+                          if any(e.get("event")=="RESET" for e in observer.events): break
+                          seen=reports()
+                          if seen: break
+                      c["reports_at_stop"]=seen
+                      check(p.poll() is None,"child exited before host quit")
                       command.ask("quit"); c["quit_ack"]=True
                       log("host","marker",phase="quit_ack")
-                      if wait_first:
-                          c["process_exit"]=p.wait(timeout=10); log("host","marker",phase="process_wait_returned")
-                          drain(); log("host","marker",phase="drain_returned")
-                      else:
-                          drain(); log("host","marker",phase="drain_returned")
-                          c["process_exit"]=p.wait(timeout=10); log("host","marker",phase="process_wait_returned")
+                      drain(); log("host","marker",phase="drain_returned")
+                      c["process_exit"]=p.wait(timeout=10)
+                      log("host","marker",phase="process_wait_returned")
                       check(c["process_exit"]==0,"child exit")
-                      check(any(e.get("event")=="SHUTDOWN" and e.get("data")=={"guest":False,"reason":"host-qmp-quit"} for x in peers.values() for e in x.events),"host shutdown event absent")
-                      check(all(x.terminal in ("EOF","RESET") for x in peers.values()),"partial or missing terminal")
+                      check(observer.terminal=="EOF","observer did not reach strict EOF")
+                      check(command.terminal in ("EOF","RESET"),"command incomplete terminal")
+                      check(any(e.get("event")=="RESUME" for e in observer.events),"missing observed resume")
+                      check(any(e.get("event")=="SHUTDOWN" and e.get("data")=={"guest":False,"reason":"host-qmp-quit"} for e in observer.events),"missing observed host shutdown")
+                      check(not any(e.get("event")=="RESET" for e in observer.events),"unexpected guest reset")
+                      frames=reports(); c["guest_reports"]=frames
+                      check(len(frames)==1,"missing/duplicate guest result")
+                      c["guest_execution"]="INITRAMFS_REPORT_OBSERVED"
+                      port,g=frames[0]
+                      check(port.endswith(".uart0" if board=="raspi2b" else ".uart1"),"unexpected UART")
+                      expected_release="6.18.66-v7+" if board=="raspi2b" else "6.18.66-v8+"
+                      expected_model="Raspberry Pi 2 Model B" if board=="raspi2b" else "Raspberry Pi 3 Model B"
+                      check(g["Release"]==expected_release and expected_model in g["Model"],"guest identity mismatch")
+                      check(g["Driver"]=="sdhost-bcm2835" and g["Controller"].endswith("3f202000.mmc"),"actual SDHOST binding")
+                      if attached:
+                          check(g["Status"]=="READ" and g["DevicePath"].startswith(g["Controller"]+"/"),"guest read unavailable")
+                          expected=[{"lba":n,"bytes":32768,"sha256":hashlib.sha256(b"".join(sector(i) for i in range(n,n+64))).hexdigest()} for n in (32,256,512)]
+                          c["expected_reads"]=expected
+                          check(g["Reads"]==expected,"guest SD data mismatch")
+                          check(bool(g["BeforeStat"]) and bool(g["AfterStat"]),"missing guest block stats")
+                          c["data_match"]=True
+                      else:
+                          check(g["Status"]=="NO_DEVICE" and not g["Device"] and not g["Reads"],"absent-card control contradicted")
+                          c["absent_control"]=True
+                      err.flush()
+                      trace=(E/(tag+".stderr")).read_bytes()
+                      c["cmd18_trace_count"]=trace.count(b"CMD18")
+                      c["card_read_trace_count"]=trace.count(b"sdcard_read_block")
+                      if attached:
+                          check(c["cmd18_trace_count"]>0 and c["card_read_trace_count"]>0,"multiblock model trace absent")
+                          c["card_sha_after"]=digest(card)
+                          check(c["card_sha_after"]==c["card_sha_before"],"original synthetic media mutated")
                       c["outcome"]="MATCH"
                   except Exception as ex:
                       c["error"]=type(ex).__name__+": "+str(ex)
@@ -410,7 +326,7 @@ jobs:
                       c["events"]={k:x.events for k,x in peers.items()}
                       c["forced_cleanup"]=p is not None and p.poll() is None
                       if c["forced_cleanup"]: p.kill(); c["cleanup_exit"]=p.wait(timeout=5)
-                      if t is not None: t.close()
+                      if attached and card.exists(): c["card_sha_final"]=digest(card)
                       for x in peers.values(): x.s.close()
               c["temporary_directory_removed"]=not root.exists()
               return c
@@ -504,25 +420,27 @@ jobs:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           before=digest(B)
           scratch_preflight()
-          order=[f"{q}-{m}-{d}" for q in ("noqtest","qtest") for m in ("single","dual") for d in ("drain","wait")]
-          cases=[trial(kind,rep) for rep,seq in enumerate((order,list(reversed(order))),1) for kind in seq]
-          result={"source_commit":os.environ["PIN"],"board":board,"variant":variant,"binary_sha256":before,"binary_unchanged":digest(B)==before,"cases":cases}
+          kernel_pins={str(p):digest(p) for p in (Path("/opt/pi-kernel"),Path("/opt/pi-dtb"),Path("/opt/initramfs.cpio.gz"))}
+          order=["data","absent","data"] if board=="raspi2b" else ["absent","data","data"]
+          cases=[trial(kind,rep) for rep,kind in enumerate(order,1)]
+          check(all(digest(Path(p))==h for p,h in kernel_pins.items()),"public kernel input changed")
+          result={"source_commit":os.environ["PIN"],"board":board,"variant":variant,"binary_sha256":before,"binary_unchanged":digest(B)==before,"kernel_pins":kernel_pins,"cases":cases}
           (E/"result.json").write_text(json.dumps(result,indent=2)+"\n")
           print(json.dumps(result))
-          check(result["binary_unchanged"] and len(cases)==16 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
+          check(result["binary_unchanged"] and len(cases)==3 and all(c["outcome"]=="MATCH" and not c["forced_cleanup"] and c["temporary_directory_removed"] for c in cases),"incomplete selected cases")
           PY
           cat > entry.sh <<'SH'
           #!/bin/bash
           set -euo pipefail
           umask 022
           e=/work/pi-evidence
-          test ! -w /opt/fixture.bin
+          test ! -w /opt/pi-kernel && test ! -w /opt/pi-dtb && test ! -w /opt/initramfs.cpio.gz
           test ! -w /work/pi-source/build/qemu-system-"$TARGET"
-          cp /opt/fixture.S /opt/fixture.elf /opt/fixture.bin /opt/fixture.disasm /opt/probe.py /opt/source.txt /opt/upstream-sources.sha256 /opt/build-exit.txt /opt/executable.sha256 /opt/candidate.diff /opt/effective-sdhost.sha256 /opt/variant.txt /opt/patch_reset.py "$e/"
+          cp /opt/guest.go /opt/mkinit.py /opt/materialize.py /opt/kernel-inputs.json /opt/initramfs.sha256 /opt/go-version.txt /opt/pi-uname /opt/pi-linux-source /opt/probe.py /opt/source.txt /opt/upstream-sources.sha256 /opt/build-exit.txt /opt/executable.sha256 /opt/candidate.diff /opt/effective-sdhost.sha256 /opt/variant.txt "$e/"
           sleep 5
           ulimit -f 65536
           set +e
-          timeout 180 python3 /opt/probe.py > "$e/probe.log" 2>&1
+          timeout 340 python3 /opt/probe.py > "$e/probe.log" 2>&1
           rc=$?
           set -e
           echo "$rc" > "$e/probe-exit.txt"
@@ -566,11 +484,11 @@ jobs:
           ARG TARGET
           ARG VARIANT
           ENV PIN=${PIN} BOARD=${BOARD} TARGET=${TARGET} VARIANT=${VARIANT} RUNNER_TEMP=/work PYTHONDONTWRITEBYTECODE=1
-          RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates build-essential ninja-build pkg-config python3-venv python3 libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev clang lld llvm && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates build-essential ninja-build pkg-config python3-venv python3 libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev curl golang-go && rm -rf /var/lib/apt/lists/*
           COPY patch_reset.py /opt/
           RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && python3 /opt/patch_reset.py && git diff --check && git diff -- hw/sd/bcm2835_sdhost.c > /opt/candidate.diff && if [ "$VARIANT" = candidate ]; then test "$(git diff --name-only)" = hw/sd/bcm2835_sdhost.c && test -s /opt/candidate.diff; else test -z "$(git diff --name-only)" && test ! -s /opt/candidate.diff; fi && sha256sum hw/sd/bcm2835_sdhost.c > /opt/effective-sdhost.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
-          COPY fixture.S probe.py entry.sh /opt/
-          RUN set -e; if [ "$TARGET" = arm ]; then triplet=armv7a-none-eabi; addr=0x8000; else triplet=aarch64-none-elf; addr=0x80000; fi; clang --target="$triplet" -c /opt/fixture.S -o /opt/fixture.o; ld.lld -Ttext="$addr" --entry=_start --build-id=none /opt/fixture.o -o /opt/fixture.elf; llvm-objcopy -O binary --only-section=.text /opt/fixture.elf /opt/fixture.bin; test "$(stat -c%s /opt/fixture.bin)" -le 16384; llvm-objdump -d /opt/fixture.elf > /opt/fixture.disasm; python3 -m py_compile /opt/probe.py; chmod 755 /opt/entry.sh
+          COPY guest.go mkinit.py materialize.py probe.py entry.sh /opt/
+          RUN set -e; python3 /opt/materialize.py; go version > /opt/go-version.txt; if [ "$TARGET" = arm ]; then export GOARCH=arm GOARM=7; else export GOARCH=arm64; fi; CGO_ENABLED=0 GOOS=linux GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -ldflags="-buildid=" -o /opt/guest-init /opt/guest.go; python3 /opt/mkinit.py; sha256sum /opt/initramfs.cpio.gz /opt/guest-init > /opt/initramfs.sha256; python3 -m py_compile /opt/probe.py /opt/mkinit.py /opt/materialize.py; chmod 755 /opt/entry.sh
           USER 65534:65534
           ENTRYPOINT ["/opt/entry.sh"]
           DOCKER
@@ -600,7 +518,7 @@ jobs:
           tag=os.environ["CRE_IMAGE"]
           name="cre-raspi-"+uuid.uuid4().hex
           key=uuid.uuid4().hex
-          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public synthetic paused RC2 QEMU QMP terminal transport DOE; no guest OS or private workbench","variant":os.environ["VARIANT"],"checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
+          r={"schema":"cre-public-raspi-system-workcell/1","scope":"public GPL Pi kernel with original initramfs and synthetic SD; no stock OS image or private workbench","variant":os.environ["VARIANT"],"checkout":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"board":os.environ["BOARD"],"outcome":"UNKNOWN"}
           cid=None
           try:
               for p,want in [("qualification/cre/retirement.py","5a9b18602d166d548ae572328d18088312cf5615"),("qualification/cre/oci_resources/static_resources.py","2d68ec9b40a554ca30ecbeb5e810c6406cb47bde")]:
@@ -631,7 +549,7 @@ jobs:
               quota,period=(cg/"cpu.max").read_text().split()
               require(quota!="max" and int(quota)==2*int(period) and (cg/"memory.max").read_text().strip()==str(2*1024**3) and (cg/"pids.max").read_text().strip()=="128","effective cgroup bounds")
               r["external_before"]={"pid":pid,"start_ticks":ticks,"cgroup":str(cg),"cpu_max":[quota,period],"memory_max":(cg/"memory.max").read_text().strip(),"memory_swap_max":(cg/"memory.swap.max").read_text().strip(),"pids_max":(cg/"pids.max").read_text().strip(),"cap_eff":status["CapEff"].strip(),"no_new_privs":status["NoNewPrivs"].strip(),"provider_network":cfg["NetworkMode"],"provider_readonly":cfg["ReadonlyRootfs"],"cpu_stat":counters(cg/"cpu.stat")}
-              rc=int(run("docker","wait",cid,timeout=230))
+              rc=int(run("docker","wait",cid,timeout=375))
               terminal=inspect(cid)["State"]
               r["container_exit"]=rc
               r["provider_terminal"]={k:terminal[k] for k in ("Running","OOMKilled","ExitCode","Status")}
@@ -639,13 +557,13 @@ jobs:
               if (E/"result.json").is_file():
                   result=json.loads((E/"result.json").read_text())
                   require(result["variant"]==r["variant"] and (E/"variant.txt").read_text().strip()==r["variant"],"variant identity")
-                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"quit_ack":c.get("quit_ack"),"closures":c.get("closures"),"error":c.get("error")} for c in result["cases"]]
+                  r["native_cases"]=[{"case":c["case"],"outcome":c["outcome"],"guest_execution":c.get("guest_execution"),"data_match":c.get("data_match"),"absent_control":c.get("absent_control"),"closures":c.get("closures"),"error":c.get("error")} for c in result["cases"]]
                   r["binary_sha256"]=result["binary_sha256"]
               if (E/"scratch-preflight.json").is_file():
                   r["scratch_preflight"]=json.loads((E/"scratch-preflight.json").read_text())
               require(rc==0,"native fixture nonzero")
               require(r.get("scratch_preflight",{}).get("outcome")=="MATCH","scratch preflight incomplete")
-              require(len(r.get("native_cases",[]))==16 and all(c["outcome"]=="MATCH" and c["quit_ack"] is True for c in r["native_cases"]),"terminal transport cases")
+              require(len(r.get("native_cases",[]))==3 and all(c["outcome"]=="MATCH" for c in r["native_cases"]) and sum(c.get("data_match") is True for c in r["native_cases"])==2 and sum(c.get("absent_control") is True for c in r["native_cases"])==1,"Linux SD driver cases")
               r["outcome"]="MATCH"
           except Exception as e:
               r["error"]=type(e).__name__+": "+str(e)
