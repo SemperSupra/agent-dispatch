@@ -255,7 +255,8 @@ jobs:
                       for path in uart:
                           if not path.exists(): continue
                           check(path.stat().st_size<=2*1024*1024,"UART cap")
-                          for line in path.read_bytes().splitlines():
+                          # Only consume complete UART records while the guest is running.
+                          for line in path.read_bytes().split(b"\n")[:-1]:
                               if line.startswith(b"CRE_R66 "):
                                   frames.append((path.name,json.loads(line[len(b"CRE_R66 "):])))
                       return frames
@@ -421,6 +422,11 @@ jobs:
           before=digest(B)
           scratch_preflight()
           kernel_pins={str(p):digest(p) for p in (Path("/opt/pi-kernel"),Path("/opt/pi-dtb"),Path("/opt/initramfs.cpio.gz"))}
+          materialized=json.loads(Path("/opt/kernel-inputs.json").read_text())
+          for asset in materialized["assets"]:
+              check(digest(Path("/opt")/asset["filename"])==asset["sha256"],"materialized public input hash mismatch")
+          initrd_sha=Path("/opt/initramfs.sha256").read_text().split()[0]
+          check(kernel_pins["/opt/initramfs.cpio.gz"]==initrd_sha,"initramfs build pin mismatch")
           order=["data","absent","data"] if board=="raspi2b" else ["absent","data","data"]
           cases=[trial(kind,rep) for rep,kind in enumerate(order,1)]
           check(all(digest(Path(p))==h for p,h in kernel_pins.items()),"public kernel input changed")
