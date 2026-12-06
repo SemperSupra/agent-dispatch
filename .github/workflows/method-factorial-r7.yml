@@ -25,3 +25,5 @@ jobs:
           persist-credentials: false
       - name: Pinned public history and four-arm source instrument
         run: python3 experiments/method_trials_r7/run.py
+      - name: Post-result adversarial decoy controls (R7b)
+        run: python3 experiments/method_trials_r7/challenge.py
