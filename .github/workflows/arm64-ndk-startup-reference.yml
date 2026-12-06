@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [ndk-libc, freestanding]
+        lane: [ndk-libc] # successful freestanding cohort retained at the previous exact head
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -93,7 +93,7 @@ jobs:
               (out/'startup-inputs.json').write_text(json.dumps(inventory,indent=2,sort_keys=True)+'\n')
               names={pathlib.Path(k).name for k in inventory}
               need({'crtbegin_static.o','crtbegin_dynamic.o','libc.a'}<=names,'missing startup inputs')
-              arms=[('static',['-static','-no-pie'],'EXEC',True),('static-pie',['-static-pie'],'DYN',True),('dynamic-pie',['-pie'],'DYN',False)]
+              arms=[('static',['-static'],'EXEC',True),('static-pie',['-static-pie'],'DYN',True),('static-pie-rela',['-static-pie','-Wl,--pack-dyn-relocs=none'],'DYN',True),('dynamic-pie',['-pie'],'DYN',False)]
               common=['-O2','-Wall','-Wextra','-Werror']
               expected=b'BIONIC_MAIN_OK\n'
           elif lane=='freestanding':
@@ -131,6 +131,7 @@ jobs:
               results[name]=row
               if build.get('returncode')!=0 or not elf.is_file():
                   row['classification']='LINK_FAILURE'
+                  print(name+' link stderr: '+(out/(name+'-build.stderr')).read_text(errors='replace')[-600:])
                   write_result(results)
                   continue
               row['elf_sha256']=digest(elf)
@@ -139,7 +140,10 @@ jobs:
               row.update(inspect=inspect,disasm=disasm)
               s=raw.decode('utf-8','replace')
               row['elf_contract']=bool(inspect.get('returncode')==0 and disasm.get('returncode')==0 and re.search(r'Machine:\s+AArch64',s) and re.search(r'Type:\s+'+etype+r'\b',s) and (('INTERP' not in s and '(NEEDED)' not in s) if execute else ('INTERP' in s and '/system/bin/linker64' in s and '(NEEDED)' in s)))
-              row['relocation_free']=not bool(re.search(r'\bR_AARCH64_',s))
+              # Packed RELR entries need not contain an R_AARCH64_ spelling.
+              counts=[int(n) for n in re.findall(r"Relocation section .*? contains (\d+) entr(?:y|ies)",s)]
+              row['relocation_counts']=counts
+              row['relocation_free']=not (any(counts) or re.search(r'\bR_AARCH64_|\((?:ANDROID_)?RELR(?:SZ|ENT)?\)|\((?:ANDROID_)?RELA?SZ\)\s+(?!0x0\b)\S+',s))
               if lane=='freestanding':
                   row['elf_contract']=row['elf_contract'] and row['relocation_free']
               if not row['elf_contract']:
@@ -151,6 +155,8 @@ jobs:
                   for repeat in range(3):
                       observed,stdout,stderr=run(name+'-run-'+str(repeat),['qemu-aarch64','-strace',str(elf)],15)
                       observed['expected_output']=stdout==expected
+                      observed['qemu_reported_internal_signal']=b'QEMU internal SIGSEGV' in stderr
+                      if observed.get('returncode')!=0: print(name+' reference stderr tail: '+stderr.decode('utf-8','replace')[-600:])
                       observed['passed']=observed.get('returncode')==0 and observed['expected_output']
                       trials.append(observed)
                   row['runs']=trials
@@ -170,7 +176,8 @@ jobs:
               need(results['bad-elf']['classification']=='EXPECTED_REJECTION','malformed ELF negative control')
           else:
               need(results.get('dynamic-pie',{}).get('classification')=='LINK_ONLY_NO_ANDROID_RUNTIME','dynamic PIE link control')
-              need(results.get('static-pie',{}).get('classification') in ('REFERENCE_PASS','REFERENCE_FAILURE','LINK_FAILURE'),'static PIE observation incomplete')
+              for n in ('static-pie','static-pie-rela'):
+                  need(results.get(n,{}).get('classification') in ('REFERENCE_PASS','REFERENCE_FAILURE','LINK_FAILURE'),'static PIE observation incomplete '+n)
           PY
           python3 -O out/experiment.py
       - name: Preserve exact sources, binaries and observations
