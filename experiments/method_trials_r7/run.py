@@ -173,10 +173,42 @@ def evaluate(case,source,oracle):
  if oracle=="lexical":return lexical(case,source)
  return contextual(case,source)
 
+def candidate_checkout(expected_sha=None):
+ """Check physical worktree, Git index and actual commit against event PR head."""
+ root=Path(__file__).resolve().parents[2]
+ expected=expected_sha if expected_sha is not None else os.environ.get("EXPECTED_CANDIDATE_SHA","")
+ if not re.fullmatch(r"[0-9a-f]{40}",expected):
+  raise RuntimeError("EXPECTED_CANDIDATE_SHA_INVALID")
+ def command(*args):
+  p=subprocess.run(["git",*args],cwd=root,capture_output=True,text=True,check=False,timeout=10)
+  if p.returncode:raise RuntimeError("CHECKOUT_GIT_QUERY_FAILED")
+  return p.stdout.strip()
+ observed=command("rev-parse","HEAD")
+ if observed!=expected:raise RuntimeError("CHECKOUT_MISMATCH")
+ paths=("experiments/method_trials_r7/run.py",
+        "experiments/method_trials_r7/challenge.py",
+        ".github/workflows/method-factorial-r7.yml")
+ for path in paths:
+  index_blob=command("rev-parse","HEAD:"+path)
+  worktree_blob=command("hash-object","--no-filters","--",path)
+  if not re.fullmatch(r"[0-9a-f]{40}",index_blob) or worktree_blob!=index_blob:
+   raise RuntimeError("CHECKOUT_SOURCE_BYTES_DRIFT:"+path)
+ return {"actual_checkout_sha":observed,"expected_pr_head_sha":expected,
+         "github_event_sha":os.getenv("GITHUB_SHA"),
+         "source_scope_verified":True}
+
 def main():
  ap=argparse.ArgumentParser()
  ap.add_argument("--out",default=".method-trials/r7.json")
  opts=ap.parse_args()
+ provenance=candidate_checkout()
+ # Explicit negative control: a wrong expected commit must fail closed.
+ try:
+  candidate_checkout("0"*40)
+ except RuntimeError as exc:
+  if str(exc)!="CHECKOUT_MISMATCH":raise
+ else:
+  raise RuntimeError("CHECKOUT_NEGATIVE_CONTROL_FAILED")
  start=time.perf_counter()
  with tempfile.TemporaryDirectory(prefix="r7-paired-historical-") as tmp:
   fetched=fetch_cases(Path(tmp))
@@ -220,7 +252,9 @@ def main():
   "source_known_to_author":True,"blinded":False,"held_out":False,
   "subject_count":4,"repo_count":2,
   "native_run_id":os.getenv("GITHUB_RUN_ID"),
-  "native_checkout":os.getenv("GITHUB_SHA"),
+  "native_checkout":provenance["actual_checkout_sha"],
+  "checkout_provenance":provenance,
+  "negative_checkout_control":"REJECTED_MISMATCH",
   "python":platform.python_version(),
   "environment":os.getenv("ImageOS"),
   "historical_sources":[{k:v for k,v in c.items() if k!="evidence_tier"} for c in CASES],

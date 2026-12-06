@@ -18,6 +18,8 @@ jobs:
         image: [ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.image }}
     timeout-minutes: 5
+    env:
+      EXPECTED_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

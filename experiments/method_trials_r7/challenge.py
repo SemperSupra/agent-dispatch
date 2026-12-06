@@ -23,6 +23,7 @@ DECOYS={
 }
 
 def main():
+ provenance=r7.candidate_checkout()
  start=time.perf_counter()
  with tempfile.TemporaryDirectory(prefix="r7b-comments-") as temp:
   snapshots=r7.fetch_cases(Path(temp))
@@ -57,7 +58,8 @@ def main():
   "schema":"r7b-post-result-decoy-specificity/v1",
   "classification":"EXECUTED_EXPLORATORY" if valid else "EXECUTED_FAILED",
   "native_run_id":os.getenv("GITHUB_RUN_ID"),
-  "checkout":os.getenv("GITHUB_SHA"),
+  "checkout":provenance["actual_checkout_sha"],
+  "checkout_provenance":provenance,
   "python":platform.python_version(),"image":os.getenv("ImageOS"),
   "cases":observations,
   "summary":{"families":4,"repositories":2,

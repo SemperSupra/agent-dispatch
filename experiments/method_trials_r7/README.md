@@ -35,3 +35,18 @@ and [structured native receipts](../../evidence/method-factorial-r7-r7b-20261206
 are kept separately from the executable inputs. R7b is a **post-result**
 comment-only decoy challenge; its source-level results do not turn the
 original factorial pilot into a blinded or causal-method qualification.
+
+## Source identity gate
+
+The native PR job passes the authenticated event's exact PR-head commit as
+`EXPECTED_CANDIDATE_SHA`. The scripts now compare that against the actual
+`git rev-parse HEAD`, then compare physical raw bytes against the exact
+Git HEAD blob identities for both scripts and their workflow. They record
+`GITHUB_SHA` separately as the **event SHA**; on pull requests this may
+refer to a synthetic merge commit and must not be used as the checkout.
+An explicit mismatched-head negative control must fail closed. Local
+untrusted replay can supply `EXPECTED_CANDIDATE_SHA=$(git rev-parse HEAD)`,
+but this is self-asserted and is **not native evidence attestation**.
+The earlier R7/R7b receipts that mislabeled the event SHA are retained as
+superseded measurement failures; acceptance requires native replay of the
+corrected exact checkout gate.
