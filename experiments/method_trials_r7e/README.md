@@ -20,8 +20,18 @@ Reuse the existing sealed-public-execution worker for future admitted
 execution. Do not deploy this protocol as an MCP service or another
 scheduler. The private methodology DLE remains authoritative.
 
-The workflow runs 13 stdlib unittest methods and a synthetic smoke with
+The workflow runs 17 stdlib unittest methods and a synthetic smoke with
 exact PR-head Git checkout/raw-byte verification on two standard free-tier
 Ubuntu images. No secrets, paid compute, packages, models, real actors,
 provider operation or private source is involved. Successful CI is not a
 blinded or independent method-effect result.
+
+## R7e R2 negative-control finding
+
+Initial protocol tests validated a commitment as a separate unit but
+left assessment without the mandatory commitment verification. The R2
+candidate makes assessment fail closed on changed oracle contents,
+changed salt/nonce, or requirement source identity drift, and rejects
+malformed requirement types in role views. The initial native R1 protocol
+run is retained as a narrower preliminary test, not retrospectively
+presented as proof of the strengthened acceptance path.

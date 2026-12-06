@@ -91,6 +91,8 @@ def validate_view(data,role,trial_id):
             "REQUIREMENT_ID_INVALID")
     require(type(obj["budget_ms"]) is int and 10<=obj["budget_ms"]<=300000,"BUDGET_INVALID")
     if "requirement" in obj:
+        require(type(obj["requirement"]) is str and 8<=len(obj["requirement"])<=2048,
+                "REQUIREMENT_TYPE_OR_BOUNDS_DENIED")
         require(hashlib.sha256(obj["requirement"].encode()).hexdigest()==obj["requirement_sha256"],
                 "REQUIREMENT_BYTES_DRIFT")
     if "oracle_commitment" in obj:
@@ -118,6 +120,12 @@ def assess_protocol(record,*,selector_id,oracle_id,treatment_id,assessor_id,
             "TASK_BUDGET_EXCEEDED_OR_UNKNOWN")
     require(claimed_review_ms is None or
             (type(claimed_review_ms) is int and claimed_review_ms>=0),"REVIEW_COST_DENIED")
+    require(commitment_matches(record,record["nonce"],record["oracle"]),
+            "ORACLE_COMMITMENT_DRIFT")
+    require(record["oracle"].get("trial_id")==record["trial_id"] and
+            record["oracle"].get("requirement_sha256")==record["requirement_sha256"] and
+            hashlib.sha256(record["requirement"].encode()).hexdigest()==record["requirement_sha256"],
+            "ORACLE_REQUIREMENT_IDENTITY_DRIFT")
     require(type(provider_evidence) is dict and set(provider_evidence)=={"source","verified"},
             "PROVIDER_EVIDENCE_FIELDS_DENIED")
     # We cannot independently validate external actor identity or provider

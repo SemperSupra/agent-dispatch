@@ -101,5 +101,30 @@ class CustodyTests(unittest.TestCase):
                 requirement="A meaningful requirement",answer={"expected":"DENY","rule":"error"},
                 nonce=b"n"*32,budget_ms=0)
 
+    def test_tampered_frozen_answer_is_rejected_at_assessment(self):
+        r=frozen()
+        r["oracle"] = {**r["oracle"],"answer":{"expected":"ACCEPT","rule":"incorrectly replaced"}}
+        with self.assertRaisesRegex(m.Refused,"ORACLE_COMMITMENT_DRIFT"):
+            assess(r)
+
+    def test_tampered_nonce_is_rejected_at_assessment(self):
+        r=frozen()
+        r["nonce"]=b"z"*32
+        with self.assertRaisesRegex(m.Refused,"ORACLE_COMMITMENT_DRIFT"):
+            assess(r)
+
+    def test_requirement_replacement_after_oracle_freeze_rejected(self):
+        r=frozen()
+        r["requirement"]="A completely different requirement after commitment."
+        with self.assertRaisesRegex(m.Refused,"ORACLE_REQUIREMENT_IDENTITY_DRIFT"):
+            assess(r)
+
+    def test_malformed_role_requirement_type_fails_closed(self):
+        r=frozen()
+        packet=json.loads(m.view(r,"oracle"))
+        packet["requirement"]=None
+        with self.assertRaisesRegex(m.Refused,"REQUIREMENT_TYPE_OR_BOUNDS_DENIED"):
+            m.validate_view(m.canonical(packet),"oracle",r["trial_id"])
+
 if __name__=="__main__":
     unittest.main()
