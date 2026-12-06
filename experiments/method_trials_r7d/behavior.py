@@ -186,6 +186,8 @@ def main():
     begin=time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="r7d-behavior-") as tmp:
         base=Path(tmp)
+        for name in ("history","git","http"):
+            (base/name).mkdir()
         sources=r7.fetch_cases(base/"history")
         git=git_lane(base/"git",sources)
         http=http_lane(base/"http",sources)
