@@ -1,0 +1,38 @@
+{
+  "source_a_function": {
+    "state": "pending",
+    "commit_sha": "",
+    "receipt_sha256": "",
+    "claim": "unknown"
+  },
+  "source_a_access_point": {
+    "state": "pending",
+    "commit_sha": "",
+    "receipt_sha256": "",
+    "claim": "unknown"
+  },
+  "source_b_product": {
+    "state": "pending",
+    "commit_sha": "",
+    "receipt_sha256": "",
+    "claim": "unknown"
+  },
+  "source_b_topology": {
+    "state": "pending",
+    "commit_sha": "",
+    "receipt_sha256": "",
+    "claim": "unknown"
+  },
+  "candidate": {
+    "backhaul": "ethernet",
+    "upstream_dhcp": true,
+    "ap_dhcp": false,
+    "ap_nat": false,
+    "shared_lan": true,
+    "loop_detected": false,
+    "native_mesh_claim": false,
+    "ipv6_enabled": true,
+    "upstream_ipv6_ra": true,
+    "ap_ipv6_ra": false
+  }
+}
