@@ -25,6 +25,9 @@ def offset(path,address,length):
     if len(matches)!=1:raise ValueError("unique executable file range")
     return matches[0]
 
+from functools import lru_cache
+
+@lru_cache(maxsize=8192)
 def category(name):
     if not name:return "UNATTRIBUTED"
     # Exact standard libc spellings only; other categories remain lexical.
@@ -55,10 +58,15 @@ def read_rows(p,a,n,mips):
     return ir
 
 def describe(p,a,n,mips):
-    from native_code_re import functions,got_targets,target_for,call,conditional
+    from native_code_re import SYMLINE,got_targets,target_for,call,conditional
     from abi import metadata
     ir=read_rows(p,a,n,mips)
-    f=functions(metadata(p,"--dyn-syms"));addr={v[0]&~(0 if mips else 1):k for k,v in f.items()}
+    byaddr=collections.defaultdict(set)
+    for line in metadata(p,"--dyn-syms").splitlines():
+        x=SYMLINE.match(line)
+        if x and x[4]!="UND" and int(x[2]) and int(x[1],16):
+            byaddr[int(x[1],16)&~(0 if mips else 1)].add(x[5].split("@")[0])
+    addr={v:next(iter(ns)) for v,ns in byaddr.items() if len(ns)==1}
     got=got_targets(metadata(p,"-A")) if mips else {}
     names=[];methods=[]
     for i,(_,op,_) in enumerate(ir):
@@ -96,8 +104,15 @@ def inspect_plan(root,mesh,mips,plan):
         candidates=[]
         for p in audit.cache:
             if p==mesh:continue
-            raw=metadata(p,"--dyn-syms");fs=functions(raw)
-            if name in fs and name in symbols(raw)[2]:candidates.append((p,*fs[name]))
+            raw=metadata(p,"--dyn-syms")
+            if name not in symbols(raw)[2]:continue
+            from native_code_re import SYMLINE
+            matches=set()
+            for line in raw.splitlines():
+                x=SYMLINE.match(line)
+                if x and x[4]!="UND" and x[5].split("@")[0]==name and int(x[2]) and int(x[1],16):
+                    matches.add((int(x[1],16),int(x[2])))
+            candidates.extend((p,*x) for x in sorted(matches))
         facts["providerCandidateCount"]=len(candidates)
         if len(candidates)!=1:return facts
         p,v,size=candidates[0];o=offset(p,v,8)
@@ -288,7 +303,7 @@ def selftest():
         try:offset(p,4096,8)
         except ValueError:pass
         else:raise AssertionError("nonexec")
-    print("Lifecycle and executable-range controls: 11 passed")
+    print("Lifecycle and executable-range controls: 10 groups passed")
 
 def validate(path):
     r=json.loads(P(path).read_text());o=r["observation"];q=o["qualification"]
