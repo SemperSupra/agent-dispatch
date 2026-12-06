@@ -1,5 +1,16 @@
 # R7 factorial instrument and R7b adversarial source-decoy challenge
 
+> **Evidence correction:** Earlier R7/R7b experiment receipts recorded
+> `GITHUB_SHA` as `native_checkout` or `checkout`, but GitHub PR events
+> can supply a synthetic merge SHA. Those original receipt identity claims are
+> **superseded / inadmissible**. Corrected [native run 47620596841](https://github.com/SemperSupra/agent-dispatch/actions/runs/47620596841)
+> on both Ubuntu environments checked the actual `git rev-parse HEAD`
+> equals the separately supplied trusted PR-head SHA
+> `b4a26e42937d741f5806d67af85d7764a9a20d36`, verified raw
+> worktree/blob identities for both scripts and their workflow, and rejected
+> a deliberately incorrect SHA. The revised JSON explicitly retains the
+> original misleading records as superseded, alongside corrected receipts.
+
 ## Authority and scope
 
 This is **method-instrument feasibility**, not confirmatory methodology efficacy.

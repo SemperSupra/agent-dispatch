@@ -1,16 +1,16 @@
 {
-  "schema": "method-factorial-r7-r7b-evidence/v1",
+  "schema": "method-factorial-r7-r7b-evidence/v2",
   "date": "2026-12-06",
   "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1458",
   "historical_cohort_repos": 2,
   "history_families": 4,
   "r7": {
-    "run": 47620210289,
+    "run": 47620596841,
     "classification": "FEASIBILITY_EXECUTED",
     "native_jobs": 2
   },
   "r7b": {
-    "run": 47620317041,
+    "run": 47620596841,
     "classification": "EXECUTED_EXPLORATORY",
     "native_jobs": 2
   },
@@ -20,9 +20,892 @@
     "R7b deliberately written after first R7 and must not be used as blinded effectiveness",
     "Native replays are environmental confirmations of same cases, not independent defect populations",
     "No provider/runtime behavior, actual UI/UX or deployment evaluated",
-    "No code policy or method promotion"
+    "No code policy or method promotion",
+    "Earlier GITHUB_SHA mislabeled as checkout; superseded receipts retained separately. Corrected exact checkout/bytes attested in native receipts."
   ],
   "records": [
+    {
+      "phase": "r7",
+      "env": "ubuntu22",
+      "job": 145990594527,
+      "receipt_sha256": "3c134f8b301e317f56171baef54e12d93ac17c9a0ae51435335e53d412c6a4b8",
+      "receipt": {
+        "arms": [
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0051,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0048,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0017,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0149,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 0.0508,
+            "method": "single-snapshot",
+            "no_change_controls_pass": 0,
+            "oracle": "lexical",
+            "paired_differentials": 0,
+            "probes": 4
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 1.7485,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 2.3109,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.4729,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 1.3644,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 5.9197,
+            "method": "single-snapshot",
+            "no_change_controls_pass": 0,
+            "oracle": "contextual",
+            "paired_differentials": 0,
+            "probes": 4
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0058,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0121,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0021,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0151,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 0.0413,
+            "method": "paired-historical",
+            "no_change_controls_pass": 4,
+            "oracle": "lexical",
+            "paired_differentials": 4,
+            "probes": 12
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 3.3974,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 5.7819,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.2061,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 3.0887,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 12.4934,
+            "method": "paired-historical",
+            "no_change_controls_pass": 4,
+            "oracle": "contextual",
+            "paired_differentials": 4,
+            "probes": 12
+          }
+        ],
+        "blinded": false,
+        "checkout_provenance": {
+          "actual_checkout_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "expected_pr_head_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "github_event_sha": "ed2d2ce63ac7e20708371335f2ae9048dc343142",
+          "source_scope_verified": true
+        },
+        "classification": "FEASIBILITY_EXECUTED",
+        "environment": "ubuntu22",
+        "fetch_seconds": 1.7598,
+        "held_out": false,
+        "historical_sources": [
+          {
+            "after_blob": "1eb60fdfddf03c454cfb1d5f08a951623ad31058",
+            "before_blob": "3e074559ce5ba0892a72a4f66f20a91e677dd2ba",
+            "fix": "b50e3247bc2c6030b26d91c262b5962c51d37242",
+            "id": "A1",
+            "parent": "2f2255ed98bbab5822d4b5b58eee862bbecd59f2",
+            "path": "scripts/verify_gha_assignment_receipt.py",
+            "repo": "SemperSupra/agent-dispatch"
+          },
+          {
+            "after_blob": "ea8367c62de66877f0a2ecd93b593d09b4ee8dba",
+            "before_blob": "553a3b56f72e20077d4778bd634c664260b160a4",
+            "fix": "2dae1f3c8178b9a7725170b6b590af97d61d0e0e",
+            "id": "A2",
+            "parent": "0cceff6062825e7b3ca6781eaaf5dafc3294d690",
+            "path": "qualification/cre/renewable_recovery/operate.py",
+            "repo": "SemperSupra/agent-dispatch"
+          },
+          {
+            "after_blob": "fa77674dc1f45c858e5e1accdfead60f7d8ca417",
+            "before_blob": "db4846d54669c62d59349babf34b8e9aa44f164e",
+            "fix": "205666f7f0235cb0fc51ca8a5af84f9f67831a74",
+            "id": "B1",
+            "parent": "afd270de3afa3af600887af7fc31d3029f35fbf4",
+            "path": ".github/workflows/conformance-dashboard.yaml",
+            "repo": "mark-e-deyoung/winebot-contracts"
+          },
+          {
+            "after_blob": "2ab374574528183ca014e4411cd1f70f6dcf0fef",
+            "before_blob": "bc6c67162de765f0aeec25fd1248ade2d71de0c6",
+            "fix": "a1e247df00e2409265e1effa50f89d25dca4f545",
+            "id": "B2",
+            "parent": "83bfb73aee7389724e911f0c9030785178cb2da4",
+            "path": "tests/conformance/run_conformance.py",
+            "repo": "mark-e-deyoung/winebot-contracts"
+          }
+        ],
+        "limitations": [
+          "Two A units are previously exposed R5/R6 calibration families.",
+          "Two B units are new structural-source witnesses, not provider runtime observations.",
+          "Oracles were authored after reading historical correction descriptions.",
+          "A source marker may be present while deployed behavior is absent.",
+          "Single-version has N/A historical-delta outcomes, never zero.",
+          "Shared source ancestry, same author/evaluator, tiny purposive sample.",
+          "No development or independent reviewer cost was measured.",
+          "Native GitHub provider actions and real product functions were not invoked."
+        ],
+        "methodology_claim": "NO_METHOD_SUPERIORITY_OR_CAUSAL_EFFECT_CLAIM",
+        "native_checkout": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+        "native_run_id": "47620596841",
+        "negative_checkout_control": "REJECTED_MISMATCH",
+        "proof_strength": "STATIC_SOURCE_SEMANTICS_NOT_RUNTIME_QUALIFICATION",
+        "python": "3.10.12",
+        "repo_count": 2,
+        "schema": "r7-factorial-method-feasibility/v1",
+        "source_known_to_author": true,
+        "subject_count": 4,
+        "total_seconds": 1.7784
+      }
+    },
+    {
+      "phase": "r7b",
+      "env": "ubuntu22",
+      "job": 145990594527,
+      "receipt_sha256": "83f4527e8a5463eece3f13b1abc0bda549e82f1f80faa233b17509cb551a75bb",
+      "receipt": {
+        "cases": [
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0079,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A1",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0178,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A2",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0018,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B1",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0253,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B2",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 3.0888,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A1",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 5.5504,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A2",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 0.5505,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B1",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 2.9531,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B2",
+            "oracle": "contextual",
+            "positive_correct": true
+          }
+        ],
+        "checkout": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+        "checkout_provenance": {
+          "actual_checkout_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "expected_pr_head_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "github_event_sha": "ed2d2ce63ac7e20708371335f2ae9048dc343142",
+          "source_scope_verified": true
+        },
+        "classification": "EXECUTED_EXPLORATORY",
+        "elapsed_seconds": 1.8337,
+        "image": "ubuntu22",
+        "limitations": [
+          "Synthetic decoys written after the first R7 run, not held-out.",
+          "Sources and repair descriptions were previously inspected.",
+          "Source-level AST/job-scope checks are not runtime provider or deployed-service proof.",
+          "Only one artificial decoy per historical family.",
+          "No actual actor independence or reviewer-time measurement."
+        ],
+        "native_run_id": "47620596841",
+        "python": "3.10.12",
+        "schema": "r7b-post-result-decoy-specificity/v1",
+        "summary": {
+          "contextual_decoy_false_positives": 0,
+          "families": 4,
+          "lexical_decoy_false_positives": 4,
+          "repositories": 2,
+          "total_evaluator_calls": 24
+        }
+      }
+    },
+    {
+      "phase": "r7",
+      "env": "ubuntu24",
+      "job": 145990594714,
+      "receipt_sha256": "387036be4a2747a7a718415be7e8b1c2570b3c2dc5ad6d1b2c75810fd5fb0222",
+      "receipt": {
+        "arms": [
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0043,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0052,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0016,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.0092,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 0.0395,
+            "method": "single-snapshot",
+            "no_change_controls_pass": 0,
+            "oracle": "lexical",
+            "paired_differentials": 0,
+            "probes": 4
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 1.8878,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "A2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 2.5843,
+                "probes_executed": 1,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B1",
+                "no_change_control": null,
+                "probe_elapsed_ms": 0.427,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": null,
+                "historical_delta_observed": null,
+                "id": "B2",
+                "no_change_control": null,
+                "probe_elapsed_ms": 1.9897,
+                "probes_executed": 1,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 6.9085,
+            "method": "single-snapshot",
+            "no_change_controls_pass": 0,
+            "oracle": "contextual",
+            "paired_differentials": 0,
+            "probes": 4
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0056,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0108,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0017,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.0144,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 0.0391,
+            "method": "paired-historical",
+            "no_change_controls_pass": 4,
+            "oracle": "lexical",
+            "paired_differentials": 4,
+            "probes": 12
+          },
+          {
+            "after_conformant": 4,
+            "cases": [
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 3.9207,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R5"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "A2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 6.7639,
+                "probes_executed": 3,
+                "repo": "SemperSupra/agent-dispatch",
+                "tier": "CALIBRATION_ONLY_R6"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B1",
+                "no_change_control": true,
+                "probe_elapsed_ms": 0.1817,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_PAGES_RUNTIME"
+              },
+              {
+                "after_meets_structural_rule": true,
+                "before_meets_structural_rule": false,
+                "historical_delta_observed": true,
+                "id": "B2",
+                "no_change_control": true,
+                "probe_elapsed_ms": 3.7198,
+                "probes_executed": 3,
+                "repo": "mark-e-deyoung/winebot-contracts",
+                "tier": "NEW_STRUCTURAL_NO_LIVE_API"
+              }
+            ],
+            "eval_elapsed_ms": 14.6037,
+            "method": "paired-historical",
+            "no_change_controls_pass": 4,
+            "oracle": "contextual",
+            "paired_differentials": 4,
+            "probes": 12
+          }
+        ],
+        "blinded": false,
+        "checkout_provenance": {
+          "actual_checkout_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "expected_pr_head_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "github_event_sha": "ed2d2ce63ac7e20708371335f2ae9048dc343142",
+          "source_scope_verified": true
+        },
+        "classification": "FEASIBILITY_EXECUTED",
+        "environment": "ubuntu24",
+        "fetch_seconds": 1.8176,
+        "held_out": false,
+        "historical_sources": [
+          {
+            "after_blob": "1eb60fdfddf03c454cfb1d5f08a951623ad31058",
+            "before_blob": "3e074559ce5ba0892a72a4f66f20a91e677dd2ba",
+            "fix": "b50e3247bc2c6030b26d91c262b5962c51d37242",
+            "id": "A1",
+            "parent": "2f2255ed98bbab5822d4b5b58eee862bbecd59f2",
+            "path": "scripts/verify_gha_assignment_receipt.py",
+            "repo": "SemperSupra/agent-dispatch"
+          },
+          {
+            "after_blob": "ea8367c62de66877f0a2ecd93b593d09b4ee8dba",
+            "before_blob": "553a3b56f72e20077d4778bd634c664260b160a4",
+            "fix": "2dae1f3c8178b9a7725170b6b590af97d61d0e0e",
+            "id": "A2",
+            "parent": "0cceff6062825e7b3ca6781eaaf5dafc3294d690",
+            "path": "qualification/cre/renewable_recovery/operate.py",
+            "repo": "SemperSupra/agent-dispatch"
+          },
+          {
+            "after_blob": "fa77674dc1f45c858e5e1accdfead60f7d8ca417",
+            "before_blob": "db4846d54669c62d59349babf34b8e9aa44f164e",
+            "fix": "205666f7f0235cb0fc51ca8a5af84f9f67831a74",
+            "id": "B1",
+            "parent": "afd270de3afa3af600887af7fc31d3029f35fbf4",
+            "path": ".github/workflows/conformance-dashboard.yaml",
+            "repo": "mark-e-deyoung/winebot-contracts"
+          },
+          {
+            "after_blob": "2ab374574528183ca014e4411cd1f70f6dcf0fef",
+            "before_blob": "bc6c67162de765f0aeec25fd1248ade2d71de0c6",
+            "fix": "a1e247df00e2409265e1effa50f89d25dca4f545",
+            "id": "B2",
+            "parent": "83bfb73aee7389724e911f0c9030785178cb2da4",
+            "path": "tests/conformance/run_conformance.py",
+            "repo": "mark-e-deyoung/winebot-contracts"
+          }
+        ],
+        "limitations": [
+          "Two A units are previously exposed R5/R6 calibration families.",
+          "Two B units are new structural-source witnesses, not provider runtime observations.",
+          "Oracles were authored after reading historical correction descriptions.",
+          "A source marker may be present while deployed behavior is absent.",
+          "Single-version has N/A historical-delta outcomes, never zero.",
+          "Shared source ancestry, same author/evaluator, tiny purposive sample.",
+          "No development or independent reviewer cost was measured.",
+          "Native GitHub provider actions and real product functions were not invoked."
+        ],
+        "methodology_claim": "NO_METHOD_SUPERIORITY_OR_CAUSAL_EFFECT_CLAIM",
+        "native_checkout": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+        "native_run_id": "47620596841",
+        "negative_checkout_control": "REJECTED_MISMATCH",
+        "proof_strength": "STATIC_SOURCE_SEMANTICS_NOT_RUNTIME_QUALIFICATION",
+        "python": "3.12.3",
+        "repo_count": 2,
+        "schema": "r7-factorial-method-feasibility/v1",
+        "source_known_to_author": true,
+        "subject_count": 4,
+        "total_seconds": 1.8394
+      }
+    },
+    {
+      "phase": "r7b",
+      "env": "ubuntu24",
+      "job": 145990594714,
+      "receipt_sha256": "d7151669fab137bed561e248de44dedfb78ccdbbae43f13658410671ca235f74",
+      "receipt": {
+        "cases": [
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0076,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A1",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0177,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A2",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0017,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B1",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": true,
+            "decoy_correct": false,
+            "eval_elapsed_ms": 0.0182,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B2",
+            "oracle": "lexical",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 4.2581,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A1",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 6.165,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "A2",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 0.4849,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B1",
+            "oracle": "contextual",
+            "positive_correct": true
+          },
+          {
+            "calls": 3,
+            "decoy_compliant": false,
+            "decoy_correct": true,
+            "eval_elapsed_ms": 3.4441,
+            "expected_decoy_compliant": false,
+            "fixed_compliant": true,
+            "historical_pre_compliant": false,
+            "id": "B2",
+            "oracle": "contextual",
+            "positive_correct": true
+          }
+        ],
+        "checkout": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+        "checkout_provenance": {
+          "actual_checkout_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "expected_pr_head_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+          "github_event_sha": "ed2d2ce63ac7e20708371335f2ae9048dc343142",
+          "source_scope_verified": true
+        },
+        "classification": "EXECUTED_EXPLORATORY",
+        "elapsed_seconds": 1.7553,
+        "image": "ubuntu24",
+        "limitations": [
+          "Synthetic decoys written after the first R7 run, not held-out.",
+          "Sources and repair descriptions were previously inspected.",
+          "Source-level AST/job-scope checks are not runtime provider or deployed-service proof.",
+          "Only one artificial decoy per historical family.",
+          "No actual actor independence or reviewer-time measurement."
+        ],
+        "native_run_id": "47620596841",
+        "python": "3.12.3",
+        "schema": "r7b-post-result-decoy-specificity/v1",
+        "summary": {
+          "contextual_decoy_false_positives": 0,
+          "families": 4,
+          "lexical_decoy_false_positives": 4,
+          "repositories": 2,
+          "total_evaluator_calls": 24
+        }
+      }
+    }
+  ],
+  "previous_records_disposition": "SUPERSEDED_INVALID_SOURCE_CHECKOUT_LABEL",
+  "source_identity_correction": {
+    "reason": "GITHUB_SHA is PR event synthetic merge commit, not necessarily actual actions/checkout head",
+    "superseded_run_ids": [
+      47620210289,
+      47620317041,
+      47620488177
+    ],
+    "corrected_native_run": 47620596841,
+    "corrected_candidate_sha": "b4a26e42937d741f5806d67af85d7764a9a20d36",
+    "checkout_binding": "git rev-parse HEAD == EXPECTED_CANDIDATE_SHA from github.event.pull_request.head.sha",
+    "source_identity": "git hash-object --no-filters == git rev-parse HEAD:path for scripts and workflow",
+    "negative_control": "wrong expected sha refused"
+  },
+  "superseded_records": [
     {
       "phase": "r7",
       "kind": "initial",

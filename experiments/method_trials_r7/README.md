@@ -50,3 +50,8 @@ but this is self-asserted and is **not native evidence attestation**.
 The earlier R7/R7b receipts that mislabeled the event SHA are retained as
 superseded measurement failures; acceptance requires native replay of the
 corrected exact checkout gate.
+
+The retained evidence JSON uses schema v2: it preserves old, mislabeled
+`GITHUB_SHA` receipts in `superseded_records` and uses only actual-head
+verified native replay receipts for its current `records`. Do not count
+pre-correction runs as admissible source-identity evidence.
