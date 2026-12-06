@@ -109,5 +109,32 @@ class RunnerRuntimeTemplateContractTests(unittest.TestCase):
         self.assertEqual(list(self.doc["acceptance_rungs"]), [f"T{i}" for i in range(9)])
 
 
+    def test_root_must_be_mapping(self):
+        for bad in (None, [], "literal", 42):
+            with self.subTest(value=bad), self.assertRaises(MOD.ContractError):
+                MOD.validate(bad)
+
+    def test_reference_rows_must_be_mappings(self):
+        for value in (None, [], "ubuntu-x64"):
+            bad = copy.deepcopy(self.doc)
+            bad["gha_reference_classes"]["ubuntu-24.04"] = value
+            with self.subTest(value=value), self.assertRaises(MOD.ContractError):
+                MOD.validate(bad)
+
+    def test_candidate_rows_must_be_mappings(self):
+        for value in (None, [], "truenas"):
+            bad = copy.deepcopy(self.doc)
+            bad["sovereign_template_candidates"]["truenas-linux-x64-nvidia-gpu"] = value
+            with self.subTest(value=value), self.assertRaises(MOD.ContractError):
+                MOD.validate(bad)
+
+    def test_acceptance_rungs_have_nonempty_text_descriptions(self):
+        for value in ("", "  ", None, 42):
+            bad = copy.deepcopy(self.doc)
+            bad["acceptance_rungs"]["T4"] = value
+            with self.subTest(value=value), self.assertRaises(MOD.ContractError):
+                MOD.validate(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
