@@ -1,0 +1,88 @@
+{
+  "schema": "method-transfer-evidence/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1453",
+  "base_component_commit": "4ca40e735b522212fa3a5fda4df2ded66683719f",
+  "branch_source": "b69ba0f99f30d2082fb16c8751a890b0630df76c",
+  "r3": {
+    "run_id": 47615592699,
+    "executed": true,
+    "source_derivation_sha256": "938abb144eea56936104c39d735003d1d053d03c630518e4c4d6f7059a961895",
+    "jobs": [
+      {
+        "os": "ubuntu22",
+        "job_id": 145974898108,
+        "python": "3.10.12",
+        "native_receipt_sha256": "d54cf885eb326de0f63298e6b8de815b291bfb584a50cd12532f4b69ab96c872"
+      },
+      {
+        "os": "ubuntu24",
+        "job_id": 145974898284,
+        "python": "3.12.3",
+        "native_receipt_sha256": "22a9ee7b264615e409119b7b9077f97379cff92cc0845730fb6ca3b80f93eb3f"
+      }
+    ],
+    "existing_test_methods_passed_each": 11,
+    "probes": 18,
+    "original_conformant": 9,
+    "derived_conformant": 18,
+    "original_unhandled_exceptions": 4,
+    "policy_derived_gaps": [
+      "root-null",
+      "root-array",
+      "reference-row-null",
+      "candidate-row-array",
+      "cross-host-base",
+      "cross-arch-compatible",
+      "cross-arch-enhanced",
+      "empty-rung-value",
+      "null-rung-value"
+    ]
+  },
+  "r4": {
+    "run_id": 47615592620,
+    "executed": true,
+    "jobs": [
+      {
+        "os": "ubuntu22",
+        "job_id": 145974887647,
+        "python": "3.10.12",
+        "native_receipt_sha256": "3185600750943bddd7cec2a813c5343e7e05b581b97b28b9d62e2244d1ee8ad6"
+      },
+      {
+        "os": "ubuntu24",
+        "job_id": 145974887770,
+        "python": "3.12.3",
+        "native_receipt_sha256": "f0417fec154b1558d99eeec6dcd1d0c4e967e00c7d9fe4be9aab3618e910c493"
+      }
+    ],
+    "existing_test_methods_passed_each": 11,
+    "probes": 23,
+    "original_conformant": 10,
+    "r3_conformant": 19,
+    "r4_conformant": 23,
+    "post_result_gaps": [
+      "r4/cross-architecture-asset-swap",
+      "r4/cross-platform-asset-swap",
+      "r4/arbitrary-version-substring",
+      "r4/oci-digest-nonhex"
+    ]
+  },
+  "failed_harness_starts": [
+    {
+      "run_id": 47615409316,
+      "reason": "receipt syntax error"
+    },
+    {
+      "run_id": 47615578452,
+      "reason": "R4 sibling module import error"
+    }
+  ],
+  "limitations": [
+    "Single second component, policy-derived fixtures, not a held-out defect population",
+    "Source-informed authoring and same-actor synthesis",
+    "Replays are not independent samples",
+    "String-level identity checks do not verify artifact contents",
+    "Production source/catalog/tests unchanged"
+  ]
+}
