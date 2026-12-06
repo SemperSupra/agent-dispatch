@@ -215,7 +215,6 @@ def main():
                           "Candidate developed after reading source; not a blinded trial.",
                           "No production behavior, hardware, provider or GHA runner-placement qualification.",
                           "Cross-architecture detection is based on explicit architecture tokens in current catalog names."]}
-    }
     out=Path(a.out); out.parent.mkdir(parents=True,exist_ok=True)
     raw=json.dumps(receipt,sort_keys=True,indent=2)+"\n"
     out.write_text(raw)
