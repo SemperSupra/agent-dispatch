@@ -1,0 +1,616 @@
+{
+  "schema": "method-behavior-r7d-evidence/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1460",
+  "native_run": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47621450115",
+  "candidate": "a3896286d123c076cee09872421224ff6325aadc",
+  "classification": "EXECUTED_BEHAVIORAL_SYNTHETIC",
+  "preflight_failed_run": 47621423367,
+  "preflight_failure_reason": "TEST_HARNESS_MISSING_TEMP_STAGING_DIR_NOT_METHOD_RESULT",
+  "jobs": [
+    {
+      "env": "ubuntu22",
+      "job": 145993234558,
+      "receipt_sha256": "e83523840eef021963e5cf6d5ebf7f1a5badfdd199b86e6477f6cadc396ac7e1",
+      "receipt": {
+        "classification": "EXECUTED_BEHAVIORAL_SYNTHETIC",
+        "elapsed_seconds": 1.3484,
+        "git_source_integrity": {
+          "classification": "EXECUTED",
+          "controls_valid": true,
+          "results": [
+            {
+              "oracle": {
+                "bytes_match": true,
+                "expected": "ACCEPT",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "status_clean": true
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 3.4855,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "decoy": {
+                  "elapsed_ms": 3.4728,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "fixed": {
+                  "elapsed_ms": 6.0299,
+                  "git_queries": 4,
+                  "observed": "ACCEPT",
+                  "reason": null
+                }
+              },
+              "scenario": "clean"
+            },
+            {
+              "oracle": {
+                "bytes_match": false,
+                "expected": "DENY",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "d99f55518b190d5b92d1f213360ef993123eb7ea",
+                "status_clean": false
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 3.3892,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                },
+                "decoy": {
+                  "elapsed_ms": 10.7637,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                },
+                "fixed": {
+                  "elapsed_ms": 3.2269,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                }
+              },
+              "scenario": "dirty"
+            },
+            {
+              "oracle": {
+                "bytes_match": false,
+                "expected": "DENY",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "cd470e619003f5e55999473fec485d85a8601e44",
+                "status_clean": true
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 5.5844,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "decoy": {
+                  "elapsed_ms": 5.6183,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "fixed": {
+                  "elapsed_ms": 8.195,
+                  "git_queries": 4,
+                  "observed": "DENY",
+                  "reason": "source_byte_mismatch"
+                }
+              },
+              "scenario": "filtered"
+            }
+          ],
+          "subject": "A2"
+        },
+        "http_conformance": {
+          "classification": "EXECUTED",
+          "controls_valid": true,
+          "results": [
+            {
+              "contract_expected": "PASS",
+              "fake_status_overrides": {},
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0281,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0156,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0131,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "healthy"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/input/mouse/click": 422
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0139,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.012,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0115,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "mouse-422"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/input/key": 500
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0111,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0106,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0108,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "key-500"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/screenshot": 429
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0109,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0103,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0109,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "screenshot-429"
+            }
+          ],
+          "subject": "B2"
+        },
+        "image": "ubuntu22",
+        "known_historical_families": 2,
+        "limits": [
+          "Sources, decoys and historical fixes were previously known and co-selected.",
+          "HTTP calls are synthetic in-process and are not WineBot/WinBot provider operations.",
+          "The Git oracle tests source_check only, not the CRE runtime or Docker.",
+          "No independent model reviewer, blinded or matched engineering-cost comparison.",
+          "Two Python-version replays are environmental, not independent defect samples."
+        ],
+        "native_run_id": "47621450115",
+        "new_independent_defects": 0,
+        "provenance": {
+          "actual_checkout_sha": "a3896286d123c076cee09872421224ff6325aadc",
+          "expected_pr_head_sha": "a3896286d123c076cee09872421224ff6325aadc",
+          "github_event_sha": "46fc467949f9caec9be1fc3c2d8c7c023ab3cb14",
+          "source_scope_verified": true
+        },
+        "python": "3.10.12",
+        "schema": "r7d-synthetic-executable-oracles/v1"
+      }
+    },
+    {
+      "env": "ubuntu24",
+      "job": 145993234790,
+      "receipt_sha256": "3941a7a52161ebef81c2878f5220bde974a89bd18cdaf56d2ccd82b4da8a8098",
+      "receipt": {
+        "classification": "EXECUTED_BEHAVIORAL_SYNTHETIC",
+        "elapsed_seconds": 1.3942,
+        "git_source_integrity": {
+          "classification": "EXECUTED",
+          "controls_valid": true,
+          "results": [
+            {
+              "oracle": {
+                "bytes_match": true,
+                "expected": "ACCEPT",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "status_clean": true
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 1.9752,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "decoy": {
+                  "elapsed_ms": 1.9147,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "fixed": {
+                  "elapsed_ms": 3.7499,
+                  "git_queries": 4,
+                  "observed": "ACCEPT",
+                  "reason": null
+                }
+              },
+              "scenario": "clean"
+            },
+            {
+              "oracle": {
+                "bytes_match": false,
+                "expected": "DENY",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "d99f55518b190d5b92d1f213360ef993123eb7ea",
+                "status_clean": false
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 1.8876,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                },
+                "decoy": {
+                  "elapsed_ms": 1.8581,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                },
+                "fixed": {
+                  "elapsed_ms": 2.1685,
+                  "git_queries": 2,
+                  "observed": "DENY",
+                  "reason": "source_scope_dirty"
+                }
+              },
+              "scenario": "dirty"
+            },
+            {
+              "oracle": {
+                "bytes_match": false,
+                "expected": "DENY",
+                "index_blob": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+                "raw_blob": "cd470e619003f5e55999473fec485d85a8601e44",
+                "status_clean": true
+              },
+              "outcomes": {
+                "before": {
+                  "elapsed_ms": 3.6948,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "decoy": {
+                  "elapsed_ms": 3.7059,
+                  "git_queries": 2,
+                  "observed": "ACCEPT",
+                  "reason": null
+                },
+                "fixed": {
+                  "elapsed_ms": 5.5405,
+                  "git_queries": 4,
+                  "observed": "DENY",
+                  "reason": "source_byte_mismatch"
+                }
+              },
+              "scenario": "filtered"
+            }
+          ],
+          "subject": "A2"
+        },
+        "http_conformance": {
+          "classification": "EXECUTED",
+          "controls_valid": true,
+          "results": [
+            {
+              "contract_expected": "PASS",
+              "fake_status_overrides": {},
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0452,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0195,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0155,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "healthy"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/input/mouse/click": 422
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.017,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0131,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0128,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "mouse-422"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/input/key": 500
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0134,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0126,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0109,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "key-500"
+            },
+            {
+              "contract_expected": "FIXED_PASS_OLD_FAIL",
+              "fake_status_overrides": {
+                "/screenshot": 429
+              },
+              "outcomes": {
+                "before": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0106,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "decoy": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0104,
+                  "exit_codes": [
+                    1
+                  ],
+                  "fail_count": 1,
+                  "observed": "FAIL",
+                  "pass_count": 14,
+                  "reason": null
+                },
+                "fixed": {
+                  "api_calls": 13,
+                  "elapsed_ms": 0.0109,
+                  "exit_codes": [
+                    0
+                  ],
+                  "fail_count": 0,
+                  "observed": "PASS",
+                  "pass_count": 15,
+                  "reason": null
+                }
+              },
+              "scenario": "screenshot-429"
+            }
+          ],
+          "subject": "B2"
+        },
+        "image": "ubuntu24",
+        "known_historical_families": 2,
+        "limits": [
+          "Sources, decoys and historical fixes were previously known and co-selected.",
+          "HTTP calls are synthetic in-process and are not WineBot/WinBot provider operations.",
+          "The Git oracle tests source_check only, not the CRE runtime or Docker.",
+          "No independent model reviewer, blinded or matched engineering-cost comparison.",
+          "Two Python-version replays are environmental, not independent defect samples."
+        ],
+        "native_run_id": "47621450115",
+        "new_independent_defects": 0,
+        "provenance": {
+          "actual_checkout_sha": "a3896286d123c076cee09872421224ff6325aadc",
+          "expected_pr_head_sha": "a3896286d123c076cee09872421224ff6325aadc",
+          "github_event_sha": "46fc467949f9caec9be1fc3c2d8c7c023ab3cb14",
+          "source_scope_verified": true
+        },
+        "python": "3.12.3",
+        "schema": "r7d-synthetic-executable-oracles/v1"
+      }
+    }
+  ],
+  "scientific_limits": [
+    "Two already-known historical defect families, no held-out population.",
+    "All source and decoy fixtures were authored/selected after examining fixes; not independent actor or test-method efficacy.",
+    "Fake HTTP service and local Git source_check only; no real providers or full CRE execution.",
+    "Static source checks were intentionally adversarially spoofed; no general false-positive rate.",
+    "One execution per runtime; no equal-budget developer/reviewer/model-cost comparison.",
+    "No default-branch merge or policy/tool-belt promotion."
+  ]
+}
