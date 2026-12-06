@@ -91,6 +91,43 @@ class PacketContractTests(unittest.TestCase):
             with self.subTest(rev=rev), self.assertRaisesRegex(m.Denied, "REVISION_DENIED"):
                 m.parse(sample(revision=rev), trusted_source_sha=SOURCE)
 
+    def test_exact_manifest_byte_boundary(self):
+        raw = sample().ljust(2048, b" ")
+        self.assertEqual(len(raw), 2048)
+        receipt = m.verify(raw, trusted_source_sha=SOURCE, observed_revision="rev-1", payload=PAYLOAD)
+        self.assertEqual(receipt["manifest_sha256"], hashlib.sha256(raw).hexdigest())
+        with self.assertRaisesRegex(m.Denied, "^MANIFEST_BOUNDS$"):
+            m.verify(raw+b" ", trusted_source_sha=SOURCE, observed_revision="rev-1", payload=PAYLOAD)
+
+    def test_artifact_id_minimum_length(self):
+        self.assertEqual(m.parse(sample(artifact_id="abc"), trusted_source_sha=SOURCE)["artifact_id"], "abc")
+        with self.assertRaisesRegex(m.Denied, "^ARTIFACT_ID_DENIED$"):
+            m.parse(sample(artifact_id="ab"), trusted_source_sha=SOURCE)
+
+    def test_exact_payload_byte_boundary(self):
+        for size in (65536, 65537):
+            with self.subTest(size=size):
+                payload = b"x" * size
+                raw = sample(size_bytes=size, sha256=hashlib.sha256(payload).hexdigest())
+                if size == 65536:
+                    receipt = m.verify(raw, trusted_source_sha=SOURCE, observed_revision="rev-1", payload=payload)
+                    self.assertEqual(receipt["size_bytes"], size)
+                else:
+                    with self.assertRaisesRegex(m.Denied, "^PAYLOAD_BOUNDS$"):
+                        m.verify(raw, trusted_source_sha=SOURCE, observed_revision="rev-1", payload=payload)
+
+    def test_isolated_declared_length_offsets(self):
+        for offset in (-1, 1):
+            with self.subTest(offset=offset), self.assertRaisesRegex(m.Denied, "^PAYLOAD_LENGTH_MISMATCH$"):
+                m.verify(sample(size_bytes=len(PAYLOAD)+offset), trusted_source_sha=SOURCE,
+                         observed_revision="rev-1", payload=PAYLOAD)
+
+    def test_deep_array_is_denied_within_manifest_bound(self):
+        raw = b"[" * 1005 + b"0" + b"]" * 1005
+        self.assertEqual(len(raw), 2011)
+        with self.assertRaisesRegex(m.Denied, "^MANIFEST_(JSON_INVALID|SCHEMA_DENIED)$"):
+            m.parse(raw, trusted_source_sha=SOURCE)
+
     def test_no_provider_or_command_execution(self):
         src = (ROOT / "scripts" / "provider_packet_contract.py").read_text()
         for denied in ("import subprocess", "import requests", "import urllib",
