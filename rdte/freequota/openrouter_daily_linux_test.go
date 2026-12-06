@@ -38,6 +38,19 @@ func TestOpenRouterNativeCreditTiersPreserved(t *testing.T) {
   if err!=nil||s.Limit!=tc.want||s.MayAuthorizeInference{t.Fatalf("tier %+v error %v",tc,err)}
  }
 }
+func TestOpenRouterNativeValidExhaustedOverrunDoesNotAuthorize(t *testing.T) {
+ a,b:=r4eTimes()
+ v,err:=ParseOpenRouterDailyKey(r4eSample("1004","1000","0"),a,b)
+ if err!=nil{t.Fatal(err)}
+ if v.Used!=1004||v.Limit!=1000||v.Remaining!=0||v.MayAuthorizeInference{
+  t.Fatalf("exhausted overrun misclassified: %+v",v)
+ }
+ for _,remaining:=range []string{"1","1000"}{
+  if _,err:=ParseOpenRouterDailyKey(r4eSample("1004","1000",remaining),a,b);err==nil{
+   t.Fatalf("contradictory provider overrun remaining=%s",remaining)
+  }
+ }
+}
 func TestOpenRouterNativeInvalidCountsHold(t *testing.T) {
  a,b:=r4eTimes()
  samples:=[][]byte{
@@ -48,7 +61,7 @@ func TestOpenRouterNativeInvalidCountsHold(t *testing.T) {
   r4eSample("0.0","50","50"),r4eSample("0","50.0","50"),
   r4eSample("0","5e1","50"),r4eSample("true","50","49"),
   r4eSample("-1","50","51"),r4eSample("0","0","0"),
-  r4eSample("51","50","0"),r4eSample("1","50","48"),
+  r4eSample("51","50","1"),r4eSample("1","50","48"),
   r4eSample("0","50","51"),r4eSample("0","-50","50"),
   r4eSample("0","99999999999999999999999999","0"),
   append(r4eSample("0","50","50"),[]byte(" {}")...),

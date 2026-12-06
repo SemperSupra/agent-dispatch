@@ -44,7 +44,11 @@ func ParseOpenRouterDailyKey(raw []byte, started, observed time.Time) (OpenRoute
   n,err:=v.Int64();return n,err==nil&&within(n)
  }
  used,u:=parse("used");limit,l:=parse("limit");remaining,r:=parse("remaining")
- if !u||!l||!r||limit==0||used>limit||remaining>limit||used!=limit-remaining{
+ // Provider documentation demonstrates used above limit (1004/1000).
+ // The provider-reported remaining is floored at zero in that exhausted case;
+ // no positive headroom or lease may be inferred from this sensor.
+ if !u||!l||!r||limit==0||remaining>limit||(
+  (used<limit && remaining!=limit-used)||(used>=limit && remaining!=0)){
   return hold("OPENROUTER_COUNTER_INCONSISTENT")
  }
  start:=time.Date(y1,m1,d1,0,0,0,0,time.UTC)
