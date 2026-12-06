@@ -1,0 +1,118 @@
+{
+  "schema": "semper-supra.r4e-openrouter-native-quota-adapter.v1",
+  "date": "2026-12-06",
+  "status": "PUBLIC_NATIVE_GO_RACE_AND_VET_PASS; PROVIDER_SENSOR_ONLY; LIVE_ACCOUNT_QUOTA_AND_LEASE_UNOBSERVED",
+  "source": {
+    "repo": "SemperSupra/agent-dispatch",
+    "source_pr": 1463,
+    "head": "629f70c66d3cb4f76b6ed7b67e8994f551d67bb5",
+    "stacked_base_pr": 1357,
+    "stacked_base_head": "2e48961cf01b0c4a939410a57d0a66fd564312bd",
+    "source_paths": [
+      "rdte/freequota/openrouter_daily_linux.go",
+      "rdte/freequota/openrouter_daily_linux_test.go",
+      ".github/workflows/freequota-openrouter-r4e.yml"
+    ],
+    "draft": true,
+    "merged": false
+  },
+  "native_ci": {
+    "run_id": 47627515727,
+    "job_id": 146012253550,
+    "status": "SUCCESS",
+    "go_version": "go1.26.11",
+    "os": "linux/amd64",
+    "commands": [
+      "go test -race -count=1 -v .",
+      "go vet ."
+    ],
+    "new_named_native_tests": 5,
+    "existing_quota_suite": "PASS",
+    "external_openrouter_requests": 0
+  },
+  "source_hygiene": {
+    "current_successful_run": 47627565924,
+    "status": "SUCCESS",
+    "original_failed_pr_metadata_run": 47627515805,
+    "failure": "Public PR description initially linked private repo coordinate; PR metadata corrected without changing project source",
+    "fixed_source_head_unchanged": "629f70c66d3cb4f76b6ed7b67e8994f551d67bb5"
+  },
+  "failed_ci": [
+    {
+      "run": 47627438300,
+      "reason": "First native Go control rejected: missing is_provisioning_key field was accepted as an inference-key sensor",
+      "correction": "Require explicit false is_provisioning_key and is_management_key; absent claims HOLD",
+      "regressed_unchanged_original": false
+    }
+  ],
+  "sensor": {
+    "endpoint": "GET /api/v1/key",
+    "field": "data.free_model_daily_requests.{used,limit,remaining}",
+    "source": "https://openrouter.ai/docs/api_reference/limits",
+    "validation": [
+      "non-empty bounded JSON",
+      "single JSON document",
+      "both key authority flags exactly false",
+      "used/limit/remaining exact nonnegative int64, positive limit, used+remaining=limit",
+      "UTC daily window and bounded request duration",
+      "reject reset-spanning response"
+    ],
+    "exposed_fields": [
+      "Schema",
+      "Source",
+      "ObservedUTC",
+      "WindowStartUTC",
+      "WindowEndUTC",
+      "Used",
+      "Limit",
+      "Remaining",
+      "SharedLedgerKnown",
+      "ReservationState",
+      "AuthenticatedProviderSource",
+      "WireRequestBoundKnown",
+      "MayAuthorizeInference"
+    ],
+    "not_exposed": [
+      "API key",
+      "management key",
+      "workspace/account identifier",
+      "credit/budget values",
+      "provider raw response"
+    ],
+    "runtime_authority": {
+      "authenticated_source": false,
+      "shared_ledger_known": false,
+      "reservation": "NOT_RESERVED",
+      "wire_request_budget_known": false,
+      "may_authorize_inference": false
+    },
+    "shadow_policy": "Existing quota.Evaluate rejects untrusted sensor with UNVERIFIED_ENTITLEMENT_OR_SCOPE",
+    "synthetic_trusted_pacing_fixtures": {
+      "daily_limit": 50,
+      "per_six_hour_qualification_increments": [
+        2,
+        3,
+        2,
+        3
+      ],
+      "overflow_rejected": true,
+      "not_runtime_lease": true
+    }
+  },
+  "authority": {
+    "secrets_accessed": false,
+    "free_provider_requests": 0,
+    "management_key_created": false,
+    "inference_key_created": false,
+    "live_lease_created": false,
+    "model_inference_calls": 0,
+    "private_gha_minutes": 0,
+    "source_merge": false
+  },
+  "limits": [
+    "The sensor is not an authenticated provider/network adapter, and does not establish current account balance or quota",
+    "No live cross-consumer shared ledger or per-wire SDK retry accountant exists",
+    "Go tests are native process/race tests of deterministic Go logic only",
+    "Only a trusted AD owner can incorporate and authenticate this sensor in the existing quota/lease workcell before R4 model inference"
+  ]
+}
