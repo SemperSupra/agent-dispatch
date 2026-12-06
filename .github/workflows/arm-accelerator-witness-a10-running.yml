@@ -1,0 +1,362 @@
+name: ARM accelerator witness A10 running guests
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a10-running.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [handshake, irq]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Build exact-source opt-in Hexagon virt memory backend candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1 unzip clang-18 lld-18 llvm-18
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('qemu/hw/hexagon/virt.c')
+          s=p.read_text()
+          old='    memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                           ms->ram_size, &error_fatal);\n    memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);'
+          new='    /* Only consume an explicitly supplied backend; retain the private DDR default. */\n    if (ms->memdev) {\n        g_assert(ms->ram);\n        memory_region_add_subregion(vms->sys, 0x0, ms->ram);\n    } else {\n        memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                               ms->ram_size, &error_fatal);\n        memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);\n    }'
+          if s.count(old)!=1:
+              raise RuntimeError('exact source anchor mismatch')
+          p.write_text(s.replace(old,new))
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/hexagon/virt.c > out/candidate.patch
+          sha256sum out/candidate.patch > out/patch-sha.txt
+          echo 'addc88ecd5dc3ed998cb1a5ffcd2dae79cdabffe3905274317fc6912954b8ac2  out/candidate.patch' | sha256sum -c
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 1100 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/dsp-version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/dsp-executable-sha.txt
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o arm.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  arm.zip' | sha256sum -c
+          unzip -p arm.zip qemu-system-aarch64 > arm-cre
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  arm-cre' | sha256sum -c
+          chmod 755 arm-cre
+          ./arm-cre --version > out/arm-version.txt
+      - name: Run independent native guest lane
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          cat > out/a10.py <<'PY'
+          import contextlib,hashlib,json,os,pathlib,random,re,select,socket,struct,subprocess,sys,tempfile,time
+          O=pathlib.Path('out').resolve()
+          ARM=pathlib.Path('arm-cre').resolve()
+          DSP=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          OFFSET=0x200000
+          SIZE=64*1024*1024
+          G=[0xa55a3cc3]*6
+          N=208
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          def words(b): return list(struct.unpack('<'+'I'*(len(b)//4),b))
+          def pack(w): return struct.pack('<'+'I'*len(w),*w)
+          def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          def compile_guest(name,side,code):
+              base=0x40410000 if side=='arm' else 0x610000
+              s=O/(name+'.s');obj=O/(name+'.o');elf=O/(name+'.elf');ld=O/(name+'.ld')
+              s.write_text('.text\n.global _start\n_start:\n'+code+'\n')
+              ld.write_text(f'ENTRY(_start)\nPHDRS {{ text PT_LOAD FLAGS(5); }}\nSECTIONS {{ . = {base:#x}; .text : {{ *(.text*) *(.rodata*) }} :text /DISCARD/ : {{ *(.comment) *(.note*) }} }}\n')
+              cc=['clang-18','--target=aarch64-linux-gnu'] if side=='arm' else ['clang-18','--target=hexagon','-mcpu=hexagonv68']
+              subprocess.run(cc+['-c',str(s),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-T',str(ld),'-o',str(elf),str(obj)],check=True)
+              for tool,opts,suffix in [('llvm-readelf-18',['-l','-h'],'.headers'),('llvm-objdump-18',['-d'],'.disasm')]:
+                  with (O/(name+suffix)).open('w') as f: subprocess.run([tool,*opts,str(elf)],stdout=f,check=True)
+              raw=elf.read_bytes()
+              need(raw[:4]==b'\x7fELF' and raw[5]==1,'ELF magic/endian')
+              if side=='arm':
+                  need(raw[4]==2,'ELF64')
+                  entry,phoff=struct.unpack_from('<QQ',raw,24)
+                  ents,count=struct.unpack_from('<HH',raw,54)
+                  ph=[struct.unpack_from('<IIQQQQQQ',raw,phoff+i*ents) for i in range(count)]
+                  loads=[(x[4],x[6],x[1]) for x in ph if x[0]==1]
+              else:
+                  need(raw[4]==1,'ELF32')
+                  entry,phoff=struct.unpack_from('<II',raw,24)
+                  ents,count=struct.unpack_from('<HH',raw,42)
+                  ph=[struct.unpack_from('<IIIIIIII',raw,phoff+i*ents) for i in range(count)]
+                  loads=[(x[3],x[5],x[6]) for x in ph if x[0]==1]
+              need(len(loads)==1 and loads[0][0]==base and 0<loads[0][1]<0x10000 and loads[0][2]==5 and entry==base,'ELF explicit layout')
+              relative=base-(0x40000000 if side=='arm' else 0)
+              need(relative>=0x100000 and relative+loads[0][1]<SIZE and not(relative<OFFSET+N and relative+loads[0][1]>OFFSET),'ELF/mailbox bounds')
+              (O/(name+'.identity.json')).write_text(json.dumps({'entry':entry,'loads':loads,'offset':relative,'sha256':digest(elf)}))
+              return elf
+          @contextlib.contextmanager
+          def vm(td,label,side,cpu,backing,share,elf,interrupt=False):
+              exe,base=(ARM,0x40000000) if side=='arm' else (DSP,0)
+              qp=td/(side+'.qmp');tp=td/(side+'.qt')
+              trace=O/(label+'.trace')
+              args=[str(exe),'-machine','virt'+(',memory-backend=ram' if backing else ''),'-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-qmp',f'unix:{qp},server=on,wait=off','-qtest',f'unix:{tp},server=on,wait=off','-d','in_asm,int' if interrupt else 'in_asm','-D',str(trace)]
+              if backing: args+=['-object',f'memory-backend-file,id=ram,size=64M,mem-path={backing},share={share}']
+              if side=='arm': args+=['-device',f'loader,file={elf},cpu-num=0']
+              else: args+=['-kernel',str(elf)]
+              (O/(label+'.args.json')).write_text(json.dumps(args))
+              with (O/(label+'.stderr')).open('w') as err,(O/(label+'.jsonl')).open('w') as log:
+                  proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
+                  def rec(x): log.write(json.dumps(x)+'\n');log.flush()
+                  try:
+                      for _ in range(250):
+                          if qp.exists() and tp.exists(): break
+                          need(proc.poll() is None,'startup '+label);time.sleep(.025)
+                      with socket.socket(socket.AF_UNIX) as q,socket.socket(socket.AF_UNIX) as t:
+                          q.settimeout(4);t.settimeout(4);q.connect(str(qp));t.connect(str(tp));qf=q.makefile('rb');tf=t.makefile('rb')
+                          greeting=json.loads(qf.readline());need('QMP' in greeting,'greeting');rec({'greeting':greeting})
+                          index=0
+                          def cmd(name,kwargs=None):
+                              nonlocal index
+                              index+=1;x={'execute':name,'id':index}
+                              if kwargs is not None:x['arguments']=kwargs
+                              q.sendall((json.dumps(x)+'\n').encode())
+                              while True:
+                                  raw=qf.readline();need(raw,'QMP EOF')
+                                  r=json.loads(raw)
+                                  if 'event' in r:rec({'event':r});continue
+                                  rec({'tx':x,'rx':r});need(r.get('id')==index and 'return' in r and 'error' not in r,str(r));return r['return']
+                          def paused():need(not cmd('query-status')['running'],'unpaused '+label)
+                          def qt(x):
+                              paused();t.sendall((x+'\n').encode());r=tf.readline().decode().strip();rec({'qtest_tx':x,'qtest_rx':r});need(r=='OK','QTest '+r)
+                          def snap(name):
+                              paused();f=O/(label+'.'+name+'.bin')
+                              cmd('pmemsave',{'val':base+OFFSET,'size':N,'filename':str(f)})
+                              b=f.read_bytes();need(len(b)==N,'snapshot length');return words(b)
+                          cmd('qmp_capabilities');paused()
+                          yield cmd,qt,snap
+                          cmd('quit')
+                      proc.wait(timeout=5);need(proc.returncode==0,'QEMU exit')
+                  finally:
+                      if proc.poll() is None:proc.kill();proc.wait(timeout=5)
+          def backing(p):
+              with p.open('wb') as f:f.truncate(SIZE)
+              return p
+          def run_one(v,seconds=.06):
+              v[0]('cont');time.sleep(seconds);v[0]('stop')
+          def init(v,side):
+              base=0x40000000 if side=='arm' else 0
+              v[1](f'write {base+OFFSET:#x} {N} 0x'+pack([0]*10+G+[0]*36).hex())
+          def host_notify(mode):
+              sem=mode=='duplicate'
+              fd=os.eventfd(0,os.EFD_NONBLOCK|os.EFD_CLOEXEC|(os.EFD_SEMAPHORE if sem else 0))
+              try:
+                  need(not select.select([fd],[],[],0)[0],'premature host notification')
+                  writes=[1,1,1] if sem else [2,3] if mode=='coalesced' else [1]
+                  child=subprocess.run([sys.executable,'-c','import os,sys; [os.eventfd_write(int(sys.argv[1]),int(x)) for x in sys.argv[2:]]',str(fd),*map(str,writes)],pass_fds=(fd,),capture_output=True,timeout=5)
+                  need(child.returncode==0,'host eventfd child')
+                  expected=[1]*sum(writes) if sem else [sum(writes)]
+                  got=[]
+                  for _ in expected:
+                      need(bool(select.select([fd],[],[],1)[0]),'missing host event');got.append(os.eventfd_read(fd))
+                  need(got==expected and not select.select([fd],[],[],0)[0],'host eventfd drain')
+                  return got
+              finally:os.close(fd)
+          def ap_code(table):
+              code="""
+              ldr x20, =0x40200000
+              adr x21, requests
+              add x22,x20,#64
+              mov w19,#0
+              mov w18,#6
+          next:
+              ldp w0,w1,[x21]
+              ldp w2,w3,[x21,#8]
+              stp w0,w1,[x20,#4]
+              stp w2,w3,[x20,#12]
+              dmb sy
+              mov w4,#1
+              str w4,[x20]
+          wait:
+              ldr w4,[x20,#20]
+              cbz w4,wait
+              cmp w4,#1
+              b.ne fail
+              dmb sy
+              ldp w5,w6,[x20,#24]
+              ldp w7,w8,[x20,#32]
+              ldp w9,w10,[x21,#16]
+              ldp w11,w12,[x21,#24]
+              stp w5,w6,[x22]
+              stp w7,w8,[x22,#8]
+              cmp w5,w9
+              b.ne fail
+              cmp w6,w10
+              b.ne fail
+              cmp w7,w11
+              b.ne fail
+              cmp w8,w12
+              b.ne fail
+              add w19,w19,#1
+              str w19,[x20,#192]
+              dmb sy
+              str wzr,[x20]
+          drain:
+              ldr w4,[x20,#20]
+              cbnz w4,drain
+              add x21,x21,#32
+              add x22,x22,#16
+              subs w18,w18,#1
+              b.ne next
+              mov w4,#1
+              str w4,[x20,#200]
+          end:
+              b end
+          fail:
+              mov w4,#1
+              str w4,[x20,#196]
+              b end
+          .balign 4
+          requests:
+          """
+              return code+'\n'.join('.word '+','.join(map(str,row)) for row in table)
+          def dsp_code(epoch):
+              # Same already-qualified A05P guest mailbox, relocated to A09 shared offset.
+              return f"""
+              r3 = ##0x200000
+              r8 = #{epoch}
+          1:
+              r9 = memw(r3+#0)
+              p0 = cmp.eq(r9,#1)
+              if (!p0) jump 1b
+              r4 = memw(r3+#4)
+              p0 = cmp.eq(r4,r8)
+              if (!p0) jump 2f
+              r4 = memw(r3+#8)
+              r5 = memw(r3+#24)
+              p0 = cmp.gtu(r4,r5)
+              if (!p0) jump 2f
+              r1 = memw(r3+#12)
+              r2 = memw(r3+#16)
+              r0 = add(r1,r2)
+              r6 = memw(r3+#32)
+              r6 = add(r6,#1)
+              memw(r3+#28) = r0
+              memw(r3+#32) = r6
+              memw(r3+#36) = r8
+              memw(r3+#24) = r4
+          2:
+              r9 = #1
+              memw(r3+#20) = r9
+          3:
+              r9 = memw(r3+#0)
+              p0 = cmp.eq(r9,#0)
+              if (!p0) jump 3b
+              r9 = #0
+              memw(r3+#20) = r9
+              jump 1b
+          """
+          def handshake():
+              cases=[('shared-single','v68',1,'on',True,'single'),('shared-duplicate','v69',2,'on',True,'duplicate'),('shared-coalesced','v73',1,'on',True,'coalesced'),('shared-repeat','v68',2,'on',True,'single'),('private','v68',1,'off',False,'single'),('no-backend','v68',1,'on',False,'single')]
+              rows=[]
+              for label,cpu,g,share,visible,mode in cases:
+                  table=[(g,1,9,23,1,32,1,g),(g,1,99,23,1,32,1,g),(3-g,2,7,5,1,32,1,g),(g,3,0xffffffff,2,3,1,2,g),(g,2,1,1,3,1,2,g),(g,4,100,21,4,121,3,g)]
+                  ae=compile_guest(label+'-arm','arm',ap_code(table));de=compile_guest(label+'-dsp','dsp',dsp_code(g))
+                  with tempfile.TemporaryDirectory(prefix='a10-') as tmp:
+                      td=pathlib.Path(tmp);ram=backing(td/'ram')
+                      db=None if label=='no-backend' else ram
+                      with vm(td,label+'-arm','arm','cortex-a57',ram,share,ae) as ap,vm(td,label+'-dsp','dsp',cpu,db,share,de) as dsp:
+                          initial=[0]*10+G+[0]*36
+                          init(ap,'arm')
+                          if not visible:init(dsp,'dsp')
+                          need(ap[2]('initial')==dsp[2]('initial')==initial,'initial memory')
+                          request=[1,*table[0][:4]]+[0]*5+G+[0]*36
+                          for _ in range(10):
+                              run_one(ap)
+                              pub=ap[2]('publish-'+str(_))
+                              if pub[0]==1:break
+                          else:raise RuntimeError('AP publication timeout')
+                          need(pub==request,'published first request')
+                          peer_expected=request if visible else initial
+                          need(dsp[2]('withheld')==peer_expected,'pre-gate DSP view')
+                          run_one(ap,.08)
+                          need(ap[2]('withheld')==request and dsp[2]('withheld-repeat')==peer_expected,'withheld business effect')
+                          events=host_notify(mode)
+                          for k in range(16 if visible else 3):
+                              dsp[0]('cont');ap[0]('cont');time.sleep(.06);ap[0]('stop');dsp[0]('stop')
+                              av=ap[2]('final-'+str(k));dv=dsp[2]('final-'+str(k))
+                              if visible and (av[50]==1 or av[49]!=0):break
+                          if visible:
+                              expected=[0,*table[-1][:4],0,*table[-1][4:]]+G+sum([list(x[4:]) for x in table],[])+[0]*8+[6,0,1,0]
+                              need(av==dv==expected,'final shared/guest log '+str((av,dv,expected)))
+                          else:
+                              need(av==request and dv==initial,'isolation')
+                          with ram.open('rb') as f:f.seek(OFFSET);host=words(f.read(N))
+                          want=av if share=='on' else [0]*52
+                          need(host==want,'host file witness')
+                          rows.append({'case':label,'cpu':cpu,'table':table,'visible':visible,'notifications':events,'withheld':True,'ap':av,'dsp':dv,'file':host,'accepted':3 if visible else 0,'transactions':6 if visible else 0})
+                          (O/'handshake-results.json').write_text(json.dumps(rows,indent=2))
+                  for side in ('arm','dsp'):need((O/(label+'-'+side+'.trace')).stat().st_size>0,'missing guest trace')
+              need(len(rows)==6 and sum(r['transactions'] for r in rows)==24 and sum(r['accepted'] for r in rows)==12,'cohort')
+              print(json.dumps({'cases':len(rows),'transactions':24,'accepted':12,'rejected':12,'isolated':2,'scope':'running synthetic guests; host eventfd gate only, no hardware cache/IRQ/FastRPC claim'}))
+          def irq():
+              code="""
+              r3 = ##0x200000
+              r0 = ##0x13572468
+              memw(r3+#0) = r0
+          1:
+              jump 1b
+          """
+              rows=[]
+              for cpu in ('v68','v69','v73'):
+                  elf=compile_guest('irq-'+cpu,'dsp',code)
+                  for action in ('none','lower','assert'):
+                      label='irq-'+cpu+'-'+action
+                      with tempfile.TemporaryDirectory(prefix='a10irq-') as tmp:
+                          td=pathlib.Path(tmp)
+                          with vm(td,label,'dsp',cpu,None,'on',elf,True) as v:
+                              init(v,'dsp')
+                              run_one(v)
+                              before=v[2]('ready')
+                              need(before[0]==0x13572468 and before[10:16]==G,'running guest ready')
+                              cpus=v[0]('query-cpus-fast')
+                              need(len(cpus)==1 and cpus[0].get('cpu-index')==0,'CPU identity')
+                              path=cpus[0]['qom-path']
+                              if action!='none':v[1](f'set_irq_in {path} unnamed-gpio-in 2 {int(action=="assert")}')
+                              run_one(v)
+                              after=v[2]('after')
+                              need(after==before,'masked guest changed memory')
+                          trace=(O/(label+'.trace')).read_text(errors='replace')
+                          hook='hexagon_cpu_set_irq: irq 2, level '+str(int(action=='assert'))
+                          if action=='none':need('hexagon_cpu_set_irq: irq 2' not in trace,'unsolicited CPU hook')
+                          else:need(hook in trace,'CPU hook trace missing')
+                          if action=='assert':
+                              need('int 2 not handled, qualified: 0' in trace and 'SSR:IE 0' in trace,'masked refusal trace missing')
+                              need('int 2 handled_' not in trace,'unexpected IRQ acceptance')
+                          else:need('int 2 not handled' not in trace and 'int 2 handled_' not in trace,'unexpected interrupt request')
+                          rows.append({'cpu':cpu,'action':action,'qom_path':path,'hook':action!='none','masked_refusal':action=='assert','memory_unchanged':True})
+                          (O/'irq-results.json').write_text(json.dumps(rows,indent=2))
+              need(len(rows)==9,'cohort')
+              print(json.dumps({'cases':9,'asserted_masked':3,'deassert_only':3,'no_injection':3,'scope':'direct CPU input and reset-mask refusal only; exception vector not qualified'}))
+          if sys.argv[1]=='handshake':handshake()
+          elif sys.argv[1]=='irq':irq()
+          else:raise RuntimeError('unknown lane')
+          PY
+          python3 out/a10.py "$LANE"
+      - name: Preserve original evidence including first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a10-${{ matrix.lane }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
