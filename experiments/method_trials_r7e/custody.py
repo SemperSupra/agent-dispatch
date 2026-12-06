@@ -100,6 +100,18 @@ def validate_view(data,role,trial_id):
                 "COMMITMENT_FORMAT_INVALID")
     return obj
 
+def validate_bound_view(record,data,role):
+    """Require the received role packet to be exactly the frozen projection.
+
+    Structural validation alone cannot establish source, budget or
+    commitment binding because those fields can be syntactically valid
+    while referring to a different mission or oracle.
+    """
+    parsed=validate_view(data,role,record["trial_id"])
+    expected=view(record,role)
+    require(canonical(parsed)==expected,"FROZEN_ROLE_PACKET_DRIFT")
+    return parsed
+
 def commitment_matches(record,nonce,oracle):
     require(type(nonce) is bytes and len(nonce)==32,"NONCE_DENIED")
     require(type(oracle) is dict,"ORACLE_TYPE_DENIED")

@@ -126,5 +126,30 @@ class CustodyTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Refused,"REQUIREMENT_TYPE_OR_BOUNDS_DENIED"):
             m.validate_view(m.canonical(packet),"oracle",r["trial_id"])
 
+    def test_substituted_source_commit_rejected_against_frozen_role(self):
+        r=frozen()
+        obj=json.loads(m.view(r,"treatment"))
+        obj["source_commit"]="b"*40
+        m.validate_view(m.canonical(obj),"treatment",r["trial_id"])
+        with self.assertRaisesRegex(m.Refused,"FROZEN_ROLE_PACKET_DRIFT"):
+            m.validate_bound_view(r,m.canonical(obj),"treatment")
+
+    def test_substituted_budget_rejected_against_frozen_role(self):
+        r=frozen()
+        obj=json.loads(m.view(r,"oracle"))
+        obj["budget_ms"]=15000
+        m.validate_view(m.canonical(obj),"oracle",r["trial_id"])
+        with self.assertRaisesRegex(m.Refused,"FROZEN_ROLE_PACKET_DRIFT"):
+            m.validate_bound_view(r,m.canonical(obj),"oracle")
+
+    def test_substituted_oracle_commitment_rejected_against_frozen_role(self):
+        r=frozen()
+        obj=json.loads(m.view(r,"treatment"))
+        obj["oracle_commitment"]="f"*64
+        m.validate_view(m.canonical(obj),"treatment",r["trial_id"])
+        with self.assertRaisesRegex(m.Refused,"FROZEN_ROLE_PACKET_DRIFT"):
+            m.validate_bound_view(r,m.canonical(obj),"treatment")
+
+
 if __name__=="__main__":
     unittest.main()

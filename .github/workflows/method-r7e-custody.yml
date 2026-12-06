@@ -30,7 +30,7 @@ jobs:
           done
           python3 -m unittest discover -s experiments/method_trials_r7e -p 'test_*.py' -v 2> "${RUNNER_TEMP}/r7e-suite.log"
           cat "${RUNNER_TEMP}/r7e-suite.log"
-          grep -q '^Ran 17 tests ' "${RUNNER_TEMP}/r7e-suite.log"
+          grep -q '^Ran 20 tests ' "${RUNNER_TEMP}/r7e-suite.log"
           grep -q '^OK$' "${RUNNER_TEMP}/r7e-suite.log"
           if grep -Eq 'skipped=|^FAILED' "${RUNNER_TEMP}/r7e-suite.log"; then exit 1; fi
           python3 - <<'PY'
@@ -44,7 +44,7 @@ jobs:
             answer={'expected':'DENY','rule':'Malformed input must fail closed.'},
             nonce=b'q'*32,budget_ms=30000)
           p=m.view(record,'treatment')
-          m.validate_view(p,'treatment','native-smoke-001')
+          m.validate_bound_view(record,p,'treatment')
           result=m.assess_protocol(record,selector_id='selector-001',oracle_id='oracle-001',
             treatment_id='treatment-001',assessor_id='assessor-001',
             proposed_result={'trial_id':'native-smoke-001','observed':'DENY'},
@@ -59,7 +59,7 @@ jobs:
             'role_packet_sha256':hashlib.sha256(p).hexdigest(),
             'native_run_id':os.environ.get('GITHUB_RUN_ID'),
             'python_version':subprocess.check_output(['python3','--version'],text=True).strip(),
-            'tests_run':17}
+            'tests_run':20}
           assert receipt['independent_method_execution']=='NOT_EXECUTED_RESOURCE_GATE'
           assert receipt['independence_verified'] is False
           print('R7E_RECEIPT '+json.dumps(receipt,sort_keys=True))

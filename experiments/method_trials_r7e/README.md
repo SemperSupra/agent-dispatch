@@ -20,7 +20,7 @@ Reuse the existing sealed-public-execution worker for future admitted
 execution. Do not deploy this protocol as an MCP service or another
 scheduler. The private methodology DLE remains authoritative.
 
-The workflow runs 17 stdlib unittest methods and a synthetic smoke with
+The workflow runs 20 stdlib unittest methods and a synthetic smoke with
 exact PR-head Git checkout/raw-byte verification on two standard free-tier
 Ubuntu images. No secrets, paid compute, packages, models, real actors,
 provider operation or private source is involved. Successful CI is not a
@@ -35,3 +35,13 @@ changed salt/nonce, or requirement source identity drift, and rejects
 malformed requirement types in role views. The initial native R1 protocol
 run is retained as a narrower preliminary test, not retrospectively
 presented as proof of the strengthened acceptance path.
+
+## R7e R3 binding correction
+
+After R2, valid-looking role packets could still be altered by substituting
+a syntactically valid source SHA, budget, or oracle commitment. The R3
+candidate adds `validate_bound_view`, comparing every received role packet
+with the byte-canonical projection derived from frozen trial authority. Three
+separate negative tests demonstrate those substitutions are structurally
+valid but rejected by the frozen-bound check. A self-held frozen record
+still does not constitute a native independent actor witness.
