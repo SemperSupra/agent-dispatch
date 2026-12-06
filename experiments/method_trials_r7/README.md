@@ -1,0 +1,29 @@
+# R7 — 2×2 method-instrument feasibility cohort
+
+The fixed four-family, two-public-repository cohort and factor definitions were
+preregistered under the private methodology DLE before this PR. Cases A1/A2
+reuse historical families already exercised behaviorally in R5/R6:
+they are **calibration**, not fresh independent evidence. B1/B2 are new
+structural contract witnesses in the second public repository.
+
+2×2 factors: single repaired snapshot versus pinned parent/repaired-pair
+comparison; lexical token test versus contextual AST/job-scope check.
+Each arm uses the same fixed four sources and semantic goals. The paired arms
+add a no-change negative control (the repaired version against itself).
+Single-snapshot historical-difference results are explicitly N/A.
+Elapsed evaluation time and exact probe invocation counts are retained.
+
+**Not a scientific claim of method superiority.** These cases were selected
+after reading known corrections; the oracles are not externally independent,
+there is no blind actor, and static source structure is not real provider or
+product behavior. R7 can establish that this *experiment instrument* works
+reproducibly on two native Python environments and reveal its overhead.
+It cannot estimate general detection goodput, model efficiency, or causal
+effects. Independent review/development cost is not measured (UNKNOWN).
+
+Public historical commits are fetched by exact SHA, parent and blob identity
+checked before comparison. Two standard free-tier public Ubuntu runners,
+five-minute bound, no user data, secrets, private repos, paid resources,
+external models, dependency installation, production operation or tunnel.
+
+Run: `python3 experiments/method_trials_r7/run.py`.
