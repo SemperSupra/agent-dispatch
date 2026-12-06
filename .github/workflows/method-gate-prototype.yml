@@ -1,0 +1,31 @@
+name: Method receipt gate prototype qualification
+on:
+  pull_request:
+    paths:
+      - "tools/method-gate/**"
+      - ".github/workflows/method-gate-prototype.yml"
+permissions:
+  contents: read
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute offline stdlib Go controls
+        working-directory: tools/method-gate
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go test -count=1 -v ./...
+          go vet ./...
