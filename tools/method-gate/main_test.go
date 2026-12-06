@@ -85,3 +85,12 @@ func TestUnknownFieldDenied(t *testing.T){
  raw=append(raw[:len(raw)-1],[]byte(","+`"evil":true}`)...) 
  if v:=validate(raw,src,sha);v.Classification!="NOT_ADMISSIBLE"{t.Fatal(v)}
 }
+
+func TestDuplicateTopLevelAndNestedJSONFieldsDenied(t *testing.T) {
+ raw,src,sha:=fixture()
+ duplicateTop:=append([]byte(`{"schema":"semper-supra.method-gate/v1",`),raw[1:]...)
+ if v:=validate(duplicateTop,src,sha);v.Classification!="NOT_ADMISSIBLE"{t.Fatal(v)}
+ nested:=strings.Replace(string(raw),`"tests_run":11`,`"tests_run":11,"tests_run":11`,1)
+ if nested==string(raw){t.Fatal("fixture changed")}
+ if v:=validate([]byte(nested),src,sha);v.Classification!="NOT_ADMISSIBLE"{t.Fatal(v)}
+}

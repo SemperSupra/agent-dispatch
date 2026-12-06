@@ -62,9 +62,49 @@ var hex40 = regexp.MustCompile("^[0-9a-f]{40}$")
 var hex64 = regexp.MustCompile("^[0-9a-f]{64}$")
 var idPattern = regexp.MustCompile("^[a-z0-9][a-z0-9._/-]{2,100}$")
 
+// rejectDuplicateKeys traverses JSON tokens, refusing ambiguity even inside
+// nested controls or case records. DisallowUnknownFields alone does not reject
+// duplicate keys in Go's encoding/json decoder.
+func rejectDuplicateKeys(raw []byte) error {
+ d:=json.NewDecoder(bytes.NewReader(raw))
+ var value func() error
+ value=func() error {
+  token,err:=d.Token()
+  if err!=nil{return err}
+  delim,ok:=token.(json.Delim)
+  if !ok{return nil}
+  switch delim {
+  case '{':
+   seen:=map[string]bool{}
+   for d.More() {
+    token,err=d.Token()
+    if err!=nil{return err}
+    key,ok:=token.(string)
+    if !ok{return errors.New("JSON_OBJECT_KEY_INVALID")}
+    if seen[key]{return errors.New("DUPLICATE_JSON_FIELD")}
+    seen[key]=true
+    if err:=value();err!=nil{return err}
+   }
+   end,err:=d.Token()
+   if err!=nil||end!=json.Delim('}') {return errors.New("INVALID_JSON_OBJECT")}
+  case '[':
+   for d.More(){if err:=value();err!=nil{return err}}
+   end,err:=d.Token()
+   if err!=nil||end!=json.Delim(']') {return errors.New("INVALID_JSON_ARRAY")}
+  default:
+   return errors.New("INVALID_JSON_DELIMITER")
+  }
+  return nil
+ }
+ if err:=value();err!=nil{return err}
+ if _,err:=d.Token();err!=io.EOF{return errors.New("TRAILING_JSON_DATA")}
+ return nil
+}
+
 func parse(raw []byte) (Receipt, error) {
  var r Receipt
  if len(raw)<20 || len(raw)>maxReceipt { return r,errors.New("RECEIPT_BYTES_DENIED") }
+ if err:=rejectDuplicateKeys(raw);err!=nil{return r,errors.New("RECEIPT_JSON_DENIED")}
  d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
  if err:=d.Decode(&r);err!=nil {return r,errors.New("RECEIPT_JSON_DENIED")}
  var trailing any
