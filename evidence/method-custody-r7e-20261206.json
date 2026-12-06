@@ -1,0 +1,60 @@
+{
+  "schema": "method-r7e-custody-native-evidence/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1462",
+  "candidate_commit": "33fa259f06443dcf96e0361a75a5ca770e1a9849",
+  "main_base": "4ca40e735b522212fa3a5fda4df2ded66683719f",
+  "native_run": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47627477216",
+  "method_execution_status": "NOT_EXECUTED_RESOURCE_GATE",
+  "protocol_status": "EXECUTED_PACKET_PROTOCOL_ONLY",
+  "source_sha256": "a34f29a68b6e22a935b51a0745c5bb4ccdef4dbe6a75f90c7a74fbc25ea6115c",
+  "role_packet_sha256": "35dc9b5f8f224a30553b8df81ccbee20d432e4b3298d8054fe506f466951ee5c",
+  "jobs": [
+    {
+      "id": 146012129878,
+      "image": "ubuntu-22.04",
+      "python": "3.10.12",
+      "tests_executed": 20,
+      "skipped": 0,
+      "conclusion": "success",
+      "checkout": "33fa259f06443dcf96e0361a75a5ca770e1a9849"
+    },
+    {
+      "id": 146012130019,
+      "image": "ubuntu-24.04",
+      "python": "3.12.3",
+      "tests_executed": 20,
+      "skipped": 0,
+      "conclusion": "success",
+      "checkout": "33fa259f06443dcf96e0361a75a5ca770e1a9849"
+    }
+  ],
+  "iterations": [
+    {
+      "sha": "feb01b71202f36173e3077a5670b6441af243e08",
+      "run": 47627330972,
+      "tests": 13,
+      "limitation": "assessment lacked mandatory oracle commitment binding"
+    },
+    {
+      "sha": "9d7a2077983504943f20b9c16bbaf3078871e138",
+      "run": 47627420532,
+      "tests": 17,
+      "limitation": "structurally valid role packet values could drift from frozen record"
+    },
+    {
+      "sha": "33fa259f06443dcf96e0361a75a5ca770e1a9849",
+      "run": 47627477216,
+      "tests": 20,
+      "limitation": "same-process role views, no native independent actor witness"
+    }
+  ],
+  "limits": [
+    "Role projections within same process are not a security or blinding boundary.",
+    "No native actor, model or evaluator independently selected or executed tasks.",
+    "Self-reported identity and provider verified flags do not attest independence.",
+    "No matched task/model/reviewer cost comparisons.",
+    "No real method qualification or portfolio governance promotion.",
+    "No MCP registration or new sealed executor built."
+  ]
+}
