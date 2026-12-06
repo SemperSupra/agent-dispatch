@@ -36,12 +36,12 @@ def source_blob(path,expected):
     return sha(b)
 
 def kernel_version():
-    candidates=[]
-    for p in Path("/usr/src").glob("linux-headers-*-generic"):
-        if (p/"Makefile").exists():
-            candidates.append(p.name.removeprefix("linux-headers-"))
-    require(candidates,"generic kernel headers absent")
-    return cmd(["sort","-V"],timeout=5).decode() if False else max(candidates,key=lambda x:tuple(int(y) for y in re.findall(r"\d+",x)))
+    depends=cmd(["dpkg-query","-W","-f=${Depends}","linux-headers-generic"],10).decode()
+    names=re.findall(r"linux-headers-([0-9][0-9.\-]*-generic)\b",depends)
+    require(len(set(names))==1,"generic headers dependency identity")
+    kver=names[0]
+    require((Path("/usr/src")/("linux-headers-"+kver)/"Makefile").exists(),"matching headers absent")
+    return kver
 
 def make_newc(path,entries):
     """Minimal newc archive; create guest console without host mknod."""
@@ -86,8 +86,7 @@ def main():
         vermagic=cmd(["modinfo","-F","vermagic",str(mod)],15).decode().strip()
         require(vermagic.split()[0]==kver,"vermagic mismatch")
         aliases=cmd(["modinfo","-F","alias",str(mod)],15).decode().splitlines()
-        require(any("v000011ABd00002B40" in a.upper().replace("V","v").replace("D","d") for a in aliases)
-                or any("V000011ABD00002B40" in a.upper() for a in aliases),"target PCI identity absent")
+        require(any("V000011ABD00002B40" in a.upper() for a in aliases),"target PCI identity absent")
         deps=[s for s in cmd(["modinfo","-F","depends",str(mod)],15).decode().strip().split(",") if s]
         require(all(re.fullmatch(r"[A-Za-z0-9_-]+",d) for d in deps),"dependency name")
         report["native_module"]={"sha256":sha(raw),"bytes":len(raw),"vermagic":vermagic,
