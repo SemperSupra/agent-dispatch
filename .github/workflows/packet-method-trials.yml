@@ -21,7 +21,7 @@ jobs:
       max-parallel: 2
       matrix:
         runner: [ubuntu-22.04, ubuntu-24.04]
-        seed: [101, 202, 303]
+        seed: [404]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     steps:
@@ -33,4 +33,4 @@ jobs:
       - name: Execute fixed public synthetic trial and emit receipt
         env:
           TRIAL_SEED: ${{ matrix.seed }}
-        run: python3 experiments/method_trials_r1/run.py --seed "$TRIAL_SEED"
+        run: python3 experiments/method_trials_r1/run.py --seed "$TRIAL_SEED" --suite r2 --source-variant json-depth-guard

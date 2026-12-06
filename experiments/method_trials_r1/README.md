@@ -81,9 +81,10 @@ hashes, control observations, per-deletion evidence and total oracle calls.
 
 ## Cloud bounds and receipts
 
-The path-scoped workflow runs three fixed seeds on two standard Ubuntu runner
-images, at most two jobs at once. This is six replay executions, not six
-independent studies. It uses no secrets, external provider calls, package
+The initial path-scoped workflow ran three fixed seeds on two standard Ubuntu
+runner images: six replay executions, not six independent studies. The R2
+follow-up runs one new seed on each image. At most two jobs run at once.
+It uses no secrets, external provider calls, package
 installation, cache, artifact uploads, paid runners, schedule or automatic retry.
 [GitHub documents standard hosted runner use in public repositories as free](https://docs.github.com/en/actions/concepts/billing-and-usage).
 
@@ -96,6 +97,40 @@ rerunning the frozen suite with the recorded seed. Native workflow/job metadata 
 treating self-reported run identifiers as execution provenance. Material results
 can then be retained in the review thread or a small result file, without
 depending on expiring artifact storage.
+
+## R2: learned corrections with preserved R1 evidence
+
+The first cloud attempt stopped at its source identity gate: a staging copy had
+one extra final newline. The exact GitHub blob bytes were recovered and checked
+against their Git blob IDs. The source SHA-256 above is the corrected pin;
+the original test SHA-256 is
+`b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b`.
+That stopped batch produced no comparative observations.
+
+The corrected R1 cloud run exposed an original-component robustness defect on
+Python 3.10.12: the frozen 2011-byte nested-array case raised `RecursionError`.
+Python 3.12.3 denied it normally. The Python 3.10 fault-detection totals are
+inadmissible because the unmodified control failed. New receipts explicitly
+withhold comparative scores whenever reference or measurement controls fail.
+
+R2 keeps `properties.py`, `mutants.json`, and `reduction.py` frozen. The separate
+`properties_r2.py` retains the 300 R1 cases and adds two length-only probes:
+declared size changes while the payload and its valid digest remain constant.
+Its SHA-256 is `7c09d305aae6d0f959dc4a41edf3bfedb70f9b28078bd8f5c3a182e6be65555e`.
+This is a post-result exploratory repair, not held-out efficacy evidence.
+
+The optional `json-depth-guard` reference is derived in a temporary directory by
+adding `RecursionError` to the existing JSON-decoding exception tuple. It changes
+no production file. The receipt includes the exact before/after expression and
+the derived source hash. The full baseline, generated tests, mutations,
+equivalent control, and reducer run against that explicitly identified reference.
+In each runner, the same nested-array input is also observed against the
+unmodified component, retaining its original ERROR as a defect observation.
+Successful repaired-reference checks do not relabel that original ERROR as PASS.
+
+```sh
+python3 experiments/method_trials_r1/run.py --seed 404 --suite r2 --source-variant json-depth-guard
+```
 
 Method references: [mutation-testing concepts](https://pitest.org/quickstart/basic_concepts/)
 and [delta debugging](https://www.debuggingbook.org/html/DeltaDebugger.html).

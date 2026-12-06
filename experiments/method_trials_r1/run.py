@@ -48,7 +48,7 @@ def load_module(name, path):
     return module
 
 
-def worker(kind, subject_dir, seed):
+def worker(kind, subject_dir, seed, suite_revision):
     """One isolated invocation; candidate observations cannot rewrite the suite."""
     if kind == "baseline":
         suite = load_module("packet_original_tests", subject_dir / "tests/test_provider_packet_contract.py")
@@ -77,19 +77,20 @@ def worker(kind, subject_dir, seed):
                 "failure_ids": [str(case) for case, _ in result.failures + result.errors],
                 "elapsed_seconds": time.perf_counter() - started, **calls}
     subject = load_module("packet_subject", subject_dir / "scripts/provider_packet_contract.py")
-    suite = load_module("packet_properties", HERE / "properties.py")
+    suite_file = "properties.py" if suite_revision == "r1" else "properties_r2.py"
+    suite = load_module("packet_properties", HERE / suite_file)
     started = time.perf_counter()
     result = suite.run_suite(subject, seed)
     result["elapsed_seconds"] = time.perf_counter() - started
     return result
 
 
-def invoke(kind, directory, seed):
+def invoke(kind, directory, seed, suite_revision="r1"):
     started = time.perf_counter()
     try:
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "--worker", kind,
-             "--subject-dir", str(directory), "--seed", str(seed)],
+             "--subject-dir", str(directory), "--seed", str(seed), "--suite", suite_revision],
             check=False, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         return {"harness_status": "TIMEOUT", "wall_seconds": time.perf_counter() - started}
@@ -135,12 +136,35 @@ def summarize_properties(result):
             "wall_seconds": result["wall_seconds"]}
 
 
-def execute(seed):
+def depth_observation(module):
+    raw = b"[" * 1005 + b"0" + b"]" * 1005
+    result = {"expected": "DENY", "input_bytes": len(raw), "input_sha256": sha256(raw)}
+    try:
+        module.parse(raw, trusted_source_sha="a" * 40)
+        result.update({"observed": "ACCEPT", "contract_conforms": False})
+    except module.Denied as exc:
+        result.update({"observed": "DENY", "reason": str(exc), "contract_conforms": True})
+    except BaseException as exc:
+        result.update({"observed": "ERROR", "error_type": type(exc).__name__, "contract_conforms": False})
+    return result
+
+
+def execute(seed, suite_revision="r1", source_variant="original"):
     original = SOURCE.read_bytes()
     if sha256(original) != SOURCE_SHA256:
         raise ValueError("Pinned component drift: a new candidate requires a new declaration")
     if sha256(TESTS.read_bytes()) != TESTS_SHA256:
         raise ValueError("Pinned baseline suite drift")
+    derivation = {"kind": source_variant, "base_sha256": SOURCE_SHA256}
+    if source_variant == "json-depth-guard":
+        old = "except (UnicodeDecodeError, json.JSONDecodeError) as exc:"
+        new = "except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:"
+        if original.decode().count(old) != 1:
+            raise ValueError("Ambiguous candidate repair site")
+        original = original.decode().replace(old, new, 1).encode()
+        derivation.update({"old": old, "new": new})
+    derivation["subject_sha256"] = sha256(original)
+    reference_id = "original" if source_variant == "original" else "json_depth_guard_reference"
     definitions = json.loads((HERE / "mutants.json").read_text())
     mutations = definitions["mutations"]
     if len({item["id"] for item in mutations}) != len(mutations):
@@ -148,7 +172,7 @@ def execute(seed):
     rows = []
     with tempfile.TemporaryDirectory(prefix="packet-method-trial-") as temporary:
         parent = Path(temporary)
-        variants = [{"id": "original", "kind": "original", "content": original}]
+        variants = [{"id": reference_id, "kind": "reference", "content": original}]
         for item in mutations:
             source = original.decode()
             if source.count(item["old"]) != 1:
@@ -162,13 +186,13 @@ def execute(seed):
             (directory / "tests").mkdir()
             (directory / "scripts/provider_packet_contract.py").write_bytes(variant["content"])
             shutil.copyfile(TESTS, directory / "tests/test_provider_packet_contract.py")
-            baseline = invoke("baseline", directory, seed)
-            properties = summarize_properties(invoke("properties", directory, seed))
+            baseline = invoke("baseline", directory, seed, suite_revision)
+            properties = summarize_properties(invoke("properties", directory, seed, suite_revision))
             rows.append({"id": variant["id"], "kind": variant["kind"],
                          "subject_sha256": sha256(variant["content"]),
                          "baseline": baseline, "properties": properties})
         calibration = {}
-        control_dir = parent / "original"
+        control_dir = parent / reference_id
         control_test = control_dir / "tests/test_provider_packet_contract.py"
         original_test_bytes = control_test.read_bytes()
         try:
@@ -188,13 +212,16 @@ def execute(seed):
                             and calibration["skipped_suite"]["harness_status"] == "INVALID_BASELINE_LEDGER"
                             and calibration["inconsistent_property_ledger"]["harness_status"] == "INVALID_CASE_LEDGER")
         reduction_module = load_module("packet_reduction", HERE / "reduction.py")
-        original_module = load_module("packet_reduction_original", parent / "original/scripts/provider_packet_contract.py")
+        original_module = load_module("packet_reduction_reference", parent / reference_id / "scripts/provider_packet_contract.py")
         mutant_module = load_module("packet_reduction_duplicate", parent / "duplicate_field_guard_removed/scripts/provider_packet_contract.py")
         reduction = reduction_module.run_reduction(original_module, mutant_module, seed)
         reduction_control = reduction_module.run_reduction(original_module, original_module, seed)
         calibration["unchanged_module_reduction"] = {key: reduction_control[key] for key in (
             "status", "reduction_status", "oracle_calls", "original_observation")}
         calibration_pass = calibration_pass and reduction_control["status"] == "ORIGINAL_NOT_REPRODUCED"
+        base_module = load_module("packet_unmodified_base", SOURCE)
+        depth_diagnostic = {"unmodified_base": depth_observation(base_module),
+                            "trial_reference": depth_observation(original_module)}
     controls = [row for row in rows if row["kind"] != "fault"]
     controls_pass = all(row[arm].get("passed") is True for row in controls for arm in ("baseline", "properties"))
     controls_match = all(row["properties"].get("observation_sha256") == rows[0]["properties"].get("observation_sha256") for row in controls)
@@ -203,7 +230,9 @@ def execute(seed):
     base_detected = [row["id"] for row in faults if row["baseline"].get("passed") is False]
     prop_detected = [row["id"] for row in faults if row["properties"].get("passed") is False]
     reduction_pass = reduction.get("status") == "PASS"
-    all_pass = controls_pass and controls_match and harness_pass and reduction_pass and calibration_pass
+    depth_pass = depth_diagnostic["trial_reference"]["contract_conforms"]
+    all_pass = controls_pass and controls_match and harness_pass and reduction_pass and calibration_pass and depth_pass
+    comparison_admissible = controls_pass and controls_match and harness_pass and calibration_pass and depth_pass
     try:
         checkout = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True,
                                   capture_output=True, text=True).stdout.strip()
@@ -211,8 +240,11 @@ def execute(seed):
         checkout = None
     files = [SOURCE, TESTS, ROOT / ".github/workflows/packet-method-trials.yml"] + [
         HERE / name for name in ("README.md", "run.py", "properties.py", "reduction.py", "mutants.json")]
-    return {"schema": "packet-method-trial/v1", "classification": "EXECUTED_PASSED" if all_pass else "EXECUTED_FAILED",
+    if suite_revision == "r2":
+        files.append(HERE / "properties_r2.py")
+    return {"schema": "packet-method-trial/v2", "classification": "EXECUTED_PASSED" if all_pass else "EXECUTED_FAILED",
             "scope": "PUBLIC_SYNTHETIC_PACKET_CONTRACT_ONLY", "seed": seed,
+            "property_suite_revision": suite_revision, "subject_derivation": derivation,
             "source_base_commit": definitions["source_commit"], "checkout_commit": checkout,
             "file_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files},
             "environment": {"python": sys.version, "platform": platform.platform(),
@@ -220,14 +252,18 @@ def execute(seed):
                             "runner_os": os.environ.get("RUNNER_OS"), "runner_arch": os.environ.get("RUNNER_ARCH"),
                             "image_os": os.environ.get("ImageOS"), "image_version": os.environ.get("ImageVersion")},
             "recorded_at": datetime.now(timezone.utc).isoformat(),
-            "controls": {"original_and_equivalent_pass": controls_pass, "equivalent_observations_match": controls_match,
+            "controls": {"reference_and_equivalent_pass": controls_pass, "equivalent_observations_match": controls_match,
                          "workers_executed": harness_pass, "reduction_pass": reduction_pass,
-                         "measurement_negative_controls_rejected": calibration_pass},
-            "summary": {"unique_faults": len(faults), "baseline_detected": base_detected,
-                        "properties_detected": prop_detected, "additional_detected": sorted(set(prop_detected) - set(base_detected)),
-                        "baseline_only_detected": sorted(set(base_detected) - set(prop_detected)),
-                        "survived_both": [row["id"] for row in faults if row["id"] not in set(base_detected + prop_detected)]},
+                         "measurement_negative_controls_rejected": calibration_pass,
+                         "reference_depth_contract_pass": depth_pass},
+            "summary": {"comparison_admissible": comparison_admissible, "unique_faults": len(faults),
+                        "baseline_detected": base_detected if comparison_admissible else None,
+                        "properties_detected": prop_detected if comparison_admissible else None,
+                        "additional_detected": sorted(set(prop_detected) - set(base_detected)) if comparison_admissible else None,
+                        "baseline_only_detected": sorted(set(base_detected) - set(prop_detected)) if comparison_admissible else None,
+                        "survived_both": [row["id"] for row in faults if row["id"] not in set(base_detected + prop_detected)] if comparison_admissible else None},
             "variants": rows, "reduction": reduction, "measurement_calibration": calibration,
+            "depth_diagnostic": depth_diagnostic,
             "limitations": ["One hand-selected fault population on one existing component; no general efficacy estimate.",
                             "Generated suite is additive and uses more cases; not an equal-budget method comparison.",
                             "Fault author saw existing tests; authors share model/source ancestry.",
@@ -241,11 +277,13 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(".method-trials/receipt.json"))
     parser.add_argument("--worker", choices=("baseline", "properties"))
     parser.add_argument("--subject-dir", type=Path)
+    parser.add_argument("--suite", choices=("r1", "r2"), default="r1")
+    parser.add_argument("--source-variant", choices=("original", "json-depth-guard"), default="original")
     args = parser.parse_args()
     if args.worker:
-        print(canonical(worker(args.worker, args.subject_dir, args.seed)))
+        print(canonical(worker(args.worker, args.subject_dir, args.seed, args.suite)))
         return 0
-    receipt = execute(args.seed)
+    receipt = execute(args.seed, args.suite, args.source_variant)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
     print("METHOD_TRIAL_RECEIPT " + canonical(receipt))
@@ -254,7 +292,9 @@ def main():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
             handle.write("## Packet method trial\n\n" + receipt["classification"] + "\n\n")
             handle.write("| Seed | Baseline detected | Generated detected | Unique faults |\n|---|---|---|---|\n")
-            handle.write(f"| {args.seed} | {len(receipt['summary']['baseline_detected'])} | {len(receipt['summary']['properties_detected'])} | {receipt['summary']['unique_faults']} |\n")
+            base_score = len(receipt['summary']['baseline_detected']) if receipt['summary']['comparison_admissible'] else "inadmissible"
+            property_score = len(receipt['summary']['properties_detected']) if receipt['summary']['comparison_admissible'] else "inadmissible"
+            handle.write(f"| {args.seed} | {base_score} | {property_score} | {receipt['summary']['unique_faults']} |\n")
     return 0 if receipt["classification"] == "EXECUTED_PASSED" else 1
 
 
