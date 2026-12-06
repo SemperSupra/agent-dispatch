@@ -1,0 +1,84 @@
+name: RDTE WRT R23 guarded projection cross-architecture
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave14/**'
+      - '.github/workflows/rdte-wrt-r23-wave14.yml'
+permissions:
+  contents: read
+jobs:
+  arm-qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Reproducible freestanding ARM build
+        run: |
+          set -euo pipefail
+          src=qualification/cre_wrt_r23_wave14/guard.c
+          echo "d2c3e0f7fd5bf0dae90a0b9333d6d83f6ae9b18cf47972e246ebf6e0b370d3fb  $src" | sha256sum -c -
+          clang --version | head -1
+          for i in 1 2; do
+            clang --target=arm-linux-gnueabihf -mcpu=cortex-a9 -marm -ffreestanding -fno-builtin -nostdlib -static -fuse-ld=lld -Wl,-e,_start -DARM_LINUX -std=c11 -O2 -Wall -Wextra -Werror "$src" -o "$RUNNER_TEMP/guard-$i"
+          done
+          cmp "$RUNNER_TEMP/guard-1" "$RUNNER_TEMP/guard-2"
+          readelf -h "$RUNNER_TEMP/guard-1"
+          readelf -h "$RUNNER_TEMP/guard-1" | grep -Eq 'Machine:.*ARM'
+      - name: Acquire only emulator if missing
+        run: |
+          set -euo pipefail
+          if ! command -v qemu-arm >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 install -y --no-install-recommends qemu-user
+          fi
+          qemu-arm --version
+      - name: Execute guarded component under ARM QEMU
+        run: |
+          set -euo pipefail
+          mkdir -p out-arm
+          timeout 90 qemu-arm -cpu cortex-a9 "$RUNNER_TEMP/guard-1"
+          python3 - <<'PY'
+          import hashlib,json,os,subprocess
+          from pathlib import Path
+          exe=Path(os.environ["RUNNER_TEMP"])/"guard-1"
+          r={"verdict":"PASS_OFFLINE_ARM_PROJECTION_GUARD","elf_sha256":hashlib.sha256(exe.read_bytes()).hexdigest(),"compiler":subprocess.check_output(["clang","--version"],text=True).splitlines()[0],"engine":subprocess.check_output(["qemu-arm","--version"],text=True).splitlines()[0],"paired_executions":8,"single_bit_cases":960,"invalid_argument_cases":4,"placement_cases":6432,"reproducible_build":True,"native_driver":False,"original_firmware":False,"wire_response":False,"physical_access":False,"full_cre":False}
+          Path("out-arm/receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          print(json.dumps(r,sort_keys=True))
+          PY
+          sha256sum out-arm/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r23-wave14-arm-guard
+          path: out-arm/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+  native-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Independent compiler treatments
+        run: |
+          set -euo pipefail
+          src=qualification/cre_wrt_r23_wave14/guard.c
+          echo "d2c3e0f7fd5bf0dae90a0b9333d6d83f6ae9b18cf47972e246ebf6e0b370d3fb  $src" | sha256sum -c -
+          mkdir -p out-native
+          clang -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all "$src" -o "$RUNNER_TEMP/guard-clang"
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all "$src" -o "$RUNNER_TEMP/guard-gcc"
+          timeout 90 "$RUNNER_TEMP/guard-clang" | tee out-native/clang.txt
+          timeout 90 "$RUNNER_TEMP/guard-gcc" | tee out-native/gcc.txt
+          cmp out-native/clang.txt out-native/gcc.txt
+          grep -Fx 'guard suite rc=0; paired=8 single_bit=960 invalid_args=4 placements=6432' out-native/clang.txt
+          clang --version > out-native/clang-version.txt
+          gcc --version > out-native/gcc-version.txt
+          sha256sum out-native/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r23-wave14-native-guard
+          path: out-native/*.txt
+          retention-days: 7
+          if-no-files-found: error
