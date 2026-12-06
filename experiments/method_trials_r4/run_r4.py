@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'method_trials_r3'))
 import run as r3
 
 def harden_asset_identity(source):
