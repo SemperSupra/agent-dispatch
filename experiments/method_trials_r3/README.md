@@ -32,5 +32,6 @@ replays, not independent samples. Full receipt prints in native logs.
 
 Replay locally: `python3 experiments/method_trials_r3/run.py`.
 
-Governance authority: SemperSupra/engineering-governance-private#175; follow-up
-to SemperSupra/agent-dispatch#1452. No policy promotion or automatic merge.
+Method-qualification authority and evidence handoff remain in the private
+governance workset. Public predecessor: agent-dispatch PR #1452. No policy
+promotion or automatic merge.
