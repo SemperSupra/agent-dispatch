@@ -150,6 +150,57 @@ jobs:
           GUARD=0xa5a5a5a5
           def check(ok,why):
               if not ok: raise ValueError(why)
+          def check_sd_witness(attached,guest,cmd18,read_blocks):
+              if not attached:
+                  check(cmd18==0 and read_blocks==0,"absent-card model trace contradicted")
+                  return None
+              def parse_stat(value):
+                  check(type(value) is str and len(value)<=512,"missing or oversized guest block stats")
+                  fields=value.split()
+                  check(len(fields)==17 and all(x.isascii() and x.isdecimal() and len(x)<=20 for x in fields),"invalid guest block stat fields")
+                  values=[int(x) for x in fields]
+                  check(all(x<=2**64-1 for x in values),"guest block stat overflow")
+                  return values
+              before=parse_stat(guest.get("BeforeStat"))
+              after=parse_stat(guest.get("AfterStat"))
+              delta=[after[0]-before[0],after[2]-before[2]]
+              check(delta==[3,192],"guest read counter/sector delta mismatch")
+              check(cmd18>0 and read_blocks>0,"multiblock model trace absent")
+              return delta
+          def sd_witness_controls():
+              def stat(ios,sectors):
+                  return " ".join(map(str,[ios,0,sectors]+[0]*14))
+              before=stat(7,128)
+              after=stat(10,320)
+              valid={"BeforeStat":before,"AfterStat":after}
+              cases=[("data_valid",True,valid,4,200,True),
+                     ("data_empty",True,{**valid,"BeforeStat":""},4,200,False),
+                     ("data_missing",True,{"AfterStat":after},4,200,False),
+                     ("data_non_string",True,{**valid,"BeforeStat":1},4,200,False),
+                     ("data_junk",True,{**valid,"BeforeStat":"garbage"},4,200,False),
+                     ("data_short",True,{**valid,"BeforeStat":"7 0 128"},4,200,False),
+                     ("data_unicode_digit",True,{**valid,"BeforeStat":before.replace("7","７",1)},4,200,False),
+                     ("data_overflow",True,{**valid,"BeforeStat":stat(2**64,128)},4,200,False),
+                     ("data_no_delta",True,{**valid,"AfterStat":before},4,200,False),
+                     ("data_wrong_sectors",True,{**valid,"AfterStat":stat(10,319)},4,200,False),
+                     ("data_counter_regression",True,{**valid,"AfterStat":stat(6,320)},4,200,False),
+                     ("data_no_cmd18",True,valid,0,200,False),
+                     ("data_no_blocks",True,valid,4,0,False),
+                     ("absent_valid",False,{},0,0,True),
+                     ("absent_cmd18",False,{},1,0,False),
+                     ("absent_blocks",False,{},0,1,False),
+                     ("absent_both",False,{},1,1,False)]
+              results=[]
+              for name,attached,guest,cmd18,read_blocks,want in cases:
+                  try:
+                      delta=check_sd_witness(attached,guest,cmd18,read_blocks)
+                      check(delta==([3,192] if attached else None),"incorrect returned witness")
+                      actual=True
+                  except ValueError:
+                      actual=False
+                  results.append({"case":name,"expected":want,"observed":actual})
+                  check(actual==want,"SD witness control: "+name)
+              (E/"sd-witness-controls.json").write_text(json.dumps(results,indent=2)+"\n")
           def single_report(frames):
               check(len(frames)==1,"missing/duplicate guest result")
               return frames[0]
@@ -327,7 +378,6 @@ jobs:
                           expected=[{"lba":n,"bytes":32768,"sha256":hashlib.sha256(b"".join(sector(i) for i in range(n,n+64))).hexdigest()} for n in (32,256,512)]
                           c["expected_reads"]=expected
                           check(g["Reads"]==expected,"guest SD data mismatch")
-                          check(bool(g["BeforeStat"]) and bool(g["AfterStat"]),"missing guest block stats")
                           c["data_match"]=True
                       else:
                           check(g["Status"]=="NO_DEVICE" and not g["Device"] and not g["Reads"],"absent-card control contradicted")
@@ -336,8 +386,8 @@ jobs:
                       trace=(E/(tag+".stderr")).read_bytes()
                       c["cmd18_trace_count"]=trace.count(b"CMD18")
                       c["card_read_trace_count"]=trace.count(b"sdcard_read_block")
+                      c["read_stat_delta"]=check_sd_witness(attached,g,c["cmd18_trace_count"],c["card_read_trace_count"])
                       if attached:
-                          check(c["cmd18_trace_count"]>0 and c["card_read_trace_count"]>0,"multiblock model trace absent")
                           c["card_sha_after"]=digest(card)
                           check(c["card_sha_after"]==c["card_sha_before"],"original synthetic media mutated")
                       c["outcome"]="MATCH"
@@ -443,6 +493,7 @@ jobs:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
           check(board=="raspi3b","Pi3 correction only")
           report_predicate_controls()
+          sd_witness_controls()
           before=digest(B)
           scratch_preflight()
           kernel_pins={str(p):digest(p) for p in (Path("/opt/pi-kernel"),Path("/opt/pi-dtb"),Path("/opt/initramfs.cpio.gz"))}
