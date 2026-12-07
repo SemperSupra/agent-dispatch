@@ -38,6 +38,14 @@ def sha(path):
 def cmd(args,cwd=None,timeout=180):
     subprocess.run(args,cwd=cwd,check=True,timeout=timeout)
 
+def warning_marker_matches(archive, members, expected):
+    marker_path="etc/rdte/HOST_ONLY_NOT_FOR_FLASH.json"
+    matches=[m for m in members if m.name.removeprefix("./").lstrip("/")==marker_path]
+    if len(matches)!=1 or not matches[0].isreg() or matches[0].size!=len(expected):
+        return False
+    with archive.extractfile(matches[0]) as marker_file:
+        return marker_file.read(len(expected)+1)==expected
+
 def main():
     ROOT.mkdir()
     report["stage"]="acquisition"
@@ -51,7 +59,8 @@ def main():
     ib=ROOT/NAME
     marker=ROOT/"overlay/etc/rdte"
     marker.mkdir(parents=True)
-    (marker/"HOST_ONLY_NOT_FOR_FLASH.json").write_text(json.dumps({"radio_excluded":True,"test_only":True,"physical_write_authority":"DENIED"})+"\n")
+    warning=(json.dumps({"radio_excluded":True,"test_only":True,"physical_write_authority":"DENIED"})+"\n").encode("utf-8")
+    (marker/"HOST_ONLY_NOT_FOR_FLASH.json").write_bytes(warning)
     report["stage"]="compose"
     # Exclude target radio drivers and their known firmware packages. Do not
     # force dependency resolution; if unavailable or reintroduced, fail closed.
@@ -76,8 +85,9 @@ def main():
     assert not reintroduced,"excluded radio package reintroduced"
     assert "kmod-dsa-mv88e6xxx" in packages,"target switch package absent"
     with tarfile.open(rootfs[0],"r:gz") as t:
-        names={m.name.removeprefix("./").lstrip("/") for m in t}
-    marker_present="etc/rdte/HOST_ONLY_NOT_FOR_FLASH.json" in names
+        members=t.getmembers()
+        names={m.name.removeprefix("./").lstrip("/") for m in members}
+        marker_present=warning_marker_matches(t,members,warning)
     radio=[n for n in names if "firmware/" in n.lower() and any(x in n.lower() for x in ("88w8964","w8964","sd8887","sd8997"))]
     report["target_radio_payloads_present"]=sorted(radio)
     assert not radio and marker_present,"radio payload exclusion or marker failed"
