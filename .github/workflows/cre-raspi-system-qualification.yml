@@ -1,4 +1,4 @@
-name: CRE Raspberry Pi RC2 public Linux SD driver control
+name: CRE Raspberry Pi RC2 Pi3 public Linux SD UART correction
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -16,9 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: raspi2b
-            target: arm
-            variant: stock
           - board: raspi3b
             target: aarch64
             variant: stock
@@ -153,6 +150,32 @@ jobs:
           GUARD=0xa5a5a5a5
           def check(ok,why):
               if not ok: raise ValueError(why)
+          def single_report(frames):
+              check(len(frames)==1,"missing/duplicate guest result")
+              return frames[0]
+          def check_report_port(tag,port):
+              # Pinned compiled Pi3 DTB ccd93cb4e2411fdb4978598c909c53278674b5db:
+              # serial1 -> PL011 (ttyAMA1), serial0 -> AUX.
+              # QEMU BCM2835 peripherals bind PL011 to serial_hd(0), AUX to serial_hd(1).
+              check(port==tag+".uart0","unexpected UART")
+          def report_predicate_controls():
+              cases=[("valid",[("control.uart0",{})],True),
+                     ("wrong_channel",[("control.uart1",{})],False),
+                     ("wrong_case",[("other.uart0",{})],False),
+                     ("missing",[],False),
+                     ("duplicate",[("control.uart0",{}),("control.uart0",{})],False),
+                     ("cross_channel_duplicate",[("control.uart0",{}),("control.uart1",{})],False)]
+              results=[]
+              for name,frames,want in cases:
+                  try:
+                      port,_=single_report(frames)
+                      check_report_port("control",port)
+                      actual=True
+                  except ValueError:
+                      actual=False
+                  results.append({"case":name,"expected":want,"observed":actual})
+                  check(actual==want,"report predicate control: "+name)
+              (E/"report-predicate-controls.json").write_text(json.dumps(results,indent=2)+"\n")
           def sector(n):
               return b"".join(hashlib.sha256(b"rdte-sdhost-r58:"+struct.pack("<II",n,i)).digest() for i in range(16))
           def digest(path):
@@ -292,10 +315,9 @@ jobs:
                       check(any(e.get("event")=="SHUTDOWN" and e.get("data")=={"guest":False,"reason":"host-qmp-quit"} for e in observer.events),"missing observed host shutdown")
                       check(not any(e.get("event")=="RESET" for e in observer.events),"unexpected guest reset")
                       frames=reports(); c["guest_reports"]=frames
-                      check(len(frames)==1,"missing/duplicate guest result")
+                      port,g=single_report(frames)
                       c["guest_execution"]="INITRAMFS_REPORT_OBSERVED"
-                      port,g=frames[0]
-                      check(port.endswith(".uart0" if board=="raspi2b" else ".uart1"),"unexpected UART")
+                      check_report_port(tag,port)
                       expected_release="6.18.66-v7+" if board=="raspi2b" else "6.18.66-v8+"
                       expected_model="Raspberry Pi 2 Model B" if board=="raspi2b" else "Raspberry Pi 3 Model B"
                       check(g["Release"]==expected_release and expected_model in g["Model"],"guest identity mismatch")
@@ -419,6 +441,8 @@ jobs:
                   raise
               finally:
                   (E/"scratch-preflight.json").write_text(json.dumps(r,indent=2)+"\n")
+          check(board=="raspi3b","Pi3 correction only")
+          report_predicate_controls()
           before=digest(B)
           scratch_preflight()
           kernel_pins={str(p):digest(p) for p in (Path("/opt/pi-kernel"),Path("/opt/pi-dtb"),Path("/opt/initramfs.cpio.gz"))}
