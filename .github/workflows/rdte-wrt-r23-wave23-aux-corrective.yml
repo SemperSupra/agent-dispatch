@@ -1,0 +1,69 @@
+name: RDTE WRT R23 auxiliary runtime corrective
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave23_aux_corrective/**'
+      - '.github/workflows/rdte-wrt-r23-wave23-aux-corrective.yml'
+permissions:
+  contents: read
+jobs:
+  sd8887-runtime-corrective:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 034d0611f959733e1194eb1c5facdb8f8e84cd0b
+          path: historical-wave23
+          sparse-checkout: qualification/cre_wrt_r23_wave23/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b21073ae9758e7775420340b7008f30b61ee6e81
+          path: historical-wave22
+          sparse-checkout: qualification/cre_wrt_r23_wave22/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9e3be5ea8280f8e4456da1e1fc719880e1e529db
+          path: historical-region
+          sparse-checkout: qualification/cre_wrt_r23_wave21/region_init.c
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: historical-diag
+          sparse-checkout: qualification/cre_wrt_r23_wave4/version_query.S
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated ARM qualification tools
+        run: |
+          set -euo pipefail
+          command -v clang
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends lld
+          fi
+          command -v ld.lld
+          python3 -m venv "$RUNNER_TEMP/r23-w23-aux"
+          "$RUNNER_TEMP/r23-w23-aux/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: |
+          set -euo pipefail
+          timeout 240 "$RUNNER_TEMP/r23-w23-aux/bin/python" qualification/cre_wrt_r23_wave23_aux_corrective/runtime_test.py
+          sha256sum out-runtime/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave23-runtime-corrective
+          path: |
+            out-runtime/receipt.json
+            out-runtime/build/*.elf
+            out-runtime/build/*.bin
+          retention-days: 7
+          if-no-files-found: warn
