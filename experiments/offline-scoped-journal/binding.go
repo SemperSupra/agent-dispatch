@@ -62,7 +62,9 @@ func VerifyRetainedArtifact(src io.Reader, claim ArtifactRef, pin *ArtifactRef) 
 	if src == nil {
 		return BindingRefused, errors.New("source stream required")
 	}
-	size, err := VerifyArtifact(src, pin.SHA256)
+	// Limit to the independently pinned size plus one sentinel byte.
+	// The global cap above makes the conversion and addition safe.
+	size, err := VerifyArtifact(io.LimitReader(src, int64(pin.Size)+1), pin.SHA256)
 	if err != nil {
 		return BindingRefused, err
 	}
