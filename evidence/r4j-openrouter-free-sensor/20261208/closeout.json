@@ -1,0 +1,52 @@
+{
+  "schema": "semper-supra.r4j-openrouter-quota-unambiguous-json.v1",
+  "date": "2026-12-08",
+  "disposition": "PUBLIC_GO_SOURCE_QUALIFIED; PROVIDER_SENSOR_NOT_AUTHENTICATED; LIVE_QUOTA_LEASE_NOT_ISSUED",
+  "source": {
+    "repo": "SemperSupra/agent-dispatch",
+    "pr": 1463,
+    "head": "43e0ea525ec6c58fd313de9d463ebd644a56eb5c",
+    "base_quota_witness": "2e48961cf01b0c4a939410a57d0a66fd564312bd",
+    "merged": false
+  },
+  "native_ci": {
+    "go_race_vet_run": 47981316116,
+    "hygiene_run": 47981315966,
+    "conclusion": "SUCCESS",
+    "go_runtime": "linux/amd64",
+    "commands": [
+      "go test -race -count=1 -v .",
+      "go vet ."
+    ],
+    "new_OpenRouter_test_functions": 7
+  },
+  "negative_controls": [
+    "Management/provisioning-key flags must be exactly false",
+    "used/limit/remaining numeric integers with UTC-day conservation and exhausted overrun support",
+    "duplicate JSON root data or credential-scope fields rejected",
+    "duplicate free-model used/remaining fields rejected",
+    "duplicate nested unknown fields rejected, no silent final-key-wins",
+    "malformed delimiter/trailing data/over-depth rejected by bounded recursive parser"
+  ],
+  "sensor_authority": {
+    "authenticated_provider_source": false,
+    "shared_ledger_known": false,
+    "reservation_state": "NOT_RESERVED",
+    "wire_request_bound_known": false,
+    "may_authorize_inference": false
+  },
+  "existing_AD_quota_policy": "Unmodified quota.Evaluate and Store.Reserve remain sole atomic admission authority",
+  "effects": {
+    "live_provider_requests": 0,
+    "management_key_access": false,
+    "child_key_mint": 0,
+    "inference_calls": 0,
+    "paid_resources": false,
+    "source_merge": false
+  },
+  "limits": [
+    "No current account/organization quota, shared consumer ledger or native wire-level retry/pacing data in this source-only run",
+    "Go JSON read-only sensor cannot sign or attest its own source",
+    "No production deployment or protected GitHub Environment read"
+  ]
+}
