@@ -1,0 +1,85 @@
+name: RDTE WRT R23 independent lifecycle and host-only target composition
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave6/**'
+      - '.github/workflows/rdte-wrt-r23-wave6.yml'
+permissions:
+  contents: read
+jobs:
+  independent-arm-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0c74d6cf812625f0b961f5fa87189d672ae37d03
+          path: donor-command
+          sparse-checkout: qualification/cre_wrt_r23_wave4
+          persist-credentials: false
+      - name: Materialize isolated ARM assembler and emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w6"
+          "$RUNNER_TEMP/r23-w6/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 150 "$RUNNER_TEMP/r23-w6/bin/python" qualification/cre_wrt_r23_wave6/lifecycle.py
+      - name: Validate limited evidence ceiling
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-lifecycle/receipt.json"))
+          if not (r["verdict"]=="PASS_INDEPENDENT_STARTUP_DIAGNOSTIC_LIFECYCLE"):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (len(r["cases"])==8 and sum(c["outcome"]=="DIAGNOSTIC_COMPLETE" for c in r["cases"])==3):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (all(not r[k] for k in ("radio_loader_compatible","original_firmware_executed","native_driver_executed","firmware_replaced","physical_device_or_rf","f4_accepted"))):
+              raise SystemExit("Unexpected qualification receipt")
+          PY
+          sha256sum out-lifecycle/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-independent-arm-lifecycle-receipt
+          path: out-lifecycle/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  radio-excluded-host-composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install ImageBuilder prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd build-essential libncurses-dev libelf-dev file rsync unzip gawk wget python3
+      - run: timeout 950 python3 qualification/cre_wrt_r23_wave6/host_composition.py
+      - name: Validate limited composition receipt
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-host-only/receipt.json"))
+          if not (r["verdict"]=="PASS_RADIO_EXCLUDED_TARGET_HOST_COMPOSITION"):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (r["target_radio_payloads_present"]==[] and r["excluded_packages_reintroduced"]==[]):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (r["test_marker_present"] and r["target_switch_package_present"]):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (all(not r[k] for k in ("full_source_rebuild","all_vendor_blobs_absent","boot_qualified","firmware_replaced","physical_device_accessed","device_write","release_admissible"))):
+              raise SystemExit("Unexpected qualification receipt")
+          PY
+          sha256sum out-host-only/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-host-only-composition-receipt
+          path: out-host-only/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
