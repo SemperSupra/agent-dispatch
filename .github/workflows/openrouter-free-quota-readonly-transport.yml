@@ -1,0 +1,34 @@
+name: R4L Read-Only OpenRouter Quota Transport RDT&E
+on:
+  pull_request:
+    paths:
+      - "rdte/openrouter_free_quota_rdt/**"
+      - ".github/workflows/openrouter-free-quota-readonly-transport.yml"
+permissions:
+  contents: read
+jobs:
+  no-provider-key-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native read-only collector and existing untrusted quota sensor
+        working-directory: rdte/openrouter_free_quota_rdt
+        env:
+          GO111MODULE: "off"
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go version
+          go test -race -count=1 -v .
+          go vet .
+      - name: Existing AD #20 quota policies and shared reservation still pass
+        working-directory: rdte/freequota
+        env:
+          GO111MODULE: "off"
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go test -race -count=1 .
