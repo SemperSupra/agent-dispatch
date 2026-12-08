@@ -33,9 +33,12 @@ jobs:
           python3 - <<'PY'
           import json
           r=json.load(open("out-lifecycle/receipt.json"))
-          assert r["verdict"]=="PASS_INDEPENDENT_STARTUP_DIAGNOSTIC_LIFECYCLE"
-          assert len(r["cases"])==8 and sum(c["outcome"]=="DIAGNOSTIC_COMPLETE" for c in r["cases"])==3
-          assert all(not r[k] for k in ("radio_loader_compatible","original_firmware_executed","native_driver_executed","firmware_replaced","physical_device_or_rf","f4_accepted"))
+          if not (r["verdict"]=="PASS_INDEPENDENT_STARTUP_DIAGNOSTIC_LIFECYCLE"):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (len(r["cases"])==8 and sum(c["outcome"]=="DIAGNOSTIC_COMPLETE" for c in r["cases"])==3):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (all(not r[k] for k in ("radio_loader_compatible","original_firmware_executed","native_driver_executed","firmware_replaced","physical_device_or_rf","f4_accepted"))):
+              raise SystemExit("Unexpected qualification receipt")
           PY
           sha256sum out-lifecycle/receipt.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -63,10 +66,14 @@ jobs:
           python3 - <<'PY'
           import json
           r=json.load(open("out-host-only/receipt.json"))
-          assert r["verdict"]=="PASS_RADIO_EXCLUDED_TARGET_HOST_COMPOSITION"
-          assert r["target_radio_payloads_present"]==[] and r["excluded_packages_reintroduced"]==[]
-          assert r["test_marker_present"] and r["target_switch_package_present"]
-          assert all(not r[k] for k in ("full_source_rebuild","all_vendor_blobs_absent","boot_qualified","firmware_replaced","physical_device_accessed","device_write","release_admissible"))
+          if not (r["verdict"]=="PASS_RADIO_EXCLUDED_TARGET_HOST_COMPOSITION"):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (r["target_radio_payloads_present"]==[] and r["excluded_packages_reintroduced"]==[]):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (r["test_marker_present"] and r["target_switch_package_present"]):
+              raise SystemExit("Unexpected qualification receipt")
+          if not (all(not r[k] for k in ("full_source_rebuild","all_vendor_blobs_absent","boot_qualified","firmware_replaced","physical_device_accessed","device_write","release_admissible"))):
+              raise SystemExit("Unexpected qualification receipt")
           PY
           sha256sum out-host-only/receipt.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

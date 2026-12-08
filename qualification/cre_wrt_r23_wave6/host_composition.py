@@ -52,7 +52,8 @@ def main():
     archive=ROOT/(NAME+".tar.zst")
     cmd(["curl","-fL","--connect-timeout","20","--max-time","150",URL,"-o",str(archive)],timeout=160)
     actual=sha(archive)
-    assert actual==PIN,"ImageBuilder identity mismatch"
+    if not (actual==PIN):
+        raise ValueError("ImageBuilder identity mismatch")
     report["imagebuilder_sha256"]=actual
     report["stage"]="unpack"
     cmd(["tar","--use-compress-program=unzstd","-xf",str(archive)],cwd=ROOT,timeout=100)
@@ -76,21 +77,26 @@ def main():
     report["stage"]="inspect"
     dest=ib/"bin/targets/mvebu/cortexa9"
     rootfs=list(dest.glob("*wrt3200acm*targz-rootfs.tar.gz"))
-    assert len(rootfs)==1,"expected one target rootfs archive"
+    if not (len(rootfs)==1):
+        raise ValueError("expected one target rootfs archive")
     manifest=list(dest.glob("*wrt3200acm*.manifest"))
-    assert len(manifest)==1,"expected one target package manifest"
+    if not (len(manifest)==1):
+        raise ValueError("expected one target package manifest")
     packages={line.split()[0] for line in manifest[0].read_text().splitlines() if line.strip()}
     reintroduced=sorted(set(EXCLUDED)&packages)
     report["excluded_packages_reintroduced"]=reintroduced
-    assert not reintroduced,"excluded radio package reintroduced"
-    assert "kmod-dsa-mv88e6xxx" in packages,"target switch package absent"
+    if not (not reintroduced):
+        raise ValueError("excluded radio package reintroduced")
+    if not ("kmod-dsa-mv88e6xxx" in packages):
+        raise ValueError("target switch package absent")
     with tarfile.open(rootfs[0],"r:gz") as t:
         members=t.getmembers()
         names={m.name.removeprefix("./").lstrip("/") for m in members}
         marker_present=warning_marker_matches(t,members,warning)
     radio=[n for n in names if "firmware/" in n.lower() and any(x in n.lower() for x in ("88w8964","w8964","sd8887","sd8997"))]
     report["target_radio_payloads_present"]=sorted(radio)
-    assert not radio and marker_present,"radio payload exclusion or marker failed"
+    if not (not radio and marker_present):
+        raise ValueError("radio payload exclusion or marker failed")
     report.update({"package_count":len(packages),"target_switch_package_present":True,
                    "test_marker_present":True,"rootfs_sha256":sha(rootfs[0]),
                    "package_manifest_sha256":sha(manifest[0]),"excluded_packages":list(EXCLUDED),
