@@ -1,0 +1,55 @@
+{
+  "schema": "agent-herding-r4l-readonly-quota-http-source-v1",
+  "date": "2026-12-08",
+  "state": "NATIVE_FAKE_HTTP_AND_GO_QUOTA_TESTS_PASS_NOT_DEPLOYED",
+  "source": {
+    "repository": "SemperSupra/agent-dispatch",
+    "pr": 1484,
+    "commit": "a1e8cf648e8ea8ea144274c48b93dac67d59b97a",
+    "base_pr": 1463,
+    "base_head": "43e0ea525ec6c58fd313de9d463ebd644a56eb5c",
+    "draft": true,
+    "merged": false
+  },
+  "proof": {
+    "native_run": 48056752073,
+    "qualification": "success",
+    "actions_runner": "public-ubuntu-24.04",
+    "commands": [
+      "GO111MODULE=off go test -race -count=1 -v .",
+      "GO111MODULE=off go vet .",
+      "GO111MODULE=off go test -race -count=1 . (existing quota)"
+    ],
+    "provider_calls": 0,
+    "tests": "six synthetic HTTP transport test groups plus existing quota/admission regression",
+    "source_hygiene_success": 48056863413,
+    "source_hygiene_failed_original": 48056752168,
+    "original_failure_reason": "Public PR description contained a protected repo reference; corrected metadata and reran, source unchanged"
+  },
+  "boundaries": {
+    "endpoint": "https://openrouter.ai/api/v1/key",
+    "method": "GET",
+    "redirects_followed": false,
+    "deadline_seconds": 15,
+    "response_max_bytes": 16384,
+    "unsanitized_provider_error_emitted": false,
+    "reads_inference_key": "Only caller-supplied test key; no live credential accessed",
+    "stores_plaintext_key": false,
+    "model_calls": 0,
+    "post_or_patch": false
+  },
+  "authority": {
+    "authenticated_provider_source": false,
+    "shared_ledger_known": false,
+    "reservation_state": "NOT_RESERVED",
+    "may_authorize_inference": false,
+    "atomic_shared_lease": false,
+    "per_wire_model_request_permit": false
+  },
+  "limits": [
+    "Mock RoundTripper tests show transport behavior, not provider production auth or account quota",
+    "No inference-key secret was provided to the caller or executed in the protected environment",
+    "Strict quota parser and existing AD #20 atomic lease owner remain unchanged",
+    "No source merge or runtime deployment"
+  ]
+}
