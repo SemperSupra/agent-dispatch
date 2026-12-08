@@ -84,6 +84,25 @@ func TestOpenRouterNativeUTCClockAndSnapshotHolds(t *testing.T) {
  s,err:=ParseOpenRouterDailyKey(valid,local,local.Add(time.Second))
  if err!=nil||s.WindowStartUTC.Format(time.RFC3339)!="2026-12-06T00:00:00Z" {t.Fatalf("utc failed: %+v %v",s,err)}
 }
+func TestOpenRouterNativeDuplicateObjectMembersFailClosed(t *testing.T) {
+ a,b:=r4eTimes()
+ cases:=[][]byte{
+  []byte("{\"data\":{\"is_management_key\":true,\"is_management_key\":false,\"is_provisioning_key\":false,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+  []byte("{\"data\":{\"is_management_key\":false,\"is_provisioning_key\":true,\"is_provisioning_key\":false,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+  []byte("{\"data\":{\"is_management_key\":false,\"is_provisioning_key\":false,\"free_model_daily_requests\":{\"used\":49,\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+  []byte("{\"data\":{\"is_management_key\":false,\"is_provisioning_key\":false,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":0,\"remaining\":50}}}"),
+  []byte("{\"data\":{\"is_management_key\":false,\"is_provisioning_key\":false,\"nested\":{\"unknown\":1,\"unknown\":2},\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+  []byte("{\"data\":{},\"data\":{\"is_management_key\":false,\"is_provisioning_key\":false,\"free_model_daily_requests\":{\"used\":0,\"limit\":50,\"remaining\":50}}}"),
+ }
+ for i,raw:=range cases {
+  if signal,err:=ParseOpenRouterDailyKey(raw,a,b);err==nil{
+   t.Fatalf("duplicate object member %d accepted: %+v",i,signal)
+  }
+ }
+ valid:=r4eSample("0","50","50")
+ if _,err:=ParseOpenRouterDailyKey(valid,a,b);err!=nil{t.Fatalf("unique valid JSON rejected: %v",err)}
+}
+
 func TestOpenRouterNativePacingStillNeedsExternalAuthority(t *testing.T) {
  a,b:=r4eTimes()
  s,err:=ParseOpenRouterDailyKey(r4eSample("0","50","50"),a,b)

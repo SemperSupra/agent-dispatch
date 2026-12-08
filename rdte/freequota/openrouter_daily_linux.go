@@ -19,9 +19,46 @@ type OpenRouterDailySignal struct {
  WireRequestBoundKnown, MayAuthorizeInference bool
  ReservationState string
 }
+// rejectAmbiguousOpenRouterJSON rejects duplicate object members at ANY depth.
+// encoding/json otherwise keeps the final duplicate value, which is not an
+// acceptable observation of a provider's credential-scope or free-quota state.
+func rejectAmbiguousOpenRouterJSON(raw []byte) error {
+ d:=json.NewDecoder(bytes.NewReader(raw));d.UseNumber()
+ var visit func(int) error
+ visit=func(depth int) error {
+  if depth>32{return errors.New("OPENROUTER_JSON_DEPTH_EXCEEDED")}
+  token,err:=d.Token();if err!=nil{return err}
+  delim,ok:=token.(json.Delim);if !ok{return nil}
+  switch delim {
+  case '{':
+   seen:=map[string]bool{}
+   for d.More(){
+    item,err:=d.Token();if err!=nil{return err}
+    key,ok:=item.(string);if !ok{return errors.New("OPENROUTER_JSON_OBJECT_KEY_INVALID")}
+    if seen[key]{return errors.New("OPENROUTER_JSON_DUPLICATE_KEY")}
+    seen[key]=true
+    if err:=visit(depth+1);err!=nil{return err}
+   }
+   end,err:=d.Token();if err!=nil{return err}
+   if end!=json.Delim('}') {return errors.New("OPENROUTER_JSON_OBJECT_NOT_CLOSED")}
+  case '[':
+   for d.More(){if err:=visit(depth+1);err!=nil{return err}}
+   end,err:=d.Token();if err!=nil{return err}
+   if end!=json.Delim(']') {return errors.New("OPENROUTER_JSON_ARRAY_NOT_CLOSED")}
+  default:
+   return errors.New("OPENROUTER_JSON_UNEXPECTED_DELIMITER")
+  }
+  return nil
+ }
+ if err:=visit(0);err!=nil{return err}
+ if _,err:=d.Token();err!=io.EOF{return errors.New("OPENROUTER_JSON_TRAILING_CONTENT")}
+ return nil
+}
+
 func ParseOpenRouterDailyKey(raw []byte, started, observed time.Time) (OpenRouterDailySignal,error) {
  hold:=func(reason string)(OpenRouterDailySignal,error){return OpenRouterDailySignal{},errors.New(reason)}
  if len(raw)==0||len(raw)>16384{return hold("OPENROUTER_BODY_ABSENT_OR_OVERSIZED")}
+ if err:=rejectAmbiguousOpenRouterJSON(raw);err!=nil{return hold("OPENROUTER_JSON_AMBIGUOUS_OR_INVALID")}
  if started.IsZero()||observed.IsZero()||started.After(observed)||observed.Sub(started)>time.Minute{
   return hold("OPENROUTER_OBSERVATION_CLOCK_UNTRUSTED")
  }
