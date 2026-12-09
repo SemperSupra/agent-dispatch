@@ -102,6 +102,13 @@ def validate(rows, attached):
             need(type(m) is dict, "nonobject QMP")
             if x["greeting"] is None:
                 need(set(m) == {"QMP"} and type(m["QMP"]) is dict, "greeting")
+                g = m["QMP"]
+                need(type(g.get("version")) is dict and type(g.get("capabilities")) is list
+                     and all(type(cap) is str for cap in g["capabilities"]), "greeting fields")
+                ver = g["version"]
+                need(type(ver.get("qemu")) is dict and type(ver.get("package")) is str
+                     and all(type(ver["qemu"].get(k)) is int and ver["qemu"][k] >= 0
+                             for k in ("major", "minor", "micro")), "greeting version")
                 x["greeting"] = m
             elif "event" in m:
                 n = len(x["events"])
@@ -122,7 +129,14 @@ def validate(rows, attached):
                 if op == "query-status":
                     need(type(v) is dict and set(v) == {"status", "running"} and v["status"] == "prelaunch" and v["running"] is False, "prelaunch status")
                 elif op == "query-block":
-                    need(type(v) is list and (not v if not attached else len(v) == 1 and v[0].get("device") == "sd0" and "inserted" in v[0]), "block inventory")
+                    need(type(v) is list and (not v if not attached else len(v) == 1
+                         and type(v[0]) is dict and v[0].get("device") == "sd0"
+                         and type(v[0].get("inserted")) is dict), "block inventory")
+                    if attached:
+                        media = v[0]["inserted"]
+                        need(type(media.get("file")) is str and bool(media["file"])
+                             and type(media.get("drv")) is str and bool(media["drv"])
+                             and type(media.get("ro")) is bool, "block media shape")
                 else:
                     need(v == {}, "empty acknowledgement")
                 x["pending"] = None
