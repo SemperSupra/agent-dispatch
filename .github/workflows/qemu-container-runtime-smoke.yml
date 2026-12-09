@@ -1,0 +1,121 @@
+name: QEMU host and container runtime smoke
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/qemu-container-runtime-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        venue: [host, docker, podman]
+    env:
+      VENUE: ${{ matrix.venue }}
+      BASE: docker.io/library/ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - name: Execute original synthetic boot and image checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          d="$(mktemp -d)"
+          name=vhe-public-smoke
+          image=localhost/vhe-public-smoke:fixture
+          cleanup() {
+            if [ "$VENUE" != host ]; then
+              "$VENUE" rm -f "$name" >/dev/null 2>&1 || true
+              "$VENUE" rmi "$image" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$d"
+          }
+          trap cleanup EXIT
+          cat >"$d/smoke.sh" <<'SMOKE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export LC_ALL=C
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          test "$(id -u)" -ne 0
+          uname -m
+          qemu-system-x86_64 --version
+          qemu-img --version
+          dpkg-query -W qemu-system-x86 qemu-utils
+          sha256sum "$(command -v qemu-system-x86_64)" "$(command -v qemu-img)"
+          python3 - <<'PY'
+          from pathlib import Path
+          marker = b"VHE-BOOT-OK" + bytes([10])
+          code = b"".join(bytes((0xb0, c, 0xe6, 0xe9)) for c in marker)
+          code += bytes.fromhex("baf40066b81000000066eff4ebfd")
+          sector = code.ljust(510, bytes([0])) + bytes.fromhex("55aa")
+          data = sector.ljust(1474560, bytes([0]))
+          Path("boot.img").write_bytes(data)
+          different = bytearray(data)
+          different[1024] = 1
+          Path("different.img").write_bytes(different)
+          PY
+          sha256sum boot.img
+          qemu-img convert -f raw -O qcow2 boot.img boot.qcow2
+          qemu-img check -f qcow2 boot.qcow2
+          qemu-img compare -f raw -F qcow2 boot.img boot.qcow2
+          set +e
+          qemu-img compare -f raw -F qcow2 different.img boot.qcow2
+          different_rc=$?
+          set -e
+          test "$different_rc" -eq 1
+          echo IMAGE_COMPARE_PASS
+          set +e
+          timeout --kill-after=3s 30s qemu-system-x86_64 \
+            -machine pc,accel=tcg -m 64 -smp 1 -nodefaults \
+            -display none -serial none -monitor none -no-reboot \
+            -nic none -drive file=boot.img,format=raw,if=floppy,readonly=on \
+            -boot a -debugcon file:boot.log -global isa-debugcon.iobase=0xe9 \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04
+          boot_rc=$?
+          set -e
+          printf 'Guest exit status: %s\n' "$boot_rc"
+          cat boot.log
+          test "$boot_rc" -eq 33
+          test "$(grep -Fxc VHE-BOOT-OK boot.log)" -eq 1
+          echo QEMU_TCG_BOOT_PASS
+          SMOKE
+          chmod 755 "$d/smoke.sh"
+          if [ "$VENUE" = host ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+            "$d/smoke.sh"
+          else
+            if [ "$VENUE" = podman ] && ! command -v podman >/dev/null; then
+              sudo apt-get update -q
+              sudo apt-get install -y --no-install-recommends podman
+            fi
+            "$VENUE" --version
+            if [ "$VENUE" = podman ]; then
+              rootless="$(podman info --format '{{.Host.Security.Rootless}}')"
+              printf 'Rootless: %s\n' "$rootless"
+              test "$rootless" = true
+            fi
+            cat >"$d/Dockerfile" <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update -q && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3 && rm -rf /var/lib/apt/lists/*
+          COPY smoke.sh /usr/local/bin/vhe-smoke
+          USER 65534:65534
+          ENTRYPOINT ["/usr/local/bin/vhe-smoke"]
+          DOCKERFILE
+            "$VENUE" build --build-arg BASE="$BASE" -t "$image" "$d"
+            "$VENUE" image inspect --format '{{.Id}}' "$image"
+            "$VENUE" run --rm --name "$name" --pull=never --network none \
+              --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+              --cap-drop ALL --security-opt no-new-privileges \
+              --memory=512m --cpus=2 --pids-limit=128 "$image"
+            test -z "$("$VENUE" ps -a --filter name="$name" --format '{{.Names}}')"
+            echo CONTAINER_RETIREMENT_PASS
+          fi
+          echo VENUE_SMOKE_PASS
