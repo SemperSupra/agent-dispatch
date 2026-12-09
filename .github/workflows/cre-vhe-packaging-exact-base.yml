@@ -1,0 +1,53 @@
+name: VHE exact-base packaging advisory qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-vhe-packaging-exact-base.yml'
+permissions:
+  contents: read
+jobs:
+  package-only:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - name: Observe pinned public base and package behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$BASE"
+          docker image inspect "$BASE" --format '{{.Id}} {{json .RepoDigests}}'
+          docker run --rm -i --platform linux/amd64 --memory 2g --cpus 2 --pids-limit 128 "$BASE" /bin/bash -s <<'SH'
+          set -euo pipefail
+          export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+          echo '=== Base package exclusions ==='
+          cat /etc/os-release
+          dpkg --version | head -n 1
+          grep -nE '^[[:space:]]*path-(exclude|include)' /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d/* || true
+          echo '=== Install public packages; preserve actual advisories ==='
+          apt-get update -q
+          apt-get install -y --no-install-recommends xz-utils g++
+          dpkg-query -W xz-utils g++
+          echo 'Historical package versions: xz-utils 5.6.1+really5.4.5-1ubuntu0.4; g++ 4:13.2.0-7ubuntu1'
+          echo '=== Actual documentation target presence ==='
+          for target in xz unxz xzcat xzmore xzless xzdiff xzcmp xzgrep xzegrep xzfgrep g++; do
+            path="/usr/share/man/man1/$target.1.gz"
+            if test -e "$path"; then printf 'PRESENT %s\n' "$path"; else printf 'ABSENT %s\n' "$path"; fi
+          done
+          echo '=== Actual alternatives and executable effects ==='
+          update-alternatives --query lzma
+          update-alternatives --query c++
+          test "$(readlink -f /usr/bin/lzma)" = "$(readlink -f /usr/bin/xz)"
+          test "$(readlink -f /usr/bin/c++)" = "$(readlink -f /usr/bin/g++)"
+          printf 'VHE packaging smoke\n' >/tmp/source.txt
+          lzma -c /tmp/source.txt >/tmp/source.lzma
+          xz --format=lzma -dc /tmp/source.lzma >/tmp/readback.txt
+          cmp /tmp/source.txt /tmp/readback.txt
+          printf 'int main(){return 0;}\n' >/tmp/source.cc
+          c++ /tmp/source.cc -o /tmp/source
+          /tmp/source
+          echo 'PACKAGE_EXECUTABLE_SMOKE_PASS; no QEMU or native guest execution'
+          SH
