@@ -27,7 +27,11 @@ jobs:
       CRE_IMAGE: cre-raspi:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.board }}-${{ matrix.variant }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
         with:
           persist-credentials: false
       - name: Materialize exact public source and isolated runtime image
@@ -558,7 +562,7 @@ jobs:
           Path("/opt/variant.txt").write_text(v+"\n")
           PY
           cat > Dockerfile <<'DOCKER'
-          ARG BASE
+          ARG BASE=ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
           FROM ${BASE}
           ARG PIN
           ARG BOARD
@@ -567,7 +571,7 @@ jobs:
           ENV PIN=${PIN} BOARD=${BOARD} TARGET=${TARGET} VARIANT=${VARIANT} RUNNER_TEMP=/work PYTHONDONTWRITEBYTECODE=1
           RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates build-essential ninja-build pkg-config python3-venv python3 libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev curl golang-go && rm -rf /var/lib/apt/lists/*
           COPY patch_reset.py /opt/
-          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && python3 /opt/patch_reset.py && git diff --check && git diff -- hw/sd/bcm2835_sdhost.c > /opt/candidate.diff && if [ "$VARIANT" = candidate ]; then test "$(git diff --name-only)" = hw/sd/bcm2835_sdhost.c && test -s /opt/candidate.diff; else test -z "$(git diff --name-only)" && test ! -s /opt/candidate.diff; fi && sha256sum hw/sd/bcm2835_sdhost.c > /opt/effective-sdhost.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
+          RUN mkdir -p /work/pi-source /work/pi-evidence && cd /work/pi-source && git init -q --initial-branch=rdte && git fetch --depth=1 https://github.com/qemu/qemu.git "$PIN" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$PIN" && git show -s --format='%H %s' > /opt/source.txt && sha256sum hw/arm/raspi.c hw/arm/bcm2836.c hw/intc/bcm2836_control.c hw/core/generic-loader.c hw/sd/bcm2835_sdhost.c hw/gpio/bcm2835_gpio.c hw/intc/bcm2835_ic.c hw/dma/bcm2835_dma.c > /opt/upstream-sources.sha256 && python3 /opt/patch_reset.py && git diff --check && git diff -- hw/sd/bcm2835_sdhost.c > /opt/candidate.diff && if [ "$VARIANT" = candidate ]; then test "$(git diff --name-only)" = hw/sd/bcm2835_sdhost.c && test -s /opt/candidate.diff; else test -z "$(git diff --name-only)" && test ! -s /opt/candidate.diff; fi && sha256sum hw/sd/bcm2835_sdhost.c > /opt/effective-sdhost.sha256 && mkdir build && cd build && ../configure --target-list="$TARGET-softmmu" --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-slirp && ninja -j 3 "qemu-system-$TARGET" && echo 0 > /opt/build-exit.txt && sha256sum "qemu-system-$TARGET" > /opt/executable.sha256
           COPY guest.go mkinit.py materialize.py probe.py entry.sh /opt/
           RUN set -e; python3 /opt/materialize.py; go version > /opt/go-version.txt; if [ "$TARGET" = arm ]; then export GOARCH=arm GOARM=7; else export GOARCH=arm64; fi; CGO_ENABLED=0 GOOS=linux GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -ldflags="-buildid=" -o /opt/guest-init /opt/guest.go; python3 /opt/mkinit.py; sha256sum /opt/initramfs.cpio.gz /opt/guest-init > /opt/initramfs.sha256; python3 -m py_compile /opt/probe.py /opt/mkinit.py /opt/materialize.py; chmod 755 /opt/entry.sh
           USER 65534:65534
