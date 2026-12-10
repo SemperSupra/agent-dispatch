@@ -1,0 +1,198 @@
+name: B03P retained evidence admission replay guard
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-b03p-replay-guard.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch immutable public diagnostic archive and exercise independent refusal controls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15985572158/zip" -o joined.zip
+          cat > out/guard.py <<'PY'
+          import copy, hashlib, json, pathlib, re, subprocess, sys, tempfile, zipfile
+          OUT=pathlib.Path('out').resolve()
+          ARCHIVE='5025572e6108d4bc891dafbe98e8a55bec3279032cf3cbc0c5180dcf38badf55'
+          NAMES=('baseline','candidate','candidate-repeat')
+          def need(c,m):
+              if not c:raise ValueError(m)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def decode(b):return b.decode('utf-8',errors='replace')
+          def js(b):return json.loads(b)
+          def enc(x):return json.dumps(x,sort_keys=True).encode()
+          def archive_load(p):
+              need(p.stat().st_size==14700633 and sha(p.read_bytes())==ARCHIVE,'original archive identity')
+              with zipfile.ZipFile(p) as z:
+                  names=z.namelist()
+                  need(len(names)==len(set(names))==28 and all('/' not in n and '\\' not in n and n not in ('.','..') for n in names),'archive layout')
+                  need(z.testzip() is None,'ZIP CRC')
+                  return {n:z.read(n) for n in names}
+          # Explicit immutable pins are from the independently retained historical occurrence,
+          # not a new acceptance authority or a generalized registry.
+          PINS={
+          'candidate.kernel':'557a5be33dc90f879b5086ca31e1de54d9282a538249955315ed40702c57d6df',
+          'joined.config':'ce68ba5154c3d24e973f388725862ab0b74d708a37b58bf11a4692990b070d77',
+          'System.map':'5976b82db8bd1e0e12fb5b9428ea99586c19592fad1adc876660b0b6a3176401',
+          'joined-audit.py':'cb14461982cdb82069c5e4304fcda9c3d4ffbf21611d6cf43aa82957ac2e1631',
+          'vendor-probe.py':'0e4775208b3ca44ff7e917adcdd103c7ef379f03fb5135c28540f2119caa1ac5',
+          'joined-init.c':'b7943de0397494365425a118372d4f4a3268356b9d029fa86f836b8d65c5b1be',
+          'fixture.sha256':'c1b750bb9b92cd4d83d9d5f04e17c8d87dde4857ff8870c0c9d4f39dcdef2946',
+          'materialized.sha256':'956041f3c2e3111cb80ee2c93b5a1ba5f2339e475ef3a6ede4cf692e793cfb5f'}
+          POS='binder_mount binder_control binder_add binder_identity binder_version binder_remove binder_unmount cgroup_mount cgroup_controllers cgroup_create cgroup_move cgroup_member cgroup_child_exit cgroup_remove cgroup_unmount bpf_create bpf_update bpf_lookup bpf_value selinux_mount selinux_enforce_read selinux_unmount dm_control dm_list_versions dm_verity_registered'.split()
+          NEG={'binder_duplicate':17,'binder_absent':2,'cgroup_busy_remove':16,'bpf_oob':2}
+          BASE={'binder_mount':19,'cgroup_mount':19,'bpf_create':38,'selinux_mount':19,'dm_control':2}
+          def qmp_guard(raw):
+              t=js(raw)
+              need(isinstance(t,list) and len(t)>5 and t[0].get('direction')=='recv' and 'QMP' in t[0].get('message',{}),'QMP greeting')
+              pairs=[]; pending=None; ids=set(); events=[]
+              for i,rec in enumerate(t[1:],1):
+                  need(set(rec)=={'direction','message'} and isinstance(rec['message'],dict),'record shape')
+                  d,m=rec['direction'],rec['message']
+                  if d=='send':
+                      need(pending is None and set(m)=={'execute','id'} and isinstance(m['id'],str) and m['id'] not in ids,'unique sequential command')
+                      ids.add(m['id']);pending=(i,m)
+                  elif d=='recv' and 'event' in m:
+                      ts=m.get('timestamp',{});sec=ts.get('seconds');us=ts.get('microseconds')
+                      need(type(sec)==int and type(us)==int and 0<=us<1000000,'event timestamp')
+                      value=sec*1000000+us
+                      need(not events or value>events[-1][2],'event chronology')
+                      events.append((i,m,value))
+                  elif d=='recv':
+                      need(pending is not None and set(m)=={'return','id'} and m['id']==pending[1]['id'],'correlated successful response')
+                      pairs.append((pending[0],i,pending[1]['execute'],m['return']));pending=None
+                  else:raise ValueError('unexpected record')
+              need(pending is None,'unmatched command')
+              need([x[1]['event'] for x in events]==['RESUME','SHUTDOWN','STOP','SHUTDOWN'],'event set/order')
+              e0,e1,e2,e3=events
+              need(e1[1].get('data')=={'guest':True,'reason':'guest-shutdown'} and e3[1].get('data')=={'guest':False,'reason':'host-qmp-quit'},'shutdown origin')
+              cmds=[p[2] for p in pairs]
+              need(cmds[:3]==['qmp_capabilities','query-status','cont'] and cmds[-1]=='quit' and all(x=='query-status' for x in cmds[3:-1]),'bounded command sequence')
+              status=lambda s,r:{'status':s,'singlestep':False,'running':r}
+              need(pairs[1][3]==status('prelaunch',False) and pairs[2][3]=={} and pairs[0][3]=={} and pairs[-1][3]=={},'prelaunch and command replies')
+              middle=pairs[3:-1]
+              need(len(middle)>=2 and all(x[3]==status('running',True) for x in middle[:-1]) and middle[-1][3]==status('shutdown',False),'running to shutdown')
+              need(pairs[2][0]<e0[0]<pairs[2][1]<middle[0][0] and middle[-2][1]<e1[0]<e2[0]<middle[-1][1]<pairs[-1][0]<e3[0]<pairs[-1][1],'guest/host lifecycle ordering')
+              return {'pairs':len(pairs),'start':e0[2],'end':e3[2],'final':middle[-1][3]}
+          def guard(d):
+              need(all(k in d and sha(d[k])==v for k,v in PINS.items()),'pinned source/image/config/manifest identity')
+              need(d['build-exit.txt'].strip()==b'0','build receipt')
+              need(decode(d['candidate.sha256']).splitlines()==[PINS['candidate.kernel']+'  out/candidate.kernel',PINS['System.map']+'  out/System.map'],'kernel manifest identity')
+              runs=js(d['vendor-probe-results.json'])['cases'];reported=js(d['joined-native-result.json'])['cases']
+              need([r['name'] for r in runs]==list(NAMES) and [r['case'] for r in reported]==list(NAMES),'exact case cohort')
+              results=[];prior_end=-1
+              for name,r,j in zip(NAMES,runs,reported):
+                  q=qmp_guard(d[name+'.qmp.json'])
+                  need(q['start']>prior_end,'cross-session chronology/duplicate');prior_end=q['end']
+                  raw=decode(d[name+'.pl011']);early=decode(d[name+'.geni']);logs=raw+'\n'+early
+                  markers=['RDTE_R24_PROBE_DONE','HOS_B02_DONE','HOS_B02P_RPC_DONE','RDTE_R12_INIT_READY','reboot: Power down']
+                  need(all(raw.count(m)==1 for m in markers) and [raw.index(m) for m in markers]==sorted(raw.index(m) for m in markers),'unique ordered UART completion')
+                  need(raw.count('RDTE_R12_DIRECT_UART_BYTES_7A15C9')==1 and 'Kernel panic - not syncing' not in logs,'UART direct witness/no panic')
+                  need(type(r['exit']) is int and r['exit']==0 and 'error' not in r and r['final_status']==q['final'],'process receipt consistency')
+                  for k in ('guest_shutdown','ready','direct_pl011','probe_done','boot_pass','observation_complete'):need(r[k] is True,'summary '+k)
+                  need(r['panic'] is False and r['geni_bytes']==len(d[name+'.geni']),'UART summary consistency')
+                  witness=list(dict.fromkeys(re.findall(r'RDTE_R24_[^\r\n]+',logs)))
+                  need(r['witnesses']==witness,'raw/summary witness consistency')
+                  argv=r['argv']
+                  def values(flag):
+                      return [argv[i+1] for i,v in enumerate(argv[:-1]) if v==flag]
+                  need(values('-kernel')==['out/'+('vendor.kernel' if name=='baseline' else 'candidate.kernel')] and values('-initrd')==['out/android-initramfs.cpio.gz'] and values('-dtb')==['out/console-only.dtb'],'case-specific input reference')
+                  need(values('-serial')==['file:out/'+name+'.pl011','file:out/'+name+'.geni'] and values('-qmp')==['unix:'+name+'.sock,server=on,wait=off'] and values('-D')==['out/'+name+'.trace'],'case-specific observation binding')
+                  matches=re.findall(r'HOS_B02_CHECK name=(\w+) rc=(-?\d+) errno=(\d+)',raw)
+                  check={k:[int(a),int(b)] for k,a,b in matches}
+                  want={k:[-1,v] for k,v in BASE.items()} if name=='baseline' else {**{k:[0,0] for k in POS},**{k:[-1,v] for k,v in NEG.items()}}
+                  need(len(matches)==len(check) and check==want,'exact independent capability oracle')
+                  joined_markers=[l for l in raw.splitlines() if 'HOS_B02' in l]
+                  selinux=bool(re.search(r'SELinux:\s+Initializing\.',early+raw))
+                  need(j=={'case':name,'boot':True,'checks':check,'selinux_init':selinux,'markers':joined_markers},'reducer/raw consistency')
+                  if name=='baseline':need(raw.count('HOS_B02P_RPC_MOUNT rc=-1 errno=19')==1 and not selinux,'baseline controls')
+                  else:
+                      for marker in ('HOS_B02_BINDER_PROTOCOL=8 expected=8','HOS_B02_BPF_VALUE=1234abcd9876ef01','HOS_B02_MEMBERSHIP=0::/cre-test','HOS_B02_ENFORCE=1','HOS_B02_DM_TARGET=verity 1.7.0','HOS_B02P_RPC_MISSING_CONTEXT=REFUSED','HOS_B02P_RPC_EXITS server=0 client=0 missing=0','HOS_B02P_RPC_UNMOUNT=0'):need(raw.count(marker)==1,'capability value '+marker)
+                      srv=re.findall(r'HOS_B02P_RPC_SERVER self=(\d+) peer=(\d+) code=(\d+) value=([a-f0-9]+)',raw)
+                      cli=re.findall(r'HOS_B02P_RPC_CLIENT self=(\d+) value=([a-f0-9]+)',raw)
+                      need(selinux and len(srv)==len(cli)==1,'RPC/SELinux')
+                      a,b,c,v=srv[0];peer,reply=cli[0]
+                      need(a!=peer and b==peer and c=='77' and int(v,16)==0x573421ab and int(reply,16)==(0x573421ab^0x39ac10f2),'RPC independent oracle')
+                  results.append({'case':name,'pairs':q['pairs'],'checks':len(check),'guest_shutdown':True})
+              return {'cases':results,'scope':'retained evidence consistency only; no new native run, producer authentication or missing input byte qualification','missing_materialized_bytes':['baseline kernel','QEMU executable','actual boot DTB','initramfs','compiled PID1']}
+          def modify_json(d,key,fn):
+              j=js(d[key]);fn(j);d[key]=enc(j)
+          def change_receipt(d,key,val):modify_json(d,'vendor-probe-results.json',lambda x:x['cases'][1].__setitem__(key,val))
+          def rawreplace(d,key,a,b):
+              need(a in d[key],'mutation did not apply')
+              d[key]=d[key].replace(a,b,1)
+          def delete_event(d):
+              modify_json(d,'candidate.qmp.json',lambda t:t.pop(next(i for i,e in enumerate(t) if e['message'].get('event')=='SHUTDOWN' and e['message'].get('data',{}).get('guest') is True)))
+          def wrong_event(d):
+              modify_json(d,'candidate.qmp.json',lambda t:next(e for e in t if e['message'].get('event')=='SHUTDOWN')['message']['data'].__setitem__('guest',False))
+          def bad_response(d):
+              modify_json(d,'candidate.qmp.json',lambda t:t[2]['message'].__setitem__('id','wrong'))
+          def duplicate_id(d):
+              modify_json(d,'candidate.qmp.json',lambda t:t[3]['message'].__setitem__('id',t[1]['message']['id']))
+          def swap_qmp(d):d['candidate.qmp.json'],d['candidate-repeat.qmp.json']=d['candidate-repeat.qmp.json'],d['candidate.qmp.json']
+          def wrong_arg(d):
+              modify_json(d,'vendor-probe-results.json',lambda x:x['cases'][1]['argv'].__setitem__(x['cases'][1]['argv'].index('-kernel')+1,'out/vendor.kernel'))
+          def extra_check(d):
+              rawreplace(d,'candidate.pl011',b'HOS_B02_DONE',b'HOS_B02_CHECK name=unexpected rc=0 errno=0\nHOS_B02_DONE')
+          def swap_uart(d):d['candidate.pl011'],d['candidate-repeat.pl011']=d['candidate-repeat.pl011'],d['candidate.pl011']
+          original=archive_load(pathlib.Path('joined.zip'))
+          report=guard(original)
+          # Exact archived reducer still runs unmodified only on original bounded trusted archive.
+          with tempfile.TemporaryDirectory(prefix='b03p-replay-') as tmp:
+              work=pathlib.Path(tmp);out=work/'out';out.mkdir()
+              for name,data in original.items():(out/name).write_bytes(data)
+              for args in ([sys.executable],[sys.executable,'-O']):
+                  p=subprocess.run(args+[str(out/'joined-audit.py')],cwd=work,capture_output=True,timeout=10)
+                  need(p.returncode==0 and b'HOS_B03P_JOINED_NATIVE_SCOPED_PASS' in p.stdout and (out/'joined-native-result.json').read_bytes()==original['joined-native-result.json'],'archived capability reducer replay')
+          mutations=[
+          ('missing_qmp',lambda d:d.pop('candidate.qmp.json')),
+          ('missing_guest_shutdown',delete_event),('wrong_shutdown_origin',wrong_event),
+          ('unmatched_qmp_id',bad_response),('duplicate_qmp_id',duplicate_id),('swapped_qmp_sessions',swap_qmp),
+          ('contradictory_exit',lambda d:change_receipt(d,'exit',99)),
+          ('false_guest_shutdown',lambda d:change_receipt(d,'guest_shutdown',False)),
+          ('false_probe_done',lambda d:change_receipt(d,'probe_done',False)),
+          ('wrong_final_status',lambda d:change_receipt(d,'final_status',{'running':True,'status':'running'})),
+          ('replaced_image',lambda d:d.__setitem__('candidate.kernel',b'not a kernel')),
+          ('changed_config',lambda d:d.__setitem__('joined.config',d['joined.config']+b'\n# mutation\n')),
+          ('altered_fixture_manifest',lambda d:d.__setitem__('fixture.sha256',b'wrong')),
+          ('wrong_candidate_kernel_argument',wrong_arg),
+          ('missing_uart_completion',lambda d:rawreplace(d,'candidate.pl011',b'RDTE_R24_PROBE_DONE',b'REMOVED')),
+          ('duplicate_uart_completion',lambda d:rawreplace(d,'candidate.pl011',b'RDTE_R24_PROBE_DONE',b'RDTE_R24_PROBE_DONE\nRDTE_R24_PROBE_DONE')),
+          ('wrong_bpf',lambda d:rawreplace(d,'candidate.pl011',b'HOS_B02_BPF_VALUE=1234abcd9876ef01',b'HOS_B02_BPF_VALUE=0000000000000000')),
+          ('missing_check',lambda d:rawreplace(d,'candidate.pl011',b'HOS_B02_CHECK name=binder_add rc=0 errno=0',b'REMOVED')),
+          ('extra_check',extra_check),('swapped_uart',swap_uart),
+          ('substituted_witnesses',lambda d:change_receipt(d,'witnesses',[])),
+          ('wrong_geni_length',lambda d:change_receipt(d,'geni_bytes',0)),
+          ('substituted_reducer_result',lambda d:modify_json(d,'joined-native-result.json',lambda x:x['cases'][1].__setitem__('boot',False)))]
+          results=[]
+          for name,fn in mutations:
+              d=original.copy();fn(d)
+              need(d!=original,'no mutation '+name)
+              try:guard(d)
+              except (ValueError,KeyError,TypeError) as e:results.append({'case':name,'rejected':True,'reason':str(e)})
+              else:results.append({'case':name,'rejected':False})
+          report.update(archive_sha256=ARCHIVE,archive_entries=28,original_reducer_replay='normal and optimized byte-identical',mutations=results)
+          (OUT/'guard-results.json').write_text(json.dumps(report,indent=2,sort_keys=True)+'\n')
+          print(json.dumps({'original_cases':len(report['cases']),'qmp_pairs':sum(x['pairs'] for x in report['cases']),'checks':sum(x['checks'] for x in report['cases']),'refused':sum(x['rejected'] for x in results),'mutations':len(results),'scope':report['scope']}))
+          need(len(results)==23 and all(x['rejected'] for x in results),'adversarial cohort')
+          PY
+          python3 out/guard.py
+          cp out/guard-results.json out/guard-normal.json
+          python3 -O out/guard.py
+          cmp out/guard-normal.json out/guard-results.json
+      - name: Retain independent admission results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: b03p-replay-guard
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
