@@ -24,3 +24,13 @@ USB enumeration by a guest, HID input delivery, USB/IP, physical hardware,
 security isolation, or a product release.
 
 Upstream reference: https://www.qemu.org/docs/master/system/devices/usb.html
+
+## Offline inventory regression
+
+Run `python3 experiments/usb-model-lifecycle/test_inventory.py` and repeat with
+`python3 -O`. Optionally pass the retained stock lifecycle ZIP as the first
+argument to replay its five recorded inventory pairs. The stricter predicate
+accepts only the known single-tablet fixture inventory; it is not a general
+USB topology parser. Same-emulator observations do not establish guest effects,
+port continuity or device incarnation. The changed native harness requires its
+own qualification before a new runtime claim.
