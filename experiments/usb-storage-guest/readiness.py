@@ -85,8 +85,12 @@ def evaluate(profile, text, expected):
     if profile == "delayed" and len(loads) == 1:
         load_attempt, load_line = loads[0]
         before = [s for s in pending if s["line"] < load_line]
-        ok = (len(before) >= 2 and before[-1]["attempt"] == load_attempt
-              and not any(s["state"] == "ready" for s in samples if s["line"] < load_line)
+        observed_before = [s for s in samples if s["line"] < load_line]
+        # The producer loads on its second qualifying pending observation.
+        # It terminates on the first ready observation.
+        ok = (len(before) == 2 and before[-1]["attempt"] == load_attempt
+              and observed_before[-1] == before[-1]
+              and not any(s["state"] == "ready" for s in samples[:-1])
               and samples[-1]["state"] == "ready" and samples[-1]["line"] > load_line
               and report_lines[0] > load_line and verdict(report, expected))
         return ok, samples
