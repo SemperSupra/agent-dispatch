@@ -95,7 +95,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def build_initramfs(root, release, output):
+def build_initramfs(root, release, output, guest_init=GUEST_INIT, defer_storage=False):
     for name in ("bin", "dev", "proc", "sys", "modules"):
         (root / name).mkdir()
     shutil.copyfile(shutil.which("busybox"), root / "bin/busybox")
@@ -104,10 +104,11 @@ def build_initramfs(root, release, output):
                 "readlink", "sha256sum", "poweroff"):
         (root / "bin" / app).symlink_to("busybox")
     init = root / "init"
-    init.write_text(GUEST_INIT)
+    init.write_text(guest_init)
     init.chmod(0o755)
     seen = set()
     modules = []
+    deferred = []
     provenance = []
     for name in ("xhci_pci", "usb_storage", "sd_mod"):
         lines = subprocess.check_output(
@@ -129,12 +130,19 @@ def build_initramfs(root, release, output):
                 decoded = subprocess.check_output([tool, "-dc", str(path)])
             else:
                 decoded = raw
-            dest = "/modules/" + str(len(modules)) + ".ko"
+            dest = "/modules/" + str(len(modules) + len(deferred)) + ".ko"
             (root / dest.lstrip("/")).write_bytes(decoded)
-            modules.append(dest)
+            if defer_storage and path.name.split(".ko", 1)[0].replace("_", "-") == "usb-storage":
+                deferred.append(dest)
+            else:
+                modules.append(dest)
             provenance.append({"source": str(path), "sha256": digest(raw),
                                "decoded_sha256": digest(decoded), "guest_path": dest})
     (root / "modules.list").write_text("".join(p + "\n" for p in modules))
+    if defer_storage:
+        if len(deferred) != 1:
+            raise RuntimeError("readiness fixture requires one loadable USB storage driver")
+        (root / "deferred.list").write_text(deferred[0] + "\n")
     # Standard newc archive with the initial console device; no host mknod.
     with output.open("wb") as stream:
         index = 0
