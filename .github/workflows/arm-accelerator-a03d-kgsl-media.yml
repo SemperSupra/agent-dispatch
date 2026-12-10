@@ -1,0 +1,161 @@
+name: ARM accelerator A03D KGSL and media contracts
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-a03d-kgsl-media.yml'
+permissions:
+  contents: read
+jobs:
+  kgsl-uapi:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Compile exact public KGSL UAPI and compare ioctl encodings
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          uname -m | tee out/arch.txt
+          gcc --version > out/compiler.txt
+          base=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          curl -fLsS --retry 2 "$base/include/uapi/linux/msm_kgsl.h" -o kgsl.h
+          test "$(git hash-object kgsl.h)" = 9a8c2ea37a1cc50f2e6cbe6c3ac18493dea8a81b
+          sha256sum kgsl.h > out/source-sha256.txt
+          cat > out/probe.c <<'C'
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <stddef.h>
+          #include <sys/types.h>
+          #include <sys/ioctl.h>
+          #include "../kgsl.h"
+          #define CHECK(cmd,typ,num,dir) do { \
+            unsigned long c=(cmd); \
+            unsigned long ref=_IOC((dir), KGSL_IOC_TYPE,(num),sizeof(typ)); \
+            if(c!=ref || _IOC_TYPE(c)!=KGSL_IOC_TYPE || _IOC_NR(c)!=(num) || _IOC_SIZE(c)!=sizeof(typ) || _IOC_DIR(c)!=(dir)) return 1; \
+            if(c==_IOC((dir),KGSL_IOC_TYPE,((num)+1)&255,sizeof(typ)) || c==_IOC((dir),KGSL_IOC_TYPE,(num),sizeof(typ)+1) || c==_IOC((dir)^_IOC_READ,KGSL_IOC_TYPE,(num),sizeof(typ))) return 2; \
+            printf("%s %08lx %zu %zu %u %u %u PASS\n",#cmd,c,sizeof(typ),_Alignof(typ),(unsigned)_IOC_NR(c),(unsigned)_IOC_DIR(c),(unsigned)_IOC_TYPE(c)); \
+          } while(0)
+          #define FIELD(t,f) printf("FIELD %s.%s %zu %zu\n",#t,#f,offsetof(struct t,f),sizeof(((struct t*)0)->f))
+          int main(void) {
+            if(sizeof(void*)!=8) return 3;
+            CHECK(IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID,struct kgsl_device_waittimestamp_ctxtid,0x7,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_DRAWCTXT_CREATE,struct kgsl_drawctxt_create,0x13,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_DRAWCTXT_DESTROY,struct kgsl_drawctxt_destroy,0x14,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID,struct kgsl_cmdstream_readtimestamp_ctxtid,0x16,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_GPUOBJ_ALLOC,struct kgsl_gpuobj_alloc,0x45,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_GPUOBJ_FREE,struct kgsl_gpuobj_free,0x46,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_GPUOBJ_IMPORT,struct kgsl_gpuobj_import,0x48,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_GPUOBJ_SYNC,struct kgsl_gpuobj_sync,0x49,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_GPU_COMMAND,struct kgsl_gpu_command,0x4a,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_CREATE,struct kgsl_timeline_create,0x58,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_WAIT,struct kgsl_timeline_wait,0x59,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_QUERY,struct kgsl_timeline_val,0x5a,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_SIGNAL,struct kgsl_timeline_signal,0x5b,_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_FENCE_GET,struct kgsl_timeline_fence_get,0x5c,_IOC_READ|_IOC_WRITE);
+            CHECK(IOCTL_KGSL_TIMELINE_DESTROY,__u32,0x5d,_IOC_WRITE);
+            return 0;
+          }
+          C
+          # Raw kernel UAPI source has __user annotations stripped by the
+          # kernel's public header export script. Retain the raw failure and
+          # use that narrowly scoped annotation normalization for this probe.
+          curl -fLsS --retry 2 "$base/scripts/headers_install.sh" -o headers_install.sh
+          test "$(git hash-object headers_install.sh)" = dd554bd436cc654b9d01b0185f7bb615efffa9a2
+          grep -F '__user|__force|__iomem' headers_install.sh > out/export-rule.txt
+          if gcc -std=gnu11 -Wall -Wextra -Werror -fsyntax-only out/probe.c > out/raw-compile.log 2>&1; then
+            echo "unexpected raw header success" >&2; exit 1
+          fi
+          grep -q '__user' out/raw-compile.log
+          sed -E 's/([[:space:](])(__user|__force|__iomem)[[:space:]]/\1/g' kgsl.h > kgsl-exported.h
+          sha256sum kgsl-exported.h > out/exported-header-sha256.txt
+          sed 's@../kgsl.h@../kgsl-exported.h@' out/probe.c > out/probe-exported.c
+          gcc -std=gnu11 -Wall -Wextra -Werror -O0 out/probe-exported.c -o probe-o0
+          gcc -std=gnu11 -Wall -Wextra -Werror -O2 out/probe-exported.c -o probe-o2
+          ./probe-o0 | tee out/abi-o0.txt
+          ./probe-o2 | tee out/abi-o2.txt
+          cmp out/abi-o0.txt out/abi-o2.txt
+          test "$(grep -c ' PASS$' out/abi-o2.txt)" -eq 15
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('out')
+          rows=[]
+          for l in (p/'abi-o2.txt').read_text().splitlines():
+              name,cmd,size,align,nr,direction,typ,verdict=l.split()
+              if verdict!='PASS': raise ValueError(l)
+              cmd=int(cmd,16);size,align,nr,direction,typ=map(int,(size,align,nr,direction,typ))
+              expected=(direction<<30)|(size<<16)|(typ<<8)|nr
+              if cmd!=expected or typ!=9: raise ValueError('independent ioctl decode mismatch')
+              rows.append(dict(name=name,command=hex(cmd),size=size,alignment=align,nr=nr,direction=direction,type=typ))
+          if len(rows)!=15 or len({r['command'] for r in rows})!=15:raise ValueError('coverage/duplicate')
+          (p/'abi.json').write_text(json.dumps({'scope':'native LP64 UAPI layout only; no ioctl or hardware execution','rows':rows},indent=2))
+          print('15/15 native layout and independent ioctl decode; 45 wrong encoding comparisons rejected')
+          PY
+          sha256sum out/probe.c out/probe-exported.c out/abi-o0.txt out/abi-o2.txt out/abi.json > out/output-sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a03d-kgsl-${{ matrix.runner }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  media-source-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Exact source-bound CVP and Venus lifecycle observations
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,urllib.request
+          rev='9667b2552f4ce199872b6f6cd7ae475ccc59c6ef'
+          base=f'https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/{rev}/'
+          specs={
+            'drivers/media/platform/msm/cvp/msm_cvp.c':('f6c55ea70e875cbbabae7f0a1e89cacbd1c67656',{
+              'session':['msm_cvp_session_create','msm_cvp_session_start','msm_cvp_session_stop','msm_cvp_session_deinit','msm_cvp_session_init'],
+              'buffer':['msm_cvp_register_buffer','msm_cvp_unregister_buffer','msm_cvp_map_buf_dsp','msm_cvp_unmap_buf_dsp'],
+              'transport':['msm_cvp_session_receive_hfi','msm_cvp_session_process_hfi','msm_cvp_session_process_hfi_fence'],
+              'completion':['cvp_fence_thread_start','cvp_fence_thread_stop','cvp_release_synx'],
+              'recovery':['msm_cvp_comm_kill_session','cvp_stop_clean_fence_queue']}),
+            'drivers/media/platform/qcom/venus/core.c':('bdf58cc192903b8f2a54822ab9c5e1ebca5a3cd9',{
+              'session':['hfi_session_create','hfi_session_init','hfi_session_deinit','hfi_session_destroy'],
+              'firmware':['venus_firmware_init','venus_firmware_deinit'],
+              'transport':['hfi_core_init','hfi_core_deinit','hfi_core_resume','hfi_core_suspend'],
+              'device':['venus_probe','venus_remove','v4l2_device_register','v4l2_device_unregister'],
+              'recovery':['hfi_reinit','venus_runtime_suspend','venus_runtime_resume']})}
+          def require(cond,msg):
+              if not cond: raise ValueError(msg)
+          def blob(raw):
+              return hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()
+          def observed(lines,token):
+              return [i+1 for i,l in enumerate(lines) if re.search(r'\b'+re.escape(token)+r'\s*\(',l)]
+          result=[]
+          for path,(pin,groups) in specs.items():
+              with urllib.request.urlopen(base+path,timeout=30) as f:raw=f.read()
+              require(blob(raw)==pin,'source identity mismatch')
+              require(blob(raw+b'x')!=pin,'mutation accepted')
+              lines=raw.decode().splitlines()
+              row={'path':path,'git_blob':pin,'sha256':hashlib.sha256(raw).hexdigest(),'groups':{}}
+              for kind,tokens in groups.items():
+                  row['groups'][kind]={}
+                  for token in tokens:
+                      hits=observed(lines,token)
+                      require(bool(hits),'missing expected '+token)
+                      require(not observed(lines,token+'_rdte_missing'),'fabricated token accepted')
+                      row['groups'][kind][token]=hits
+              result.append(row)
+              pathlib.Path('out/media-source.json').write_text(json.dumps({'scope':'source references only, not inferred control flow, runtime or firmware service','commit':rev,'sources':result},indent=2))
+          total=sum(len(g) for row in result for g in row['groups'].values())
+          print(f'{len(result)} exact source blobs, {total} named lifecycle observations and {total} missing-token controls')
+          PY
+          sha256sum out/media-source.json > out/output-sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a03d-media-source-contract
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
