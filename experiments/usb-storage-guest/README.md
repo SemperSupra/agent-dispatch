@@ -21,9 +21,17 @@ The runner records the kernel, module, initramfs and source digests, package
 versions, serial logs and results. Three independent guest processes execute
 with at most two concurrent processes, 90 seconds per case. The absent case
 observes 15 one-second samples after loading the USB/storage drivers and
-confirming a root hub. The two present cases must each report exactly one
-USB-backed disk of 2048 sectors, matching the independently expected media
+confirming a root hub. Every sample counts whole SCSI disk entries and USB
+mass-storage interfaces separately. A device observed without a ready block
+node is incomplete, not absent; observed presence is latched across the sample
+window. The two present cases must each report exactly one
+USB-backed disk of 2048 sectors, one storage interface, and a read-only flag,
+matching the independently expected media
 digest. The different media must not be accepted against each other's digest.
+The host report parser rejects duplicate, malformed and unknown fields. Run the
+offline fixture controls with `python3 experiments/usb-storage-guest/test_fixture.py`
+and repeat with `python3 -O` before a native experiment. Old absence reports
+without `seen_presence` retain their original scope, not this revised contract.
 The backing files are read-only and compared before/after; guest write denial
 is not tested.
 
