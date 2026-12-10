@@ -1,6 +1,7 @@
 """Deterministic controls for the ordinary virtual USB lifecycle fixture."""
 import unittest
-from lifecycle import EXPECTED, records, GUEST
+from unittest.mock import Mock, patch
+from lifecycle import EXPECTED, records, GUEST, wait_for_stage
 
 EMPTY = "VHE_USB_STAGE stage=0 result=absent hubs=2 observations=2"
 A = ("VHE_USB_STAGE stage=1 result=present disk=sda sectors=2048 ro=1 sha256="
@@ -35,6 +36,50 @@ class LifecycleTests(unittest.TestCase):
             with self.subTest(case=bad[:100]):
                 with self.assertRaises(ValueError):
                     records(bad)
+
+    def observe(self, stage, code, snapshots):
+        serial, proc = Mock(), Mock()
+        serial.read_text.side_effect = snapshots
+        proc.poll.return_value = code
+        with patch("lifecycle.time.monotonic", side_effect=range(100)), patch("lifecycle.time.sleep"):
+            return wait_for_stage(proc, serial, stage)
+
+    def test_live_and_partial_serial(self):
+        for newline in ("\n", "\r\n"):
+            for stage in range(5):
+                prefix = newline.join(TRACE.splitlines()[:stage + 1]) + newline
+                expected = records(prefix)[-1]
+                for snapshots in ([prefix], [prefix[:-3], prefix]):
+                    with self.subTest(newline=repr(newline), stage=stage, reads=len(snapshots)):
+                        self.assertEqual(self.observe(stage, None, snapshots), expected)
+
+    def test_final_serial_exit_order(self):
+        for newline in ("\n", "\r\n"):
+            prefix = newline.join(TRACE.splitlines()) + newline
+            done = "VHE_USB_STORAGE result=done" + newline
+            expected = records(prefix)[-1]
+            for code, snapshots in ((None, [prefix + done]), (0, [prefix + done]),
+                                    (0, [prefix, prefix + done])):
+                with self.subTest(newline=repr(newline), code=code, reads=len(snapshots)):
+                    self.assertEqual(self.observe(4, code, snapshots), expected)
+
+    def test_terminal_consistency(self):
+        for newline in ("\n", "\r\n"):
+            done = "VHE_USB_STORAGE result=done" + newline
+            error = "VHE_USB_STORAGE result=error stage=timeout" + newline
+            prefix = newline.join(TRACE.splitlines()) + newline
+            for stage in range(4):
+                partial = newline.join(TRACE.splitlines()[:stage + 1]) + newline
+                for code, suffix in ((0, ""), (None, error), (None, done)):
+                    with self.subTest(newline=repr(newline), stage=stage, code=code, suffix=suffix):
+                        with self.assertRaises(RuntimeError):
+                            self.observe(stage, code, [partial + suffix])
+            for code, suffix in ((1, done), (0, ""), (None, error),
+                                 (None, done + done), (None, "VHE_USB_STORAGE result=weird" + newline),
+                                 (None, error.rstrip())):
+                with self.subTest(newline=repr(newline), code=code, suffix=suffix):
+                    with self.assertRaises(RuntimeError):
+                        self.observe(4, code, [prefix + suffix, prefix + suffix])
 
     def test_guest_script(self):
         self.assertIn('disk="\u0024{p##*/}"', GUEST)
