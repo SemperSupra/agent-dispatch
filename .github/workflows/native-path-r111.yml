@@ -1,0 +1,175 @@
+name: Pinned native path and domain observation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-path-r111.yml'
+      - 'qualification/native_path_r111/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-path-r111-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d78e128ddffad66207847c78dd162833f75b63bc
+          path: prior
+          persist-credentials: false
+      - name: Validate source and adapter controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=qualification/native_path_r111/native_path_r111.py
+          old=prior/qualification/debug_observer_r110/debug_r110.py
+          d=harness/qualification/federated_mesh_census
+          test "$(git hash-object "$p")" = da9d159a54fcf563f9f4f4395eb049850ec71d2b
+          test "$(git hash-object "$old")" = a35dcf347d17dee7e797bbda92542f92d0db0896
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C prior rev-parse HEAD)" = d78e128ddffad66207847c78dd162833f75b63bc
+          python3 "$p" selftest
+          python3 "$old" augment "$d"
+          python3 "$p" augment "$d"
+          python3 -m py_compile "$d/debug_startup.py" "$d/guest_debug_script.py" "$d/native_path_r111.py"
+          python3 "$d/debug_startup.py" selftest
+          set +e
+          python3 "$p" augment "$d" > "$RUNNER_TEMP/second-adapter.txt" 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 1
+          grep -q 'source pin mismatch' "$RUNNER_TEMP/second-adapter.txt"
+  native-path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ['7590','3000']
+    env:
+      DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d78e128ddffad66207847c78dd162833f75b63bc
+          path: prior
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install existing public observation tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace llvm gdb-multiarch
+      - name: Verify and apply ephemeral observer adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/native_path_r111/native_path_r111.py
+          old=prior/qualification/debug_observer_r110/debug_r110.py
+          d=harness/qualification/federated_mesh_census
+          test "$(git hash-object "$p")" = da9d159a54fcf563f9f4f4395eb049850ec71d2b
+          test "$(git hash-object "$old")" = a35dcf347d17dee7e797bbda92542f92d0db0896
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C prior rev-parse HEAD)" = d78e128ddffad66207847c78dd162833f75b63bc
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          python3 "$old" augment "$d"
+          python3 "$p" augment "$d"
+      - name: Execute stock isolated debugger and post-parent observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/native-path-facts"
+          python3 harness/qualification/federated_mesh_census/debug_startup.py "$DEVICE" "$RUNNER_TEMP/native-path-facts/receipt.json" "$PWD/donor"
+          python3 qualification/native_path_r111/native_path_r111.py validate "$RUNNER_TEMP/native-path-facts/receipt.json"
+          sha256sum "$RUNNER_TEMP/native-path-facts/receipt.json"
+      - name: Retain bounded fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-path-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/native-path-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  domain-static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ['7590','3000']
+    env:
+      DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install public static-analysis tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils llvm
+      - name: Analyze bounded pinned original domain functions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/native_path_r111/native_path_r111.py
+          test "$(git hash-object "$p")" = da9d159a54fcf563f9f4f4395eb049850ec71d2b
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          mkdir -p "$RUNNER_TEMP/domain-facts"
+          PYTHONPATH="$PWD/harness/qualification/federated_mesh_census" python3 "$p" domain "$DEVICE" "$RUNNER_TEMP/domain-facts/receipt.json" "$PWD/donor"
+          python3 - "$RUNNER_TEMP/domain-facts/receipt.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          assert r["stockImageUnchanged"] is True and r["selectedComponentsUnchanged"] is True
+          assert r["nativeMeshVerified"] is False and r["vendorExecuted"] is False
+          print("Observed domain functions:",sum(x["status"]=="DISASSEMBLED" for x in r["functions"]),"of",len(r["functions"]))
+          PY
+          sha256sum "$RUNNER_TEMP/domain-facts/receipt.json"
+      - name: Retain bounded fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: domain-static-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/domain-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
