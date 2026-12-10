@@ -1,0 +1,72 @@
+name: ARM64 IRQ nexus corrective replay R36
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-irq-nexus-replay-r36.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  irq-nexus-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact failed source archive and original inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15848985362 failed.zip
+          fetch 15813826137 gdsc.zip
+          fetch 15844734050 ns.zip
+          echo 'c14f77feddf38df53fb9fea8e0b022879f1991fc91b2bb6b1f9b3760f7c69cd3  failed.zip' | sha256sum -c
+          echo '168e17aec9f827a4662959f97780555e0ff569be75bd47be9a90633e4b831692  gdsc.zip' | sha256sum -c
+          echo '89eadfe5d6616eb3e64fa2d09e5140f578d624f0af5f762c5b97733c9d71959d  ns.zip' | sha256sum -c
+          unzip -q failed.zip -d out
+          unzip -q gdsc.zip composed.dtb vendor-probe.py -d out
+          unzip -q ns.zip namespaces-r35.json -d out
+          echo '11ddf98a98eb4b75a4257a850e98d720fb3ec95e8e9ff4cd75ccb5d496e9756f  out/irq-r36.py' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          cp out/irq-r36.py out/irq-r36-first.py
+      - name: Apply exact locally qualified corrective edits and replay
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/irq-r36.py');s=p.read_text();edits=[
+          ('parent_fwspec.param[0] = 0','parent_fwspec.param[0]    = 0'),
+          ("need(enabled(t) and 'interrupt-controller' in dt[t],'non-controller or disabled route')","need(enabled(t) and ('interrupt-controller' in dt[t] or 'interrupt-map' in dt[t]),'non-controller/nexus or disabled route '+p+' -> '+t)"),
+          ("return {'kind':'PCI_CONTROLLER_LOCAL_SPECIFIER','local':v[0],'runtime_translation':'UNQUALIFIED'}","need('interrupt-controller' not in dt[t] and 'interrupt-map' in dt[t],'PCI is a nexus')\n        return {'kind':'PCI_NEXUS_SPECIFIER','local':v[0],'runtime_translation':'UNQUALIFIED'}"),
+          ("# The pinned generic OF parser stops at interrupt-controller. Treat PCI\n# map destinations as advertised reservations, not proven driver routing.","# The pinned generic OF parser stops at terminal controllers, but the\n# PCI node is a nexus. Resolve its masked source routes; retain runtime UNKNOWN."),
+          ("count=collections.Counter(r['kind'] for r in rows)","for r in rows:\n    if r['kind']!='PCI_NEXUS_SPECIFIER':continue\n    p=r['controller'];ac=one(p,'#address-cells');mask=ints(p,'interrupt-map-mask')\n    address=ints(r['node'],'reg')[:ac];need(len(address)==ac,'nexus child address')\n    key=[a&b for a,b in zip(address+r['cells'],mask)]\n    hits=[m for m in advertised if m['node']==p and m['masked_child_key']==key]\n    need(len(hits)==1,'nexus route match');r['source_resolved_parent_spi']=hits[0]['spi']\ncount=collections.Counter(r['kind'] for r in rows)")]
+          for a,b in edits:
+              if s.count(a)!=1:raise ValueError(a)
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
+          echo 'f5260a212796d6b124f9519222ca27ed6fdb0acb70afa15f00b3746ead6cb5dd  out/irq-r36.py' | sha256sum -c
+          python3 out/irq-r36.py
+          echo '6f985bbba1b3fcdf8477f7ec31e6eea1cea5ca5f232c6c0dc09eb54d1b42d105  out/irq-r36.json' | sha256sum -c
+          cp out/irq-r36.json out/normal.json
+          python3 -O out/irq-r36.py
+          cmp out/normal.json out/irq-r36.json
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('out');x=json.loads((p/'irq-r36.json').read_text())
+          routes=[r['source_resolved_parent_spi'] for r in x['records'] if r['kind']=='PCI_NEXUS_SPECIFIER']
+          assert sorted(routes)==[140,149,150,151,152]
+          assert len(x['known_pool_exclusions'])==20 and len(x['not_yet_qualified'])==44
+          print(json.dumps({'referenced_terminal_controllers':12,'referenced_nexuses':1,'resolved_pci_source_spis':routes,'known_exclusions':20,'runtime':'UNQUALIFIED'}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-irq-nexus-replay-r36
+          path: |
+            out/irq-r36*.py
+            out/irq-r36.json
+          retention-days: 7
+          if-no-files-found: error
