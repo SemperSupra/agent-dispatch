@@ -11,13 +11,7 @@ import time
 DEVICE = "fixture-tablet"
 
 
-def observed(objects, inventory, expected):
-    if not isinstance(objects, list) or not isinstance(inventory, str):
-        raise ValueError("unexpected inventory response")
-    ids = sum(isinstance(item, dict) and item.get("name") == DEVICE for item in objects)
-    tablets = inventory.casefold().count("qemu usb tablet")
-    return ids == expected and tablets == expected
-
+from inventory import observed
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
