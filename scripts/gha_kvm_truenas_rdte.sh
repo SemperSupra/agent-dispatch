@@ -989,6 +989,8 @@ PY
 
     COMPUTE_OUT="$STATE_DIR/compute-vm-v1.json"
     V1_CLIENT_STDERR="$V1_DIR/client.stderr.log"
+    # CirrOS can wait 180 seconds for DHCP before running NoCloud user data.
+    # The disposable VM has no NIC, so allow that wait plus boot time.
     (
       cd "$REPO_ROOT"
       python3 -m scripts.truenas_compute_vm_v1_probe \
@@ -1002,7 +1004,7 @@ PY
         --host 127.0.0.1 --port "$MIDDLEWARE_PORT" \
         "${MIDDLEWARE_TLS_ARG[@]}" \
         --password-file "$PASSWORD_FILE" \
-        --out "$COMPUTE_OUT" --timeout 8 --job-timeout 600 --guest-timeout 180 --apply
+        --out "$COMPUTE_OUT" --timeout 8 --job-timeout 600 --guest-timeout 300 --apply
     ) >/dev/null 2>"$V1_CLIENT_STDERR" || true
     if [[ ! -f "$COMPUTE_OUT" ]]; then
       V1_CLIENT_ERROR="$(tail -c 2000 "$V1_CLIENT_STDERR" 2>/dev/null | tr '\n\r' '  ' || true)"
