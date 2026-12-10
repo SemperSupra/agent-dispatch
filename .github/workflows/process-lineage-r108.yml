@@ -1,0 +1,98 @@
+name: Process lineage observation for pinned runtime harness
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/process-lineage-r108.yml'
+      - 'qualification/process_lineage_r108/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: process-lineage-r108-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  observer-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - name: Pin inputs and execute structural and real fork controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends strace
+          p=qualification/process_lineage_r108/lineage_screen.py
+          test "$(git hash-object "$p")" = fefe1c3b2954c70c49dc629390431e9d5954ca4c
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git hash-object harness/qualification/federated_mesh_census/lineage_witness.py)" = "$(git -C harness rev-parse HEAD:qualification/federated_mesh_census/lineage_witness.py)"
+          python3 "$p" selftest
+          PYTHONPATH="$PWD/harness/qualification/federated_mesh_census" python3 "$p" live-control
+  native-observation:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: ['7590', '3000']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install existing public observation tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace
+      - name: Verify source pins and add observer-only ephemeral adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/process_lineage_r108/lineage_screen.py
+          test "$(git hash-object "$p")" = fefe1c3b2954c70c49dc629390431e9d5954ca4c
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          python3 "$p" selftest
+          python3 "$p" augment harness/qualification/federated_mesh_census/provider_probe.py
+          git -C harness diff --stat
+      - name: Execute stock isolated runtime and validate fact-only receipt
+        shell: bash
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/lineage-facts"
+          python3 harness/qualification/federated_mesh_census/provider_probe.py "$DEVICE" "$RUNNER_TEMP/lineage-facts/receipt.json" "$PWD/donor" shm-liveness
+          python3 qualification/process_lineage_r108/lineage_screen.py validate "$RUNNER_TEMP/lineage-facts/receipt.json"
+          sha256sum "$RUNNER_TEMP/lineage-facts/receipt.json"
+      - name: Retain only bounded fact receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: process-lineage-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/lineage-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
