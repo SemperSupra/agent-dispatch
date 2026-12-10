@@ -153,7 +153,8 @@ def wait_for_stage(proc, serial, stage):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         text = serial.read_text(errors="replace")
-        rows = records(text)
+        complete = text if text.endswith("\n") else text[:text.rfind("\n") + 1]
+        rows = records(complete)
         if len(rows) == stage + 1:
             return rows[-1]
         if len(rows) > stage + 1:
