@@ -20,6 +20,22 @@ finish() {
     poweroff -f
     while :; do sleep 1; done
 }
+# Narrow, ordinary storage fixture: an enumerated but unready disk is not absent.
+sample_state() {
+    case "$1:$2:$3" in
+        0:0:0) echo empty;;
+        1:1:1) echo ready;;
+        0:1:0|1:0:0|1:0:1|1:1:0) echo pending;;
+        *) echo unexpected;;
+    esac
+}
+absence_state() {
+    case "$1" in
+        0) echo absent;;
+        1) echo incomplete;;
+        *) echo error;;
+    esac
+}
 mount -t proc proc /proc || finish 'VHE_USB_STORAGE result=error stage=proc'
 mount -t sysfs sysfs /sys || finish 'VHE_USB_STORAGE result=error stage=sysfs'
 while IFS= read -r module; do
@@ -31,7 +47,14 @@ for h in /sys/bus/usb/devices/usb*; do
     [ -d "$h" ] && hubs=$((hubs + 1))
 done
 [ "$hubs" -gt 0 ] || finish 'VHE_USB_STORAGE result=error stage=controller'
+seen_presence=0
 for attempt in $(seq 1 15); do
+    storage_count=0
+    for interface in /sys/bus/usb/devices/*/bInterfaceClass; do
+        [ -f "$interface" ] || continue
+        class=$(cat "$interface") || finish 'VHE_USB_STORAGE result=error stage=interface'
+        [ "$class" = 08 ] && storage_count=$((storage_count + 1))
+    done
     count=0
     disk=''
     for p in /sys/class/block/sd*; do
@@ -40,8 +63,17 @@ for attempt in $(seq 1 15); do
         count=$((count + 1))
         disk="${p##*/}"
     done
-    [ "$count" -le 1 ] || finish 'VHE_USB_STORAGE result=error stage=unexpected_disks'
+    node_ready=0
     if [ "$count" -eq 1 ] && [ -b "/dev/$disk" ]; then
+        node_ready=1
+    fi
+    state=$(sample_state "$count" "$storage_count" "$node_ready")
+    case "$state" in
+        empty) ;;
+        pending|ready) seen_presence=1;;
+        *) finish 'VHE_USB_STORAGE result=error stage=unexpected_inventory';;
+    esac
+    if [ "$state" = ready ]; then
         path=$(readlink -f "/sys/class/block/$disk/device") || finish 'VHE_USB_STORAGE result=error stage=path'
         case "$path" in
             */usb[0-9]*/*) ;;
@@ -51,11 +83,11 @@ for attempt in $(seq 1 15); do
         ro=$(cat "/sys/class/block/$disk/ro") || finish 'VHE_USB_STORAGE result=error stage=ro'
         checksum=$(sha256sum "/dev/$disk") || finish 'VHE_USB_STORAGE result=error stage=read'
         checksum="${checksum%% *}"
-        finish "VHE_USB_STORAGE result=present disk=$disk sectors=$sectors ro=$ro sha256=$checksum path=$path hubs=$hubs"
+        finish "VHE_USB_STORAGE result=present disk=$disk sectors=$sectors ro=$ro sha256=$checksum path=$path hubs=$hubs interfaces=$storage_count"
     fi
     sleep 1
 done
-finish "VHE_USB_STORAGE result=absent hubs=$hubs observations=15"
+finish "VHE_USB_STORAGE result=$(absence_state "$seen_presence") hubs=$hubs observations=15 seen_presence=$seen_presence"
 """
 
 
@@ -130,13 +162,35 @@ def build_initramfs(root, release, output):
     return provenance
 
 
-def verdict(report, expected):
-    if expected is None:
-        return report.get("result") == "absent" and report.get("observations") == "15"
-    return (report.get("result") == "present" and report.get("sectors") == "2048"
-            and report.get("sha256") == expected and "/usb" in report.get("path", "")
-            and report.get("ro") in ("0", "1"))
+def parse_report(text):
+    matches = re.findall(r"^VHE_USB_STORAGE ([^\r\n]+)", text, re.MULTILINE)
+    if len(matches) != 1:
+        return {}, len(matches)
+    pairs = [field.split("=", 1) for field in matches[0].split()]
+    if any(len(pair) != 2 or not pair[0] or not pair[1] for pair in pairs):
+        return {}, len(matches)
+    report = dict(pairs)
+    if len(report) != len(pairs):
+        return {}, len(matches)
+    return report, len(matches)
 
+
+def verdict(report, expected):
+    if not isinstance(report, dict) or not all(isinstance(v, str) for v in report.values()):
+        return False
+    if re.fullmatch(r"[1-9][0-9]{0,2}", report.get("hubs", "")) is None:
+        return False
+    if expected is None:
+        return (set(report) == {"result", "hubs", "observations", "seen_presence"}
+                and report["result"] == "absent" and report["observations"] == "15"
+                and report["seen_presence"] == "0")
+    return (set(report) == {"result", "disk", "sectors", "ro", "sha256", "path", "hubs", "interfaces"}
+            and report["result"] == "present" and report["sectors"] == "2048"
+            and report["sha256"] == expected
+            and re.fullmatch(r"sd[a-z]+", report["disk"]) is not None
+            and re.fullmatch(r"/sys/devices/[^\s]+/usb[0-9]+/[0-9]+-[0-9]+(?:\.[0-9]+)*/[^\s]+",
+                             report["path"]) is not None
+            and report["ro"] == "1" and report["interfaces"] == "1")
 
 def run_case(case, kernel, initrd, output):
     name, payload = case
@@ -162,15 +216,12 @@ def run_case(case, kernel, initrd, output):
             except subprocess.TimeoutExpired:
                 code = None
         text = (output / (name + ".serial.log")).read_text(errors="replace")
-        matches = re.findall(r"^VHE_USB_STORAGE ([^\r\n]+)", text, re.MULTILINE)
-        report = dict(field.split("=", 1) for field in matches[0].split()
-                      if "=" in field) if len(matches) == 1 else {}
+        report, report_count = parse_report(text)
         unchanged = image.read_bytes() == payload if payload is not None else None
-        ok = (code == 0 and len(matches) == 1 and
-              report.get("hubs", "").isdigit() and int(report["hubs"]) > 0
-              and verdict(report, expected) and unchanged is not False)
+        ok = (code == 0 and report_count == 1 and verdict(report, expected)
+              and unchanged is not False)
         result = {"case": name, "status": "PASS" if ok else "FAIL",
-                  "exit_code": code, "report": report, "report_count": len(matches),
+                  "exit_code": code, "report": report, "report_count": report_count,
                   "expected_sha256": expected, "media_unchanged": unchanged,
                   "argv": argv}
         (output / (name + ".json")).write_text(json.dumps(result, indent=2) + "\n")
