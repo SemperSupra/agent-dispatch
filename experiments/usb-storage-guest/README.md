@@ -41,3 +41,23 @@ The package versions are recorded, not claimed bitwise-reproducible across
 future package updates.
 
 Reference: https://www.qemu.org/docs/master/system/devices/usb.html
+
+## Driver-readiness comparison
+
+The readiness experiment compares two disposable guests using the same stock
+virtual USB storage device and original synthetic media. In the first guest,
+the loadable storage driver is not loaded during the 15-sample observation
+window. In the second, it is loaded after two observed pending samples.
+The first must report incomplete rather than absent; the second must
+subsequently report a ready USB block device and the expected media digest.
+Both cases must terminate normally with unchanged backing bytes.
+
+```sh
+python3 experiments/usb-storage-guest/test_readiness.py
+python3 -O experiments/usb-storage-guest/test_readiness.py
+python3 experiments/usb-storage-guest/readiness.py --kernel /path/to/readable/vmlinuz --release KERNEL_RELEASE --out readiness-evidence
+```
+
+This comparison requires a loadable usb-storage module. It retains actual
+per-sample counts, module provenance and the final guest report. It does not
+test hotplug, a physical device, write denial, USB/IP or product integration.
