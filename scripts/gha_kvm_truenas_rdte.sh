@@ -19,10 +19,12 @@ MIN_HOST_FREE_KIB=$((28 * 1024 * 1024))
 
 usage() {
   echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
+  echo "  --cre-qmp  record peer-bound QMP startup and retirement for both boot phases"
 }
 
 OUT=""
 STATE_DIR=""
+CRE_QMP=false
 RUNG="t0"
 COMPUTE_FIXTURE="none"
 T6_PRODUCT="litellm"
@@ -50,6 +52,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --state-dir) STATE_DIR="$2"; shift 2 ;;
+    --cre-qmp) CRE_QMP=true; shift ;;
     --target-version) TARGET_VERSION="$2"; shift 2 ;;
     --rung) RUNG="$2"; shift 2 ;;
     --compute-fixture) COMPUTE_FIXTURE="$2"; shift 2 ;;
@@ -181,6 +184,9 @@ OUT="$(realpath -m "$OUT")"
 [[ "$OUT" != "$STATE_DIR/"* ]] || { echo "receipt must be outside disposable state" >&2; exit 2; }
 
 QEMU_PID=""
+CRE_SESSION=""
+CRE_PHASE=""
+CRE_RETIRE_ATTEMPTED=false
 OBSERVED_ISO_SHA=""
 EXPECTED_ISO_SHA=""
 GRUB_PATH=""
@@ -197,19 +203,64 @@ APP_RESULT_JSON=""
 LIFECYCLE_RESULT_JSON=""
 FOUNDRY_RESULT_JSON=""
 SESSION_RESULT_JSON=""
+
+start_qemu() {
+  local phase="$1"
+  shift
+  if [[ "$CRE_QMP" == "true" ]]; then
+    CRE_PHASE="$phase"
+    CRE_RETIRE_ATTEMPTED=false
+    CRE_SESSION="$(sudo -n mktemp -d -- "$STATE_DIR/cre-${phase}.XXXXXX")" || return 1
+    sudo -n qemu-system-x86_64 "$@" \
+      -qmp "unix:$CRE_SESSION/qmp.sock,server=on,wait=off" \
+      -daemonize -pidfile "$CRE_SESSION/qemu.pid" || return 1
+    QEMU_PID="$(sudo -n cat "$CRE_SESSION/qemu.pid")" || return 1
+    sudo -n python3 "$SCRIPT_DIR/cre_qmp_witness.py" observe "$CRE_SESSION" \
+      >"$OUT.cre/$phase-start.json"
+  else
+    sudo -n qemu-system-x86_64 "$@" -daemonize -pidfile "$STATE_DIR/qemu.pid" || return 1
+    QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
+  fi
+}
+
+retire_cre_qemu() {
+  [[ -n "$CRE_SESSION" && "$CRE_RETIRE_ATTEMPTED" == "false" ]] || return 1
+  CRE_RETIRE_ATTEMPTED=true
+  sudo -n python3 "$SCRIPT_DIR/cre_qmp_witness.py" retire "$CRE_SESSION" \
+    >"$OUT.cre/$CRE_PHASE-retire.json" || return 1
+  sudo -n rm -f -- "$CRE_SESSION/incarnation.json" "$CRE_SESSION/qemu.pid" || return 1
+  sudo -n rmdir -- "$CRE_SESSION" || return 1
+  CRE_SESSION=""
+  QEMU_PID=""
+}
+
 cleanup() {
   set +e
-  if [[ -n "$QEMU_PID" ]]; then
+  if [[ -n "$CRE_SESSION" ]]; then
+    retire_cre_qemu || return 1
+  elif [[ -n "$QEMU_PID" ]]; then
     sudo -n kill "$QEMU_PID" >/dev/null 2>&1 || true
     sleep 1
     sudo -n kill -9 "$QEMU_PID" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$STATE_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 write_receipt() {
   local classification="$1" oracle="$2" phase="$3" detail="$4"
+  local retirement_failed=false
+  if [[ -n "$CRE_SESSION" ]] && ! retire_cre_qemu; then
+    retirement_failed=true
+    if [[ "$oracle" == "true" ]]; then
+      classification=HARNESS_FAILURE
+      oracle=false
+      phase=cre-retirement
+    fi
+    detail+=". CRE could not verify QEMU retirement"
+  fi
   local serial_tail=""
   if [[ -f "$STATE_DIR/serial.log" ]]; then
     serial_tail="$(tail -n 120 "$STATE_DIR/serial.log" | tr -d '\000' | sed -E 's/[^[:print:]\t]//g' | tail -c 16000)"
@@ -348,6 +399,7 @@ payload = {
 }
 pathlib.Path(os.environ["R_OUT"]).write_text(json.dumps(payload, indent=2, sort_keys=True)+"\n", encoding="utf-8")
 PY
+  [[ "$retirement_failed" == "false" ]]
 }
 
 fail_evidence() {
@@ -452,6 +504,10 @@ fi
 for cmd in curl sha256sum qemu-img qemu-system-x86_64 xorriso python3; do
   command -v "$cmd" >/dev/null 2>&1 || fail_evidence ENVIRONMENT_FAILURE preflight "missing prerequisite: $cmd"
 done
+if [[ "$CRE_QMP" == "true" ]]; then
+  [[ -f "$SCRIPT_DIR/cre_qmp_witness.py" ]] || fail_evidence HARNESS_FAILURE preflight "missing CRE QMP witness"
+  mkdir -m 700 -- "$OUT.cre" || fail_evidence HARNESS_FAILURE preflight "CRE receipt directory is unavailable"
+fi
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || fail_evidence ENVIRONMENT_FAILURE preflight "requires Linux x86_64"
 [[ -e /dev/kvm ]] || fail_evidence ENVIRONMENT_FAILURE preflight "/dev/kvm absent"
 sudo -n test -r /dev/kvm && sudo -n test -w /dev/kvm || fail_evidence ENVIRONMENT_FAILURE preflight "passwordless sudo KVM boundary unavailable"
@@ -577,16 +633,14 @@ s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
 PY
 )"
 : >"$STATE_DIR/serial.log"
-sudo -n qemu-system-x86_64 \
+start_qemu installer \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=virtio,format=qcow2" \
   -cdrom "$SERIAL_ISO" -boot order=d \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$RPC_PORT-:$INSTALLER_RPC_GUEST_PORT" -device "virtio-net-pci,netdev=net0,mac=$NIC_MAC,addr=0x3" \
   -display none -monitor none \
-  -serial "file:$STATE_DIR/serial.log" \
-  -daemonize -pidfile "$STATE_DIR/qemu.pid" ||
+  -serial "file:$STATE_DIR/serial.log" ||
   fail_evidence ENVIRONMENT_FAILURE boot "QEMU could not start TrueNAS guest"
-QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
 
 T0_OBSERVED="false"
 RPC_HOSTFWD_ACCEPTED="false"
@@ -663,7 +717,9 @@ PY
 
 # The installer exports boot-pool before returning from install(). Terminate the
 # disposable installer VM only after that completed response, then boot the same disk.
-if [[ -n "$QEMU_PID" ]]; then
+if [[ "$CRE_QMP" == "true" ]]; then
+  retire_cre_qemu || fail_evidence HARNESS_FAILURE cre-installer-retirement "installer VM retirement could not be verified"
+elif [[ -n "$QEMU_PID" ]]; then
   sudo -n kill "$QEMU_PID" >/dev/null 2>&1 || true
   for _ in $(seq 1 40); do
     sudo -n kill -0 "$QEMU_PID" >/dev/null 2>&1 || break
@@ -744,7 +800,7 @@ PY
   FOLIORELAY_HOSTFWD=",hostfwd=tcp:127.0.0.1:${FOLIORELAY_CONTROL_HOST_PORT}-:18443,hostfwd=tcp:127.0.0.1:${FOLIORELAY_IPP_HOST_PORT}-:8634,hostfwd=tcp:127.0.0.1:${FOLIORELAY_OBSERVER_HOST_PORT}-:18081"
 fi
 : >"$STATE_DIR/serial.log"
-sudo -n qemu-system-x86_64 \
+start_qemu appliance \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=none,id=rdteboot,format=qcow2" \
   -device "virtio-blk-pci,drive=rdteboot,id=rdte-boot,addr=0x4,bootindex=1" \
@@ -753,10 +809,8 @@ sudo -n qemu-system-x86_64 \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$HTTP_PORT-:80,hostfwd=tcp:127.0.0.1:$HTTPS_PORT-:443${LITELLM_HOSTFWD}${GARM_HOSTFWD}${FOLIORELAY_HOSTFWD}${MINECRAFT_HOSTFWD}" \
   -device "virtio-net-pci,netdev=net0,mac=$NIC_MAC,addr=0x3" \
   -display none -monitor none \
-  -serial "file:$STATE_DIR/serial.log" \
-  -daemonize -pidfile "$STATE_DIR/qemu.pid" ||
+  -serial "file:$STATE_DIR/serial.log" ||
   fail_evidence ENVIRONMENT_FAILURE installed-boot "QEMU could not start installed TrueNAS guest"
-QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
 
 MIDDLEWARE_OUT="$STATE_DIR/middleware-health.json"
 MIDDLEWARE_OK="false"

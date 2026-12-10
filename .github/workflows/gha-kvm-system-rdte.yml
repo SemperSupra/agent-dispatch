@@ -77,6 +77,11 @@ on:
           - container-c0
           - vm-v0
           - vm-v1
+      cre_qmp:
+        description: "Capture owned CRE QMP startup and retirement for the TrueNAS guest"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -867,6 +872,9 @@ jobs:
           if [[ "${{ needs.changes.outputs.truenas_native_backend_region }}" == "true" ]]; then
             args+=(--vanilla-backend-region)
           fi
+          if [[ "${{ inputs.cre_qmp }}" == "true" || ( "${{ needs.changes.outputs.truenas_rung }}" == "t6" && "${{ needs.changes.outputs.truenas_t6_product }}" == garm* ) ]]; then
+            args+=(--cre-qmp)
+          fi
           bash scripts/gha_kvm_truenas_rdte.sh "${args[@]}"
           python3 -m json.tool "$RUNNER_TEMP/gha-kvm-system-rdte/truenas-receipt.json"
           # A green job is not a Minecraft product pass without full guest evidence.
@@ -922,6 +930,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gha-kvm-truenas-${{ needs.changes.outputs.truenas_version }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gha-kvm-system-rdte/truenas-receipt.json
+          path: |
+            ${{ runner.temp }}/gha-kvm-system-rdte/truenas-receipt.json
+            ${{ runner.temp }}/gha-kvm-system-rdte/truenas-receipt.json.cre/*.json
           if-no-files-found: error
           retention-days: 7
