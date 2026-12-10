@@ -1,4 +1,4 @@
-name: Stock virtual USB storage guest
+name: Stock virtual USB storage readiness
 on:
   pull_request:
     paths:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   guest-storage:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/usb-storage-observation-20261210'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/usb-storage-readiness-20261210'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -29,6 +29,9 @@ jobs:
           set -euo pipefail
           python3 experiments/usb-storage-guest/test_fixture.py 2>&1 | tee storage-evidence/offline-tests.txt
           python3 -O experiments/usb-storage-guest/test_fixture.py 2>&1 | tee storage-evidence/offline-tests-optimized.txt
+          sha256sum experiments/usb-storage-guest/readiness.py experiments/usb-storage-guest/test_readiness.py > storage-evidence/readiness-source.sha256
+          python3 experiments/usb-storage-guest/test_readiness.py 2>&1 | tee storage-evidence/readiness-tests.txt
+          python3 -O experiments/usb-storage-guest/test_readiness.py 2>&1 | tee storage-evidence/readiness-tests-optimized.txt
       - name: Install ordinary public distribution runtime
         run: |
           set -euo pipefail
@@ -41,10 +44,10 @@ jobs:
           test -d "/lib/modules/$release"
           sudo install -m 0644 "/boot/$kernel" "$RUNNER_TEMP/vhe-kernel"
           printf '%s\n' "$release" > storage-evidence/kernel-release.txt
-      - name: Exercise guest storage read and absence controls
+      - name: Compare ordinary USB driver readiness
         run: |
           set -euo pipefail
-          python3 experiments/usb-storage-guest/run.py --kernel "$RUNNER_TEMP/vhe-kernel" --release "$(cat storage-evidence/kernel-release.txt)" --out storage-evidence
+          python3 experiments/usb-storage-guest/readiness.py --kernel "$RUNNER_TEMP/vhe-kernel" --release "$(cat storage-evidence/kernel-release.txt)" --out storage-evidence
       - name: Hash evidence
         if: always()
         run: |
@@ -55,7 +58,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: stock-virtual-usb-storage-guest
+          name: stock-virtual-usb-storage-readiness
           path: storage-evidence/
           retention-days: 7
           if-no-files-found: warn
