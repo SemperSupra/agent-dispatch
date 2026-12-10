@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   guest-storage:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/usb-storage-guest-20261210'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/usb-storage-observation-20261210'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -23,6 +23,12 @@ jobs:
           git rev-parse HEAD > storage-evidence/source.txt
           sha256sum experiments/usb-storage-guest/run.py > storage-evidence/source.sha256
           python3 -m py_compile experiments/usb-storage-guest/run.py
+          sha256sum experiments/usb-storage-guest/test_fixture.py > storage-evidence/tests.sha256
+      - name: Run deterministic fixture regressions
+        run: |
+          set -euo pipefail
+          python3 experiments/usb-storage-guest/test_fixture.py 2>&1 | tee storage-evidence/offline-tests.txt
+          python3 -O experiments/usb-storage-guest/test_fixture.py 2>&1 | tee storage-evidence/offline-tests-optimized.txt
       - name: Install ordinary public distribution runtime
         run: |
           set -euo pipefail
