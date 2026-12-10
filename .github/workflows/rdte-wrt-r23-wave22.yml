@@ -1,0 +1,107 @@
+name: RDTE WRT R23 independent ARM initializer and compiled host caller integration
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave22/**'
+      - '.github/workflows/rdte-wrt-r23-wave22.yml'
+permissions:
+  contents: read
+jobs:
+  w8964-driver-source-slice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b51acd06be037c6e376b9832508fcb717be8b69a
+          path: historical-bbp
+          sparse-checkout: qualification/cre_wrt_r21/f3/hostcmd-bbp.S
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated ARM qualification tools
+        run: |
+          set -euo pipefail
+          command -v clang
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends lld
+          fi
+          command -v ld.lld
+          clang --version
+          ld.lld --version
+          python3 -m venv "$RUNNER_TEMP/r23-w22"
+          "$RUNNER_TEMP/r23-w22/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute actual compiled driver source slice against own ARM candidate
+        run: |
+          set -euo pipefail
+          timeout 240 "$RUNNER_TEMP/r23-w22/bin/python" qualification/cre_wrt_r23_wave22/driver_slice.py
+          sha256sum out-driver-slice/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave22-driver-source-slice
+          path: |
+            out-driver-slice/receipt.json
+            out-driver-slice/build/*.elf
+            out-driver-slice/build/*.bin
+          retention-days: 7
+          if-no-files-found: warn
+  sd8887-arm-region:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c64f6938dd41b7e3b9e89642ba5eb4155e4b47b0
+          path: historical-qemu
+          sparse-checkout: qualification/cre_wrt_r23_wave18/sd8887_qemu.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dbf2532e6142b7670a9b1229fc409d99f6ed2bbe
+          path: historical-sd8887
+          sparse-checkout: qualification/cre_wrt_r11/sd8887/segments.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9e3be5ea8280f8e4456da1e1fc719880e1e529db
+          path: historical-region
+          sparse-checkout: qualification/cre_wrt_r23_wave21/region_init.c
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated ARM qualification tools
+        run: |
+          set -euo pipefail
+          command -v clang
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends lld
+          fi
+          command -v ld.lld
+          clang --version
+          ld.lld --version
+          python3 -m venv "$RUNNER_TEMP/r23-w22"
+          "$RUNNER_TEMP/r23-w22/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Build ARM region primitive and execute descriptor-length differential
+        run: |
+          set -euo pipefail
+          timeout 480 "$RUNNER_TEMP/r23-w22/bin/python" qualification/cre_wrt_r23_wave22/region_arm.py
+          sha256sum out-region-arm/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave22-arm-region
+          path: |
+            out-region-arm/receipt.json
+            out-region-arm/build/*.elf
+            out-region-arm/build/*.bin
+          retention-days: 7
+          if-no-files-found: warn
