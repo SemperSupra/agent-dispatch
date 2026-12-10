@@ -1,0 +1,300 @@
+name: ARM accelerator witness A09 backend
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a09-backend.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Build exact-source opt-in Hexagon virt memory backend candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1 unzip
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('qemu/hw/hexagon/virt.c')
+          s=p.read_text()
+          old='    memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                           ms->ram_size, &error_fatal);\n    memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);'
+          new='    /* Only consume an explicitly supplied backend; retain the private DDR default. */\n    if (ms->memdev) {\n        g_assert(ms->ram);\n        memory_region_add_subregion(vms->sys, 0x0, ms->ram);\n    } else {\n        memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                               ms->ram_size, &error_fatal);\n        memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);\n    }'
+          if s.count(old)!=1:
+              raise RuntimeError('exact source anchor mismatch')
+          p.write_text(s.replace(old,new))
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/hexagon/virt.c > out/candidate.patch
+          sha256sum out/candidate.patch > out/patch-sha.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 1100 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/dsp-version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/dsp-executable-sha.txt
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o arm.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  arm.zip' | sha256sum -c
+          unzip -p arm.zip qemu-system-aarch64 > arm-cre
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  arm-cre' | sha256sum -c
+          chmod 755 arm-cre
+          ./arm-cre --version > out/arm-version.txt
+      - name: Paused cross-process address-space visibility DOE
+        run: |
+          set -euo pipefail
+          cat > out/visibility.py <<'PY'
+          import contextlib, hashlib, json, os, pathlib, random, socket, subprocess, tempfile, time
+          O=pathlib.Path('out').resolve()
+          ARM=pathlib.Path('arm-cre').resolve()
+          DSP=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          OFFSET=0x200000
+          SIZE=64*1024*1024
+          G=bytes.fromhex('a55a3cc3'*4)
+          Z=bytes(16)
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          @contextlib.contextmanager
+          def machine(td,label,side,backing,share):
+              exe,base,cpu=(ARM,0x40000000,'cortex-a57') if side=='arm' else (DSP,0,'v68')
+              qp=td/(side+'.qmp'); tp=td/(side+'.qt')
+              args=[str(exe),'-machine','virt'+(',memory-backend=ram' if backing else ''),'-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-qmp',f'unix:{qp},server=on,wait=off','-qtest',f'unix:{tp},server=on,wait=off']
+              if backing: args+=['-object',f'memory-backend-file,id=ram,size=64M,mem-path={backing},share={share}']
+              (O/(label+'.args.json')).write_text(json.dumps(args))
+              with (O/(label+'.stderr')).open('w') as err,(O/(label+'.jsonl')).open('w') as log:
+                  p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
+                  def rec(x): log.write(json.dumps(x)+'\n'); log.flush()
+                  try:
+                      for _ in range(250):
+                          if qp.exists() and tp.exists(): break
+                          need(p.poll() is None,'startup exit '+label); time.sleep(.025)
+                      with socket.socket(socket.AF_UNIX) as q,socket.socket(socket.AF_UNIX) as t:
+                          q.settimeout(4);t.settimeout(4);q.connect(str(qp));t.connect(str(tp));qf=q.makefile('rb');tf=t.makefile('rb')
+                          greet=json.loads(qf.readline()); need('QMP' in greet,'greeting'); rec({'qmp_greeting':greet})
+                          i=0
+                          def cmd(name,kwargs=None):
+                              nonlocal i
+                              i+=1; x={'execute':name,'id':i}
+                              if kwargs is not None: x['arguments']=kwargs
+                              q.sendall((json.dumps(x)+'\n').encode())
+                              while True:
+                                  r=json.loads(qf.readline())
+                                  if 'event' in r: rec({'event':r}); continue
+                                  rec({'tx':x,'rx':r});need(r.get('id')==i and 'return' in r and 'error' not in r,str(r));return r['return']
+                          def paused(): need(not cmd('query-status')['running'],'unpaused machine')
+                          def qt(x):
+                              paused();t.sendall((x+'\n').encode());r=tf.readline().decode().strip();rec({'qtest_tx':x,'qtest_rx':r});return r
+                          def wr(off,data):
+                              need(off in (0,16) and len(data)==16,'write aperture')
+                              need(qt(f'write {base+OFFSET+off:#x} 16 0x{data.hex()}')=='OK','write refused')
+                          def snap(name):
+                              paused();f=O/(label+'.'+name+'.bin')
+                              cmd('pmemsave',{'val':base+OFFSET,'size':32,'filename':str(f)})
+                              raw=f.read_bytes();need(len(raw)==32,'snapshot size')
+                              ans=qt(f'read {base+OFFSET:#x} 32')
+                              need(ans.startswith('OK 0x'),'QTest read refused '+ans)
+                              need(bytes.fromhex(ans[5:])==raw,'QMP/QTest disagreement')
+                              return raw
+                          cmd('qmp_capabilities');paused()
+                          mt=cmd('human-monitor-command',{'command-line':'info mtree'})
+                          (O/(label+'.mtree.txt')).write_text(mt)
+                          yield wr,snap
+                          cmd('quit')
+                      p.wait(timeout=5);need(p.returncode==0,'unclean exit')
+                  finally:
+                      if p.poll() is None: p.kill();p.wait(timeout=5)
+          def alloc(path):
+              with path.open('wb') as f: f.truncate(SIZE)
+              return path
+          def fileview(path):
+              with path.open('rb') as f: f.seek(OFFSET);return f.read(32)
+          rows=[]
+          for profile in ('same-shared','same-private','distinct-shared','no-dsp-backend'):
+              for seed in (17,71):
+                  for writer in ('arm','dsp'):
+                      key=f'{profile}-{seed}-{writer}'
+                      with tempfile.TemporaryDirectory(prefix='a09-') as td0:
+                          td=pathlib.Path(td0); a=alloc(td/'a.ram')
+                          d=alloc(td/'d.ram') if profile=='distinct-shared' else a if profile!='no-dsp-backend' else None
+                          share='off' if profile=='same-private' else 'on'
+                          data=random.Random(seed).randbytes(16)
+                          with machine(td,key+'-arm','arm',a,share) as arm,machine(td,key+'-dsp','dsp',d,share) as dsp:
+                              # Touch both private pages before the experiment, forcing COW.
+                              for side in (arm,dsp):
+                                  side[0](16,G)
+                                  side[0](0,Z)
+                              need(arm[1]('before')==dsp[1]('before')==Z+G,'baseline')
+                              by={'arm':arm,'dsp':dsp}
+                              other='dsp' if writer=='arm' else 'arm'
+                              by[writer][0](0,data)
+                              own=by[writer][1]('after');peer=by[other][1]('after')
+                              visible=profile=='same-shared'
+                              need(own==data+G,'writer readback/guard')
+                              need(peer==(data if visible else Z)+G,'peer visibility/guard')
+                              host_a=fileview(a);host_d=fileview(d) if d else None
+                              want_a=(data if visible or (writer=='arm' and share=='on') else Z)+(G if share=='on' else Z)
+                              need(host_a==want_a,'host file A')
+                              if d:
+                                  want_d=(data if visible or (profile=='distinct-shared' and writer=='dsp') else Z)+(G if share=='on' else Z)
+                                  need(host_d==want_d,'host file DSP')
+                              rows.append({'case':key,'profile':profile,'seed':seed,'writer':writer,'visible':visible,'writer_hex':own.hex(),'peer_hex':peer.hex(),'host_a':host_a.hex(),'host_d':host_d.hex() if host_d else None,'paused':True,'guards':True})
+                              (O/'visibility-results.json').write_text(json.dumps(rows,indent=2))
+          need(len(rows)==16 and sum(r['visible'] for r in rows)==4,'cohort')
+          print(json.dumps({'cases':len(rows),'shared_visible':sum(r['visible'] for r in rows),'isolated':sum(not r['visible'] for r in rows),'scope':'paused-address-space-only'}))
+          PY
+          python3 out/visibility.py
+      - name: Retain native evidence including first failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a09-native-backend
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  irq-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Recover exact IRQ admission semantics and board wiring
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path('qemu');out=pathlib.Path('out')
+          files={'cpu':'target/hexagon/cpu.c','interrupt':'target/hexagon/hex_interrupts.c','board':'hw/hexagon/virt.c','machine':'hw/core/machine.c'}
+          src={k:(p/v).read_text() for k,v in files.items()}
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          checks={
+              'eight_gpio_inputs':('cpu','qdev_init_gpio_in(DEVICE(cpu), hexagon_cpu_set_irq, 8)'),
+              'asserted_level_raises':('cpu','hex_raise_interrupts(env, 1 << irq, CPU_INTERRUPT_HARD)'),
+              'interrupt_check':('cpu','return hex_check_interrupts(env)'),
+              'qualified_gate':('interrupt','return syscfg_gie && !iad && ssr_ie && !ssr_ex && !imask;'),
+              'pending_cleared_on_accept':('interrupt','set_ipend_bit(env, int_num, 0)'),
+              'active_set_on_accept':('interrupt','set_iad_bit(env, int_num, 1)'),
+              'exception_vector':('interrupt','env->gpr[HEX_REG_PC] = evb | (cs->exception_index << 2)'),
+              'backend_size_gate':('machine','Machine memory size does not match the size of the memory backend'),
+              'core_consumes_backend':('machine','machine->ram = machine_consume_memdev(machine, machine->memdev)'),
+              'original_board_ddr':('board','memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram"')}
+          rows=[]
+          for name,(k,anchor) in checks.items():
+              hits=[n+1 for n,line in enumerate(src[k].splitlines()) if anchor in line]
+              need(bool(hits),'missing '+name);rows.append({'name':name,'file':files[k],'lines':hits,'anchor':anchor})
+          uart=src['board'].split('static void fdt_add_uart',1)[1].split('static void fdt_add_cpu_nodes',1)[0]
+          need('sysbus_mmio_map(s, 0, base)' in uart,'UART mapping')
+          need('sysbus_connect_irq' not in uart and 'qemu_fdt_setprop_cells(ms->fdt, nodename, "interrupts"' not in uart,'unexpected UART IRQ wiring; re-review')
+          hashes={v:hashlib.sha256((p/v).read_bytes()).hexdigest() for v in files.values()}
+          r={'source_sha':'4fc49f46dc95d4a27de2509e7fceb2931e91faeb','checks':rows,'sha256':hashes,'uart_irq_wiring':'not present in audited function','timer_admission':'UNQUALIFIED','guest_irq_delivery':'UNQUALIFIED','scope':'source only'}
+          (out/'source-results.json').write_text(json.dumps(r,indent=2))
+          print(json.dumps(r))
+          PY
+          git -C qemu grep -n -i -E 'timerlo|timerhi|timer_new|timer_mod|sysbus_connect_irq|qdev_connect_gpio_out' -- target/hexagon hw/hexagon > out/timer-irq-census.txt || test "$?" -eq 1
+          for p in target/hexagon/cpu.c target/hexagon/hex_interrupts.c hw/hexagon/virt.c hw/core/machine.c; do git -C qemu ls-tree HEAD "$p"; done > out/source-blobs.txt
+      - name: Retain source-only evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a09-irq-source
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  durable-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Real host process restart and durable fencing donor
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > out/fence.py <<'PY'
+          import fcntl,json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]);req=json.loads(sys.argv[2]);crash=sys.argv[3]
+          with (p.parent/'lock').open('a') as lock:
+              fcntl.flock(lock,fcntl.LOCK_EX)
+              state=json.loads(p.read_text()) if p.exists() else {'generation':0,'last':0,'effects':0,'receipts':{}}
+              def persist():
+                  tmp=p.parent/'candidate.json'
+                  with tmp.open('w') as f:
+                      json.dump(state,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+                  if crash=='before-rename':os._exit(77)
+                  os.replace(tmp,p)
+                  fd=os.open(p.parent,os.O_RDONLY|os.O_DIRECTORY)
+                  try: os.fsync(fd)
+                  finally: os.close(fd)
+                  if crash=='after-sync':os._exit(78)
+              if req['op']=='new':
+                  if req['generation']!=state['generation']+1: result='DENY_GENERATION'
+                  else:
+                      state['generation']=req['generation'];state['last']=0;state['receipts']={};persist();result='NEW'
+              elif req['generation']!=state['generation']:
+                  result='DENY_GENERATION'
+              elif str(req['sequence']) in state['receipts']:
+                  prior=state['receipts'][str(req['sequence'])]
+                  result='REPLAY' if prior==req['payload'] else 'DENY_CONFLICT'
+              elif req['sequence']!=state['last']+1:
+                  result='DENY_ORDER'
+              else:
+                  state['last']=req['sequence'];state['effects']+=req['payload'];state['receipts'][str(req['sequence'])]=req['payload'];persist();result='COMMIT'
+              print(json.dumps({'result':result,'state':state},sort_keys=True))
+          PY
+          cat > out/restart-doe.py <<'PY'
+          import json,pathlib,subprocess,sys,tempfile
+          out=pathlib.Path('out').resolve()
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          rows=[]
+          def new(g):return {'op':'new','generation':g}
+          def req(g,s,p):return {'op':'request','generation':g,'sequence':s,'payload':p}
+          for seed in (13,29,53):
+              with tempfile.TemporaryDirectory(prefix='fence-') as t:
+                  p=pathlib.Path(t)/'committed.json'
+                  def invoke(label,r,mode,code,verdict,expected):
+                      before=json.loads(p.read_text()) if p.exists() else None
+                      q=subprocess.run([sys.executable,str(out/'fence.py'),str(p),json.dumps(r),mode],capture_output=True,text=True,timeout=4)
+                      need(q.returncode==code,label+' exit '+q.stderr)
+                      observed=json.loads(p.read_text()) if p.exists() else None
+                      need(observed is not None and (observed['generation'],observed['last'],observed['effects'])==expected,label+' durable state')
+                      if code==0:need(json.loads(q.stdout)['result']==verdict,label+' verdict')
+                      if code==77 or verdict in ('DENY_GENERATION','DENY_CONFLICT','DENY_ORDER','REPLAY'):need(before==observed,label+' unexpected effect')
+                      rows.append({'seed':seed,'case':label,'request':r,'crash':mode,'exit':q.returncode,'response':q.stdout.strip(),'before':before,'durable':observed})
+                  invoke('new',new(1),'none',0,'NEW',(1,0,0))
+                  invoke('before-commit',req(1,1,seed),'before-rename',77,None,(1,0,0))
+                  invoke('retry-commit',req(1,1,seed),'none',0,'COMMIT',(1,1,seed))
+                  invoke('after-commit-before-ack',req(1,2,7),'after-sync',78,None,(1,2,seed+7))
+                  invoke('retry-ack',req(1,2,7),'none',0,'REPLAY',(1,2,seed+7))
+                  invoke('conflict',req(1,2,8),'none',0,'DENY_CONFLICT',(1,2,seed+7))
+                  invoke('future-sequence',req(1,4,8),'none',0,'DENY_ORDER',(1,2,seed+7))
+                  invoke('old-generation',new(1),'none',0,'DENY_GENERATION',(1,2,seed+7))
+                  invoke('reincarnate',new(2),'none',0,'NEW',(2,0,seed+7))
+                  invoke('stale-request',req(1,3,100),'none',0,'DENY_GENERATION',(2,0,seed+7))
+                  invoke('new-generation-sequence-reuse',req(2,1,5),'none',0,'COMMIT',(2,1,seed+12))
+                  (out/'restart-results.json').write_text(json.dumps(rows,indent=2))
+          need(len(rows)==33,'cohort')
+          print(json.dumps({'cases':len(rows),'process_crashes':sum(r['exit']!=0 for r in rows),'scope':'host filesystem process recovery donor; not DSP/guest or power-loss durability'}))
+          PY
+          python3 out/restart-doe.py
+      - name: Retain durable restart donor
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a09-durable-restart
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
