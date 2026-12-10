@@ -61,3 +61,26 @@ python3 experiments/usb-storage-guest/readiness.py --kernel /path/to/readable/vm
 This comparison requires a loadable usb-storage module. It retains actual
 per-sample counts, module provenance and the final guest report. It does not
 test hotplug, a physical device, write denial, USB/IP or product integration.
+
+## Guest-visible lifecycle comparison
+
+One disposable, networkless Linux guest begins with no USB storage attached.
+Two different original read-only synthetic 1 MiB media images are attached and
+removed sequentially at virtual XHCI port 1. The guest must report the sequence
+absent, readable A, absent, readable B, absent, with two empty samples per
+absence and the appropriate complete media digest per presence. The fixed
+local monitor checks the emulator's model removal events, using distinct
+fixture IDs. The guest must exit normally and both backing images must remain
+unchanged.
+
+```sh
+python3 experiments/usb-storage-guest/test_lifecycle.py
+python3 -O experiments/usb-storage-guest/test_lifecycle.py
+python3 experiments/usb-storage-guest/lifecycle.py --kernel /path/to/readable/vmlinuz --release KERNEL_RELEASE --out lifecycle-evidence
+```
+
+The experiment is restricted to its own disposable emulator and synthetic
+media. It does not expose a general control interface, use physical USB,
+test network transport, establish device identity across real systems, test
+write denial, or qualify product behavior or hardware. Guest observations
+and emulator removal events are distinct scopes, not hardware attestations.
