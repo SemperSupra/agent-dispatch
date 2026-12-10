@@ -1,0 +1,57 @@
+name: RDTE WRT R23 independent firmware lineage and startup frontiers
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave17/**'
+      - '.github/workflows/rdte-wrt-r23-wave17.yml'
+permissions:
+  contents: read
+jobs:
+  w8964-lineage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          timeout 240 python3 qualification/cre_wrt_r23_wave17/lineage.py
+          sha256sum out-w8964-lineage/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave17-w8964-lineage
+          path: out-w8964-lineage/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  sd8887-startup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dbf2532e6142b7670a9b1229fc409d99f6ed2bbe
+          path: historical-sd8887
+          sparse-checkout: qualification/cre_wrt_r11/sd8887/segments.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize isolated pinned analysis tools
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r23-w17"
+          "$RUNNER_TEMP/r23-w17/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4 capstone==5.0.3
+      - run: |
+          set -euo pipefail
+          timeout 220 "$RUNNER_TEMP/r23-w17/bin/python" qualification/cre_wrt_r23_wave17/sd8887_boundary.py
+          sha256sum out-sd8887-boundary/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave17-sd8887-boundary
+          path: out-sd8887-boundary/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
