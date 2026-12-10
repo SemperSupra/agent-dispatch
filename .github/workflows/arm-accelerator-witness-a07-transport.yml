@@ -1,0 +1,261 @@
+name: ARM accelerator witness A07 transport donors
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a07-transport.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  a06-raw-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Independently audit A06 raw guest state and transport transcript
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15853084969/zip" -o a06.zip
+          echo '0ceb6be01562d88ba98ed9b8868bced9df44de49f5445d83943186d887ff8cef  a06.zip' | sha256sum -c
+          cat > out/audit.py <<'PY'
+          import collections, json, pathlib, struct, zipfile, hashlib
+          def need(c,m):
+              if not c: raise ValueError(m)
+          def transcript(events):
+              pending={}; writes=[]; pairs=0; qtp=0
+              for e in events:
+                  k=e['vantage']; v=e['message']
+                  if k=='qmp-tx':
+                      need('qmp' not in pending,'overlapping QMP')
+                      pending['qmp']=v
+                  elif k=='qmp-rx' and 'id' in v:
+                      tx=pending.pop('qmp',None)
+                      need(tx is not None and tx['id']==v['id'] and 'return' in v and 'error' not in v,'unpaired QMP')
+                      pairs+=1
+                  elif k=='qtest-tx':
+                      need('qt' not in pending,'overlapping QTest')
+                      pending['qt']=v
+                  elif k=='qtest-rx':
+                      tx=pending.pop('qt',None)
+                      need(tx is not None and v=='OK','unpaired QTest')
+                      writes.append(tx); qtp+=1
+                  elif k=='qmp-rx':
+                      need('event' in v or 'QMP' in v,'unexpected QMP message')
+                  else: raise ValueError('unknown vantage')
+              # A quit may terminate the connection only after its successful reply.
+              need(not pending,'pending command')
+              return pairs,qtp,writes
+          with zipfile.ZipFile('a06.zip') as z:
+              need(z.testzip() is None,'ZIP CRC')
+              names=z.namelist(); need(len(names)==len(set(names)),'duplicate member')
+              def read(n): return z.read(n)
+              def words(n,count):
+                  b=read(n); need(len(b)==count*4,n+' length'); return list(struct.unpack('<'+'I'*count,b))
+              r=json.loads(read('results.json')); need(r['failures']==[],'producer failures')
+              rows={(v['pair'],v['case']):v for v in r['rows']}
+              need(len(rows)==len(r['rows'])==39,'unique case count')
+              total=collections.Counter(); ag=[0x5a5a5a5a]*6; dg=[0xa5a5a5a5]*6
+              qp=qt=0
+              for cpu in ('v68','v69','v73'):
+                  for epoch,corrupt in ((1,False),(2,False),(1,True)):
+                      p=f'{cpu}-epoch{epoch}-'+('corrupt' if corrupt else 'normal')
+                      ap=p+'-ap'; dsp=p+'-dsp'
+                      need(words(ap+'.initial.bin',20)==[0]*14+ag,'AP initial')
+                      need(words(dsp+'.initial.bin',16)==[0]*10+dg,'DSP initial')
+                      expected_writes={ap:[],dsp:[]}
+                      state=[0]*4
+                      table=[(epoch,1,9,23),(epoch,1,99,23),(3-epoch,2,7,5),(epoch,3,0xffffffff,2),(epoch,2,1,1),(epoch,4,100,21)]
+                      def encode(addr,ws):
+                          b=struct.pack('<'+'I'*len(ws),*ws); return f'write {addr:#x} {len(b)} 0x'+b.hex()
+                      for i,(ep,seq,a,b) in enumerate(table[:1] if corrupt else table):
+                          row=rows[p,i]; n=f'{i:02}'; rounds=row['rounds']
+                          need(len(rounds)==4 and all(isinstance(k,int) and 1<=k<=8 for k in rounds),'round bound')
+                          pub=words(ap+f'.{n}-publish-{rounds[0]-1}.bin',20)
+                          request=[1,ep,seq,a,b]
+                          need(pub[:5]==request and pub[5]==0 and pub[11:14]==[i,0,0] and pub[14:]==ag,'AP published')
+                          need(words(dsp+f'.{n}-before.bin',16)[:]==[0]+words(dsp+f'.{n}-before.bin',16)[1:5]+[0]+state+dg,'DSP before')
+                          need(words(dsp+f'.{n}-armed.bin',16)==request+[0]+state+dg,'DSP armed')
+                          accept=ep==epoch and seq>state[0]
+                          if accept: state=[seq,(a+b)&0xffffffff,state[2]+1,epoch]
+                          need(words(dsp+f'.{n}-ack-{rounds[1]-1}.bin',16)==request+[1]+state+dg,'DSP ack')
+                          response=[1,ep,seq,int(accept),state[1] ^ int(corrupt),state[2]]
+                          if i==0: need(words(ap+f'.{n}-withheld.bin',20)==pub,'withheld AP changed')
+                          need(words(ap+f'.{n}-staged.bin',20)==pub[:5]+response+pub[11:],'AP staged')
+                          consumed=words(ap+f'.{n}-consume-{rounds[2]-1}.bin',20)
+                          expected=pub[:5]+response+[i,1,0]+ag if corrupt else [0]+request[1:]+response+[i+1,0,0]+ag
+                          need(consumed==expected,'AP response decision')
+                          need(words(dsp+f'.{n}-drain-{rounds[3]-1}.bin',16)==[0]+request[1:]+[0]+state+dg,'DSP drain')
+                          expected_writes[dsp]+=[encode(0x20000,request),encode(0x20000,[0]+request[1:])]
+                          expected_writes[ap].append(encode(0x40200014,response))
+                          if not corrupt:
+                              need(words(ap+f'.{n}-host-clear.bin',20)==consumed[:5]+[0]+response[1:]+consumed[11:],'AP clear')
+                              expected_writes[ap].append(encode(0x40200014,[0]+response[1:]))
+                          need(row['request']==request[1:] and row['dsp_reply']==state and row['accepted']==accept and row['ap_consumed']==(not corrupt) and row['corrupt']==corrupt and row['withheld']==(i==0),'row mismatch')
+                          total.update({'cases':1,'normal':int(not corrupt),'refused':int(corrupt),'accepted':int(accept),'withheld':int(i==0)})
+                      if not corrupt:
+                          final=[x for x in names if x.startswith(ap+'.06-done-') and x.endswith('.bin')]
+                          need(any(words(x,20)[11:]==[6,0,1]+ag for x in final),'AP final')
+                      for side in (ap,dsp):
+                          events=[json.loads(line) for line in read(side+'.events.jsonl').splitlines()]
+                          a,b,w=transcript(events); qp+=a; qt+=b
+                          need(w==expected_writes[side],'QTest transport write sequence')
+                          need(len(read(side+'.trace'))>0,'missing trace')
+              need(dict(total)=={'cases':39,'normal':36,'refused':3,'accepted':21,'withheld':9},str(total))
+              result={'profile':'synthetic-arm-hexagon-retained-v1','counts':dict(total),'qmp_pairs':qp,'qtest_pairs':qt,'archive_sha256':hashlib.sha256(pathlib.Path('a06.zip').read_bytes()).hexdigest(),'scope':'independent raw state and transport replay only','native_irq_admitted':False,'target_transport_admitted':False}
+              pathlib.Path('out/audit.json').write_text(json.dumps(result,sort_keys=True,indent=2)); print(json.dumps(result))
+          PY
+          python3 out/audit.py
+          cp out/audit.json out/normal.json
+          python3 -O out/audit.py
+          cmp out/audit.json out/normal.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a07-a06-raw-audit
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  shared-memory-donor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Native paused ARM memory backend DOE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfdt1 libpixman-1-0 libglib2.0-0t64 unzip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o arm.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  arm.zip' | sha256sum -c
+          unzip -p arm.zip qemu-system-aarch64 > arm-cre
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  arm-cre' | sha256sum -c
+          chmod 755 arm-cre
+          ./arm-cre --version > out/version.txt
+          cat > out/doe.py <<'PY'
+          import contextlib,json,pathlib,random,socket,subprocess,tempfile,time
+          out=pathlib.Path('out').resolve(); exe=pathlib.Path('arm-cre').resolve()
+          scratch=0x40200000; n=32
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          @contextlib.contextmanager
+          def vm(td,label,backing,share):
+              qp=td/(label+'.qmp'); tp=td/(label+'.qtest')
+              with (out/(label+'.stderr')).open('w') as err:
+                  p=subprocess.Popen([str(exe),'-machine','virt,memory-backend=mem','-object',f'memory-backend-file,id=mem,size=64M,mem-path={backing},share={share}','-m','64M','-cpu','cortex-a57','-smp','1','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-qmp',f'unix:{qp},server=on,wait=off','-qtest',f'unix:{tp},server=on,wait=off'],stdout=subprocess.DEVNULL,stderr=err)
+                  try:
+                      for _ in range(200):
+                          if qp.exists() and tp.exists(): break
+                          need(p.poll() is None,'QEMU start failed '+label); time.sleep(.025)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as t,(out/(label+'.jsonl')).open('w') as log:
+                          s.settimeout(4); t.settimeout(4); s.connect(str(qp)); t.connect(str(tp)); f=s.makefile('rb'); tf=t.makefile('rb')
+                          need('QMP' in json.loads(f.readline()),'greeting')
+                          counter=0
+                          def q(c,args=None):
+                              nonlocal counter
+                              counter+=1; cmd={'execute':c,'id':counter}
+                              if args is not None: cmd['arguments']=args
+                              s.sendall((json.dumps(cmd)+'\n').encode())
+                              while True:
+                                  r=json.loads(f.readline())
+                                  if 'event' in r: continue
+                                  log.write(json.dumps({'tx':cmd,'rx':r})+'\n'); log.flush()
+                                  need(r.get('id')==counter and 'return' in r and 'error' not in r,str(r)); return r['return']
+                          q('qmp_capabilities')
+                          def paused(): need(not q('query-status')['running'],'running unexpectedly')
+                          def snap(name):
+                              paused(); path=out/(label+'.'+name+'.bin'); q('pmemsave',{'val':scratch-16,'size':n+32,'filename':str(path)})
+                              b=path.read_bytes(); need(len(b)==n+32,'snapshot length'); return b
+                          def write(data):
+                              paused(); need(len(data)==n,'write size'); cmd=f'write {scratch:#x} {n} 0x'+data.hex()
+                              t.sendall((cmd+'\n').encode()); r=tf.readline().decode().strip()
+                              log.write(json.dumps({'qtest_tx':cmd,'qtest_rx':r})+'\n'); log.flush(); need(r=='OK','QTest refused')
+                          yield snap,write
+                          q('quit')
+                      p.wait(timeout=5); need(p.returncode==0,'QEMU exit')
+                  finally:
+                      if p.poll() is None: p.kill(); p.wait(timeout=5)
+          results=[]
+          for profile,share,same,expected in [('shared-same','on',True,True),('private-same','off',True,False),('shared-distinct','on',False,False)]:
+              with tempfile.TemporaryDirectory(prefix='a07-') as tmp:
+                  td=pathlib.Path(tmp); a=td/'a.ram'; b=a if same else td/'b.ram'
+                  for path in {a,b}:
+                      with path.open('wb') as f: f.truncate(64*1024*1024)
+                  with vm(td,profile+'-a',a,share) as x,vm(td,profile+'-b',b,share) as y:
+                      initial=[x[0]('initial'),y[0]('initial')]; need(initial==[bytes(n+32)]*2,'initial scratch')
+                      current=[bytes(n),bytes(n)]
+                      for seed in (17,103):
+                          for writer in (0,1):
+                              data=random.Random(seed*2+writer).randbytes(n)
+                              before=[x[0](f'{seed}-{writer}-before'),y[0](f'{seed}-{writer}-before')]
+                              need([v[16:16+n] for v in before]==current,'before state')
+                              (x,y)[writer][1](data); current[writer]=data
+                              if expected: current[1-writer]=data
+                              after=[x[0](f'{seed}-{writer}-after'),y[0](f'{seed}-{writer}-after')]
+                              need([v[16:16+n] for v in after]==current,'visibility mismatch')
+                              need(all(v[:16]==v[-16:]==bytes(16) for v in before+after),'guard mutation')
+                              results.append({'profile':profile,'seed':seed,'writer':writer,'cross_visible':expected,'writer_readback':True,'guards':True})
+                              (out/'results.json').write_text(json.dumps(results,indent=2))
+          need(len(results)==12,'cohort size')
+          print(json.dumps({'cases':len(results),'shared_visible':sum(v['cross_visible'] for v in results),'isolated':sum(not v['cross_visible'] for v in results),'scope':'paused generic ARM QEMU instances only'}))
+          PY
+          python3 out/doe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a07-shared-memory-donor
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  eventfd-donor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Native Linux host notification counter and semaphore controls
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > out/eventfd.py <<'PY'
+          import errno,json,os,pathlib,select,struct,subprocess,sys
+          def need(c,m):
+              if not c: raise ValueError(m)
+          def empty(fd):
+              try: os.eventfd_read(fd)
+              except BlockingIOError as e: need(e.errno==errno.EAGAIN,'unexpected errno'); return
+              raise ValueError('unexpected notification')
+          def ready(fd): return bool(select.select([fd],[],[],0)[0])
+          rows=[]
+          for semaphore in (False,True):
+              for cohort in ((1,),(1,1,1),(2,3,5),(7,1,4,2)):
+                  fd=os.eventfd(0,os.EFD_NONBLOCK|os.EFD_CLOEXEC|(os.EFD_SEMAPHORE if semaphore else 0))
+                  try:
+                      need(not ready(fd),'initial readiness'); empty(fd)
+                      p=subprocess.run([sys.executable,'-c','import os,sys; f=int(sys.argv[1]); [os.eventfd_write(f,int(x)) for x in sys.argv[2:]]',str(fd),*map(str,cohort)],pass_fds=(fd,),capture_output=True,timeout=5)
+                      need(p.returncode==0,p.stderr.decode())
+                      need(ready(fd),'no cross-process notification')
+                      expected=[1]*sum(cohort) if semaphore else [sum(cohort)]
+                      observed=[]
+                      for v in expected:
+                          need(ready(fd),'lost readiness'); observed.append(os.eventfd_read(fd))
+                      need(observed==expected and not ready(fd),'drain mismatch'); empty(fd)
+                      os.eventfd_write(fd,1); need(ready(fd) and os.eventfd_read(fd)==1 and not ready(fd),'reuse')
+                      rows.append({'semaphore':semaphore,'writes':cohort,'reads':observed,'empty_refused':True,'reuse':True})
+                  finally: os.close(fd)
+          need(len(rows)==8,'cohort count')
+          pathlib.Path('out/results.json').write_text(json.dumps(rows,indent=2))
+          print(json.dumps({'cases':len(rows),'scope':'host Linux eventfd only; no DSP IRQ or target mailbox claim'}))
+          PY
+          python3 out/eventfd.py
+          cp out/results.json out/normal.json
+          python3 -O out/eventfd.py
+          cmp out/results.json out/normal.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a07-eventfd-donor
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
