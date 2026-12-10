@@ -84,3 +84,7 @@ media. It does not expose a general control interface, use physical USB,
 test network transport, establish device identity across real systems, test
 write denial, or qualify product behavior or hardware. Guest observations
 and emulator removal events are distinct scopes, not hardware attestations.
+
+## Observation consistency regressions
+
+The readiness validator checks that the load marker follows the second qualifying pending observation, with no later observation preceding the marker, and that readiness is the terminal sample. The lifecycle validator refuses already observed terminal errors or premature exit before advancing; a final successful exit can be reconciled with one final serial read. These checks cover observations made by this fixed fixture, not atomic process liveness, real device identity or product integration. The existing offline tests include ordinary positive controls, partial serial reads, LF/CRLF and terminal consistency cases. Both changed validators require their respective native fixture run before claiming successor qualification.

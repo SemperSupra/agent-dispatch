@@ -155,11 +155,25 @@ def wait_for_stage(proc, serial, stage):
         text = serial.read_text(errors="replace")
         complete = text if text.endswith("\n") else text[:text.rfind("\n") + 1]
         rows = records(complete)
+        terminal, n = parse_report(complete)
+        code = proc.poll()
+        if "VHE_USB_STORAGE result=error" in text or (n and (stage != 4 or n != 1 or terminal != {"result": "done"})):
+            raise RuntimeError("invalid terminal guest observation")
+        if code is not None and (stage != 4 or code != 0):
+            raise RuntimeError("guest stopped before expected stage")
         if len(rows) == stage + 1:
-            return rows[-1]
+            if code is None or (n == 1 and terminal == {"result": "done"}):
+                return rows[-1]
         if len(rows) > stage + 1:
             raise ValueError("guest advanced beyond requested stage")
-        if "VHE_USB_STORAGE result=error" in text or proc.poll() is not None:
+        if code is not None:
+            # One final read reconciles output that became visible at exit.
+            text = serial.read_text(errors="replace")
+            complete = text if text.endswith("\n") else text[:text.rfind("\n") + 1]
+            rows = records(complete)
+            terminal, n = parse_report(complete)
+            if stage == 4 and code == 0 and len(rows) == 5 and n == 1 and terminal == {"result": "done"} and "VHE_USB_STORAGE result=error" not in text:
+                return rows[-1]
             raise RuntimeError("guest stopped before expected stage")
         time.sleep(0.1)
     raise TimeoutError("guest stage not observed")
