@@ -406,6 +406,9 @@ fail_evidence() {
   local class="$1" phase="$2" detail="$3"
   write_receipt "$class" false "$phase" "$detail"
   echo "$class: $phase: $detail" >&2
+  if [[ "$CRE_QMP" == "true" ]]; then
+    exit 1
+  fi
   exit 0
 }
 
