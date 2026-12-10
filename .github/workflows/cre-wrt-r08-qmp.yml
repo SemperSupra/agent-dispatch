@@ -1,4 +1,5 @@
-name: CRE R08 real ARM QEMU QMP observatory
+name: CRE R08 real QEMU QMP observatory
+run-name: CRE R08 QMP observatory ${{ inputs.profile || 'arm-tcg' }}
 
 on:
   pull_request:
@@ -6,26 +7,50 @@ on:
       - '.github/workflows/cre-wrt-r08-qmp.yml'
       - 'qualification/cre_wrt_r08/qmp/**'
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Fixed networkless QEMU control profile
+        type: choice
+        options: [arm-tcg, x86-kvm]
+        default: arm-tcg
 
 permissions:
   contents: read
 
 jobs:
   qemu-qmp-control:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.profile == 'x86-kvm' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Install ARM QEMU
+      - name: Install fixed QEMU profile
+        env:
+          CRE_QMP_PROFILE: ${{ inputs.profile || 'arm-tcg' }}
         run: |
+          set -euo pipefail
+          case "$CRE_QMP_PROFILE" in
+            arm-tcg) packages=(qemu-system-arm) ;;
+            x86-kvm) packages=(qemu-system-x86 acl) ;;
+            *) exit 2 ;;
+          esac
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Observe real QEMU startup pause resume and stop on a Unix-only QMP socket
         env:
           CRE_QMP_OUTPUT: ${{ runner.temp }}/cre-qmp-r08
-        run: timeout 90 python3 qualification/cre_wrt_r08/qmp/qmp_lifecycle.py
+          CRE_QMP_PROFILE: ${{ inputs.profile || 'arm-tcg' }}
+        run: |
+          set -euo pipefail
+          if [[ "$CRE_QMP_PROFILE" == x86-kvm && ( ! -r /dev/kvm || ! -w /dev/kvm ) ]]; then
+            test -c /dev/kvm
+            backup="$(mktemp)"
+            getfacl -p /dev/kvm > "$backup"
+            trap 'sudo -n setfacl --restore="$backup"; rm -f -- "$backup"' EXIT
+            sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm
+          fi
+          timeout 90 python3 qualification/cre_wrt_r08/qmp/qmp_lifecycle.py
       - name: Publish bounded QMP receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
