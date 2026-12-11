@@ -1,0 +1,27 @@
+name: TrueNAS session contract qualification
+
+on:
+  pull_request:
+    branches:
+      - experiment/gha-kvm-system-rdte
+    paths:
+      - scripts/truenas_session*.py
+      - scripts/gha_kvm_truenas_rdte.sh
+      - tests/test_truenas_session*.py
+      - .github/workflows/qualify-truenas-session-contract.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate shell syntax
+        run: bash -n scripts/gha_kvm_truenas_rdte.sh
+      - name: Run existing and new session contract tests
+        run: python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
