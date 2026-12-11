@@ -1,0 +1,95 @@
+# rdte-nodectl — ephemeral node lifecycle toolbelt (R01)
+
+A deliberately small **Go standard-library** GitHub Actions adapter for **humans,
+automation and agents**. It is not a new job scheduler, provider registry,
+permission broker or TrueNAS control plane. Agent Dispatch, its immutable
+DLE, the private [TrueNAS batch queue #986](https://github.com/SemperSupra/agent-dispatch-private/issues/986),
+and [coordination #480](https://github.com/SemperSupra/agent-dispatch-private/issues/480)
+remain the authorities; GitHub Actions owns actual public job/run identity and
+the exclusive `agent-dispatch-heavyweight-rdte` job group.
+
+## Supported lifecycle
+
+```text
+SUBMITTED -> HELD | READY -> CLAIMED -> START_REQUESTED -> QUEUED
+  -> NATIVE_RUNNING -> TERMINAL -> EVIDENCE_RECONCILED -> RETIRED_VERIFIED
+                         \-> RETIREMENT_UNKNOWN / NOT_EXECUTED
+```
+
+All commands produce versioned JSON, suitable for a CLI, web UI or thin MCP
+facade. R01 supports **only exact public GitHub Actions PR-open one-shot
+workflows** in `SemperSupra/agent-dispatch`:
+
+| Operation | Exact contract |
+|---|---|
+| `describe` | Read-only typed discovery and limitations |
+| `start` | Validate a live original immutable owner/coordinator claim from a private issue, verify pinned source branch SHA, reject replay, then create one draft PR on `--apply`. The PR is the execution trigger, not proof of guest boot. |
+| `status` | Read one native Actions run and fail closed on repo/workflow/head SHA/attempt drift. |
+| `watch` | Bounded read-only status polling (at most 30 observations). Not a daemon. |
+| `stop` | Request cancellation of that exact pinned Actions run only with `--apply --ack-ambiguous-retirement`; does not claim clean guest retirement. |
+| `evidence` | Read native job/artifact metadata. Actual artifact bytes, digests and independent retirement remain a separate trusted verification gate. |
+
+The plan is a **locally held** JSON copy of the authoritative claim body.
+Add the `claim_comment_id` from the exact unedited GitHub comment.
+The comment must be authored by the owner, contain a fenced versioned
+`rdte-ephemeral-node-claim/v1` object, and agree exactly with the local plan.
+Do not place private issue bodies, credentials or protected artifacts in
+the public repository or runner.
+
+```bash
+cd tools/rdte-nodectl
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -race -count=2 ./...
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -trimpath -o /tmp/rdte-nodectl .
+
+./rdte-nodectl describe
+# GET-only commands; use exact frozen claim JSON prepared locally:
+./rdte-nodectl start --plan claim.json
+GITHUB_TOKEN=<scoped-token> ./rdte-nodectl start --plan claim.json --apply
+./rdte-nodectl status --plan claim.json --run-id 48793815879
+./rdte-nodectl watch --plan claim.json --run-id 48793815879 --count 6 --every-seconds 10
+./rdte-nodectl evidence --plan claim.json --run-id 48793815879
+GITHUB_TOKEN=<scoped-token> ./rdte-nodectl stop --plan claim.json --run-id 48793815879 --apply --ack-ambiguous-retirement
+```
+
+The example run ID is a historical one-shot **to observe, never replay**.
+In shell snippets above, `<scoped-token>` is a placeholder, not a value
+to enter literally; supply credentials through a secure local environment
+rather than scripts or command-line arguments.
+
+## Authority and safety
+
+- An owner GitHub issue comment does **not** create an atomic cross-repository
+  lease. The coordinator must establish an exclusive claim before launch.
+  The central Actions repository's single heavyweight concurrency group is
+  the final within-repository mutual-exclusion membrane.
+- Before a one-shot launch, validate the exact admission manifest, runtime
+  target, registered provider, source/artifact digest, and resource budget
+  separately. A claim authorizing infrastructure smoke does **not**
+  authorize product capsules or arbitrary guest commands.
+- No automatic retries of failed, cancelled or ambiguous Actions runs.
+  New source/target after a claim requires a new request, branch and claim.
+- Status `completed/success` describes GitHub executor completion only,
+  never TrueNAS health, product acceptance, cleanup, retirement or evidence
+  custody. A cancellation is `CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED`
+  until independent reconciliation.
+- This module uses the GitHub REST API via `GITHUB_TOKEN` only on the
+  invoking client. Private issue read access is needed for `start`;
+  minimal `pull_requests:write` for starting and `actions:write` for
+  stopping. No token, private data or privileged agent session is sent to
+  public workflow jobs.
+- R01 has no arbitrary shell, network pivot, production/HIL mutation,
+  cross-repository job placement, secret storage, implicit promotion or
+  persistent background service.
+- Preserve portable ASCII, slash-separated repository paths and
+  hyphen-separated filenames, without spaces, across Windows/macOS/Linux.
+
+## Next adapters (not present in R01)
+
+Reuse the same identity, state, evidence and authority schema for
+OCI/Colab/Kaggle jobs, KVM/QEMU CRE, Hyper-V, and sovereign TrueNAS/Wyse
+workcells. GARM owns self-hosted GitHub runner capacity, not a second
+work scheduler. The existing Agent Dispatch MCP and BrowserParity/Observatory
+receipts should be consumers, not a parallel registry or transport.
+
+Integrate a typed MCP facade and a read-only three-audience UI only after
+the equivalent exact-run refusal, cancellation and retention tests pass.
