@@ -141,22 +141,29 @@ def load_target_versions(path: pathlib.Path) -> set[str]:
         versions.add(version)
     return versions
 
-def load_provider_ids(path: pathlib.Path) -> set[str]:
+def load_provider_kinds(path: pathlib.Path) -> dict[str, str]:
     registry = _load_json(path)
     if registry.get("schema") != "truenas-capsule-providers/v1":
         raise SessionError("unsupported capsule provider registry schema")
     providers = registry.get("providers")
     if not isinstance(providers, list):
         raise SessionError("capsule provider registry providers must be a list")
-    ids = set()
+    kinds = {}
     for index, provider in enumerate(providers):
         if not isinstance(provider, dict):
             raise SessionError(f"providers[{index}] must be an object")
         provider_id = _string(provider.get("id"), f"providers[{index}].id")
-        if provider_id in ids:
+        if provider_id in kinds:
             raise SessionError(f"duplicate capsule provider id: {provider_id}")
-        ids.add(provider_id)
-    return ids
+        kind = _string(provider.get("kind"), f"providers[{index}].kind")
+        if kind not in KINDS:
+            raise SessionError(f"providers[{index}].kind is not admitted: {kind}")
+        kinds[provider_id] = kind
+    return kinds
+
+
+def load_provider_ids(path: pathlib.Path) -> set[str]:
+    return set(load_provider_kinds(path))
 
 def validate_capsule(capsule: dict, index: int, provider_ids: set[str]) -> dict:
     prefix = f"capsules[{index}]"
@@ -286,8 +293,11 @@ def validate_manifest(manifest_path: pathlib.Path, target_registry_path: pathlib
         raise SessionError("capsules must be a non-empty list")
     if len(capsules) > MAX_CAPSULES:
         raise SessionError(f"capsules exceeds bounded limit {MAX_CAPSULES}")
-    provider_ids = load_provider_ids(provider_registry_path)
-    normalized = [validate_capsule(c, i, provider_ids) for i, c in enumerate(capsules)]
+    provider_kinds = load_provider_kinds(provider_registry_path)
+    normalized = [validate_capsule(c, i, set(provider_kinds)) for i, c in enumerate(capsules)]
+    for c in normalized:
+        if c["kind"] != provider_kinds[c["provider"]]:
+            raise SessionError(f"{c['id']}: provider kind mismatch")
     ids = [c["id"] for c in normalized]
     if len(ids) != len(set(ids)):
         raise SessionError("capsule ids must be unique")
