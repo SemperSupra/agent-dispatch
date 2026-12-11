@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   go-contracts:
+    name: Deterministic Go contracts and portable builds
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -31,6 +32,27 @@ jobs:
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-darwin-arm64" .
           "${RUNNER_TEMP}/rdte-nodectl" describe >/dev/null
           echo RDT_E_NODE_TOOLBELT_HOSTED_PASS
+
+  live-provider-readback:
+    name: Anonymous public Actions transport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact review source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Observe the fixed completed public run
+        working-directory: tools/rdte-nodectl
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          unset GITHUB_TOKEN RDTE_AUTHORITY_REPO RDTE_COORDINATOR_LOGIN
+          go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl" .
           # A public, synthesized READ-ONLY identity fixture; NOT a coordinator claim.
           cat > "${RUNNER_TEMP}/read-only-plan.json" <<'JSON'
           {
@@ -53,6 +75,7 @@ jobs:
           r=json.load(open(sys.argv[1]))
           assert r["state"]=="EXECUTOR_TERMINAL_EVIDENCE_UNVERIFIED"
           assert r["run_id"]==48793815879 and r["native_status"]=="completed"
+          assert r["run_attempt"]==1 and r["source_sha"]=="0201c178cb34d6ea8902bbac548dc95d3919b648"
           assert r["native_conclusion"]=="success"
           assert r["retirement"]=="UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"
           PY
@@ -61,8 +84,10 @@ jobs:
           import json,sys
           r=json.load(open(sys.argv[1]))
           assert r["evidence_state"]=="METADATA_ONLY_UNVERIFIED"
-          assert any(a["name"]=="truenas-owner-stock-t5-native-result" for a in r["artifacts"])
-          assert len(r["jobs"])==2
+          assert r["artifact_attempt_binding"]=="RUN_SCOPED_UNVERIFIED"
+          assert any(a["id"]==16527606954 and a["name"]=="truenas-owner-stock-t5-native-result" for a in r["artifacts"])
+          assert {j["id"] for j in r["jobs"]}=={150013558415,150013628663} and len(r["jobs"])==2
+          assert all(j["run_id"]==48793815879 and j["run_attempt"]==1 and j["head_sha"]==r["native"]["source_sha"] for j in r["jobs"])
           PY
           "${RUNNER_TEMP}/rdte-nodectl" stop --plan "${RUNNER_TEMP}/read-only-plan.json" --run-id 48793815879 > "${RUNNER_TEMP}/stop.json"
           python3 - "${RUNNER_TEMP}/stop.json" <<'PY'

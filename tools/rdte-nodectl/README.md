@@ -52,6 +52,11 @@ GITHUB_TOKEN=<scoped-token> ./rdte-nodectl stop --plan claim.json --run-id 48793
 ```
 
 The example run ID is an already-launched one-shot **to observe, never replay**.
+Public CI reports deterministic contract/build results separately from its
+anonymous readback of that completed fixture. An HTTP 403 or 429 leaves the
+transport check failed and states any numeric rate-limit and retry metadata
+provided by GitHub. Missing or nonnumeric metadata is `unknown`. A blocked
+readback never becomes a contract failure or an automatic retry.
 Set `RDTE_AUTHORITY_REPO`, `RDTE_COORDINATOR_LOGIN`, and a scoped
 `GITHUB_TOKEN` only in the invoking trusted local environment; never put
 these values in shell history, public CI, committed files or guest inputs.

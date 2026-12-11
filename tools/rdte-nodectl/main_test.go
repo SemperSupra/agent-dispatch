@@ -7,6 +7,7 @@ import (
  "net/http"
  "net/http/httptest"
  "strings"
+ "sync/atomic"
  "testing"
  "time"
 )
@@ -184,6 +185,54 @@ func TestEvidenceBindsJobRowsToTheAttempt(t *testing.T) {
 			}
 			if result.(map[string]any)["artifact_attempt_binding"] != "RUN_SCOPED_UNVERIFIED" {
 				t.Fatalf("artifact attempt scope was not explicit: %v", result)
+			}
+		})
+	}
+}
+
+func TestReadOnlyDenialPreservesBoundedProviderMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers map[string]string
+		want    string
+	}{
+		{
+			name: "primary limit", status: http.StatusForbidden,
+			headers: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1769445000"},
+			want: "rate_limit_remaining=0 rate_limit_reset_unix=1769445000 retry_after_seconds=unknown",
+		},
+		{
+			name: "retry delay", status: http.StatusTooManyRequests,
+			headers: map[string]string{"Retry-After": "120"},
+			want: "rate_limit_remaining=unknown rate_limit_reset_unix=unknown retry_after_seconds=120",
+		},
+		{
+			name: "unknown denial", status: http.StatusForbidden,
+			headers: map[string]string{"X-RateLimit-Remaining": "private-marker", "Retry-After": "99999999999999999999"},
+			want: "rate_limit_remaining=unknown rate_limit_reset_unix=unknown retry_after_seconds=unknown",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" {
+					t.Error("expected one anonymous GET")
+				}
+				for name, value := range tc.headers {
+					w.Header().Set(name, value)
+				}
+				http.Error(w, "private-marker", tc.status)
+			})
+			c.Token = ""
+			err := c.call(context.Background(), http.MethodGet, "/repos/"+publicRepo+"/actions/runs/123", nil, nil)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d for GET", tc.status)) ||
+				!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("unexpected provider read diagnostic: %v", err)
+			}
+			if count := calls.Load(); count != 1 {
+				t.Fatalf("expected one GET, got %d", count)
 			}
 		})
 	}
