@@ -9,7 +9,7 @@ import sys
 import tempfile
 from typing import Any
 
-from truenas_session_manifest import SessionError, validate_manifest
+from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
 from truenas_session_state import (
     CAPSULE_VERDICTS,
     CapsuleOutcome,
@@ -164,6 +164,8 @@ def execute_capsule(
     context: pathlib.Path,
     receipt_path: pathlib.Path,
 ) -> dict[str, Any]:
+    if receipt_path.exists() or receipt_path.is_symlink():
+        raise SessionError(f"{capsule['id']}: receipt path already exists; refusing replay")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
         descriptor_path = pathlib.Path(handle.name)
         json.dump(
@@ -218,9 +220,15 @@ def run_session(
 ) -> dict[str, Any]:
     validated = validate_manifest(manifest_path, targets_path, providers_path)
     manifest = load_json(manifest_path)
+    if (manifest.get("manifest_sha256") != validated["manifest_sha256"]
+            or manifest_digest(manifest) != validated["manifest_sha256"]):
+        raise SessionError("session manifest changed after validation")
     providers = provider_map(providers_path)
     ordered = stable_topological_capsules(manifest["capsules"])
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise SessionError("receipt directory already exists; refusing session replay") from exc
 
     receipts: list[dict[str, Any]] = []
     outcomes: dict[str, CapsuleOutcome] = {}
@@ -309,8 +317,11 @@ def main() -> int:
     p.add_argument("--out", type=pathlib.Path, required=True)
     a = p.parse_args()
     try:
+        if a.out.exists() or a.out.is_symlink():
+            raise SessionError("session receipt already exists; refusing replay")
         result = run_session(a.manifest, a.targets, a.providers, a.executor, a.context, a.out_dir)
-        a.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with a.out.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (SessionError, OSError) as exc:

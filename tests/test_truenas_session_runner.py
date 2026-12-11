@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -188,6 +189,35 @@ class SessionRunnerTests(unittest.TestCase):
         self.assertEqual(result["capsules"][0]["verdict"], "HARNESS_FAILURE")
         self.assertFalse(result["capsules"][0]["platform_healthy"])
         self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
+
+    def test_existing_receipt_directory_refused_before_execution(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        with tempfile.TemporaryDirectory() as root:
+            out = pathlib.Path(root) / "receipts"
+            out.mkdir()
+            stale = out / "first.json"
+            stale.write_text('{"verdict":"SUPPORTED"}', encoding="utf-8")
+            with mock.patch.object(runner, "execute_capsule") as execute:
+                with self.assertRaisesRegex(SessionError, "receipt directory already exists"):
+                    runner.run_session(self.temp_json(doc), TARGETS, PROVIDERS,
+                                       self.executor(), self.temp_json({}), out)
+                execute.assert_not_called()
+            self.assertEqual(stale.read_text(), '{"verdict":"SUPPORTED"}')
+
+    def test_manifest_change_between_validation_and_load_refused(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        path = self.temp_json(doc)
+        changed = json.loads(json.dumps(doc))
+        changed["capsules"][0]["namespace"] = "rdte-changed"
+        with tempfile.TemporaryDirectory() as root:
+            out = pathlib.Path(root) / "receipts"
+            with mock.patch.object(runner, "load_json", return_value=changed), \
+                    mock.patch.object(runner, "execute_capsule") as execute:
+                with self.assertRaisesRegex(SessionError, "manifest changed after validation"):
+                    runner.run_session(path, TARGETS, PROVIDERS,
+                                       self.executor(), self.temp_json({}), out)
+                execute.assert_not_called()
+            self.assertFalse(out.exists())
 
     def test_receipt_manifest_drift_fails_closed(self):
         doc = manifest([capsule("first", "official-catalog-t6", 18080)])
