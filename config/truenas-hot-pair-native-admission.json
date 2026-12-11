@@ -1,14 +1,14 @@
 {
   "schema": "truenas-hot-native-pair-admission/v1",
-  "state": "HELD",
+  "state": "ADMITTED",
   "request_id": "tn-hot-pair-20261211-001",
   "manifest_sha256": "86e89b9ee4adc5d9179a9499d4eba77ef2fe3a08d8032065ba6c226c8225a150",
-  "predecessor_report_sha256": null,
+  "predecessor_report_sha256": "7dcdf18182f02cdd74171b01fe2a1478eac22057c6d8b3e1dba5a7b0e94c8108",
   "floors": {
     "host_memory_bytes": 3221225472,
     "host_storage_bytes": 8589934592,
     "guest_memory_bytes": 2147483648,
     "guest_storage_bytes": 1073741824
   },
-  "note": "Candidate floors only. Reviewed successor must bind terminal native observation before enabling. No native pair launch by this revision."
+  "note": "One direct public synthetic hot-pair experiment based on terminal native observation run 48745329679. Exact downloaded report bytes must match the log-derived digest before guest allocation. No release or product acceptance."
 }
