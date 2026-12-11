@@ -1,0 +1,143 @@
+package main
+
+import (
+ "context"
+ "encoding/json"
+ "fmt"
+ "net/http"
+ "net/http/httptest"
+ "strings"
+ "testing"
+ "time"
+)
+
+func testPlan()Plan{
+ return Plan{
+  Schema:"rdte-ephemeral-node-claim/v1",State:"CLAIMED",RequestIssue:1002,
+  SourceIssue:480,ClaimCommentID:42,Provider:"github-actions",
+  PublicRepo:publicRepo,HeadBranch:"rdte/truenas-owner-stock-t5-r2-20261211",
+  HeadSHA:"0201c178cb34d6ea8902bbac548dc95d3919b648",
+  BaseBranch:"rdte/truenas-doe-cold-native-20261211",
+  Workflow:".github/workflows/qualify-truenas-owner-stock-t5-r2-one-shot.yml",
+  ManifestPath:"config/truenas-owner-stock-t5-r2-20261211.json",
+  ManifestBlob:"062bf4792bf6d355ccb7e376e2848cf5d131acd3",
+  Target:"26.0.0-BETA.3",Runtime:"stock",MaxHeavyweightGuests:1,Attempt:1,
+  ConsumerCapsules:[]string{},NoRetry:true,
+ }
+}
+func claimComment(p Plan,author string,edited bool)string{
+ p.ClaimCommentID=0
+ raw,_:=json.Marshal(p)
+ stamp:="2026-12-11T13:30:00Z"
+ newer:=stamp
+ if edited{newer="2026-12-11T13:31:00Z"}
+ obj:=map[string]any{
+  "body":"### CLAIM\n\n" + "```json\n"+string(raw)+"\n```",
+  "created_at":stamp,"updated_at":newer,
+  "user":map[string]string{"login":author},
+ }
+ b,_:=json.Marshal(obj);return string(b)
+}
+func clientFor(t *testing.T, handler func(http.ResponseWriter,*http.Request))Client{
+ t.Helper()
+ srv:=httptest.NewServer(http.HandlerFunc(handler))
+ t.Cleanup(srv.Close)
+ return Client{HTTP:&http.Client{Timeout:time.Second*3},Base:srv.URL,Token:"test-only"}
+}
+func testHandler(t *testing.T,p Plan,postCounter *int,invalidAuthor bool)func(http.ResponseWriter,*http.Request){
+ t.Helper()
+ return func(w http.ResponseWriter,r *http.Request){
+  w.Header().Set("Content-Type","application/json")
+  switch {
+  case r.URL.Path=="/repos/"+privateRepo+"/issues/comments/42":
+   author:="mark-e-deyoung";if invalidAuthor{author="untrusted"}
+   fmt.Fprint(w,claimComment(p,author,false))
+  case r.URL.Path=="/repos/"+privateRepo+"/issues/1002":
+   fmt.Fprint(w,`{"number":1002,"state":"open"}`)
+  case strings.HasPrefix(r.URL.Path,"/repos/"+publicRepo+"/branches/"):
+   fmt.Fprintf(w,`{"commit":{"sha":"%s"}}`,p.HeadSHA)
+  case r.URL.Path=="/repos/"+publicRepo+"/pulls" && r.Method=="GET":
+   fmt.Fprint(w,"[]")
+  case r.URL.Path=="/repos/"+publicRepo+"/actions/runs":
+   fmt.Fprint(w,`{"workflow_runs":[]}`)
+  case r.URL.Path=="/repos/"+publicRepo+"/pulls" && r.Method=="POST":
+   *postCounter++
+   w.WriteHeader(http.StatusCreated)
+   fmt.Fprint(w,`{"number":1523,"html_url":"https://github.com/SemperSupra/agent-dispatch/pull/1523"}`)
+  default:
+   t.Errorf("unexpected API request %s %s",r.Method,r.URL)
+   http.Error(w,"unexpected",http.StatusNotFound)
+  }
+ }
+}
+func TestValidatePlanFailClosed(t *testing.T){
+ good:=testPlan()
+ if err:=validatePlan(good);err!=nil{t.Fatal(err)}
+ bad:=good;bad.NoRetry=false
+ if err:=validatePlan(bad);err==nil{t.Fatal("replay admitted")}
+ bad=good;bad.MaxHeavyweightGuests=2
+ if err:=validatePlan(bad);err==nil{t.Fatal("multiple heavyweight guests admitted")}
+ bad=good;bad.ConsumerCapsules=[]string{"unregistered"}
+ if err:=validatePlan(bad);err==nil{t.Fatal("unreviewed consumer admitted")}
+ bad=good;bad.Workflow=".github/workflows/arbitrary.yml"
+ if err:=validatePlan(bad);err==nil{t.Fatal("arbitrary workflow admitted")}
+ bad=good;bad.HeadSHA=strings.Repeat("a",39)
+ if err:=validatePlan(bad);err==nil{t.Fatal("non-SHA source admitted")}
+}
+func TestStartRequiresClaimAndDoesNotReplay(t *testing.T){
+ p:=testPlan()
+ count:=0
+ c:=clientFor(t,testHandler(t,p,&count,false))
+ ctx:=context.Background()
+ dry,err:=start(ctx,c,p,false)
+ if err!=nil{t.Fatal(err)}
+ if count!=0{t.Fatal("dry-run made a mutation")}
+ state:=dry.(map[string]any)["state"]
+ if state!="VERIFIED_CLAIM_DRY_RUN"{t.Fatal(state)}
+ live,err:=start(ctx,c,p,true)
+ if err!=nil{t.Fatal(err)}
+ if count!=1{t.Fatalf("expected one PR mutation, got %d",count)}
+ if live.(map[string]any)["state"]!="START_REQUESTED_RUN_NOT_YET_OBSERVED"{t.Fatal(live)}
+ bad:=clientFor(t,testHandler(t,p,&count,true))
+ if _,err=start(ctx,bad,p,true);err==nil{t.Fatal("untrusted claim author admitted")}
+ if count!=1{t.Fatal("untrusted source mutated repository")}
+}
+func TestStopRequiresPinsAndAmbiguousRetirementAck(t *testing.T){
+ p:=testPlan()
+ count:=0
+ c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
+  w.Header().Set("Content-Type","application/json")
+  if strings.HasSuffix(r.URL.Path,"/cancel"){
+   count++;w.WriteHeader(http.StatusAccepted);return
+  }
+  fmt.Fprintf(w,`{"id":123,"path":"%s","head_sha":"%s","head_branch":"%s","run_attempt":1,"status":"in_progress","html_url":"https://github.com/SemperSupra/agent-dispatch/actions/runs/123","repository":{"full_name":"%s"}}`,p.Workflow,p.HeadSHA,p.HeadBranch,publicRepo)
+ })
+ ctx:=context.Background()
+ if _,err:=stop(ctx,c,p,123,true,false);err==nil{t.Fatal("stop without cleanup acknowledgment accepted")}
+ if count!=0{t.Fatal("mutation without acknowledgment")}
+ if _,err:=stop(ctx,c,p,123,false,true);err==nil{t.Fatal("stop without apply accepted")}
+ if count!=0{t.Fatal("mutation without apply")}
+ out,err:=stop(ctx,c,p,123,true,true);if err!=nil{t.Fatal(err)}
+ if count!=1||out.State!="CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED"{t.Fatalf("bad stop: %+v / %d",out,count)}
+}
+func TestRunSourceDriftRefused(t *testing.T){
+ p:=testPlan()
+ c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
+  fmt.Fprintf(w,`{"id":123,"path":"%s","head_sha":"%s","head_branch":"%s","run_attempt":1,"status":"in_progress","repository":{"full_name":"%s"}}`,p.Workflow,strings.Repeat("1",40),p.HeadBranch,publicRepo)
+ })
+ if _,err:=readRun(context.Background(),c,p,123);err==nil{t.Fatal("foreign run/source accepted")}
+}
+func TestClaimParseTrailingAndEditedRejected(t *testing.T){
+ p:=testPlan();raw,_:=json.Marshal(p)
+ if _,err:=parsePlan(strings.NewReader(string(raw)+"{}"));err==nil{t.Fatal("trailing data accepted")}
+ count:=0
+ c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
+  if strings.Contains(r.URL.Path,"/issues/comments/"){
+   fmt.Fprint(w,claimComment(p,"mark-e-deyoung",true));return
+  }
+  if strings.Contains(r.URL.Path,"/issues/1002"){fmt.Fprint(w,`{"number":1002,"state":"open"}`);return}
+  count++;http.Error(w,"unexpected",404)
+ })
+ if err:=verifyClaim(context.Background(),c,p);err==nil{t.Fatal("edited coordinator claim accepted")}
+ if count!=0{t.Fatal("edited coordinator claim proceeded")}
+}
