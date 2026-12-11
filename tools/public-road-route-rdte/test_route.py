@@ -39,6 +39,10 @@ class Contracts(unittest.TestCase):
         geo={"type":"FeatureCollection","features":[{"geometry":{"type":"Point","coordinates":[9.0201,48.6701]},"properties":p}]}
         near=run.events_near_route(geo,route,dt.datetime(2026,12,14,tzinfo=dt.timezone.utc))
         self.assertEqual(near[0]["classification"],"NEAR_ROUTE_ONLY_NOT_TOPOLOGICALLY_CONFIRMED")
+    def test_forced_via_request(self):
+        u=run.route_request((8.84,48.61),(9.08,48.73),via=run.HILDRIZHAUSEN)
+        self.assertIn("8.970200,48.625340",u)
+        self.assertEqual(u.count(";"),2)
     def test_bad_coord(self):
         self.assertFalse(run.latlon_safe(float("nan"),48))
         self.assertFalse(run.latlon_safe(True,48))

@@ -32,10 +32,11 @@ ROADWORKS = "https://api.mobidata-bw.de/datasets/traffic/roadworks/roadworks_geo
 MAX_ROUTE_BYTES = 4_000_000
 MAX_ROADWORK_BYTES = 14_000_000
 MAX_CANDIDATES = 160
-MAX_FETCHES = 6
+MAX_FETCHES = 7
 MAX_SECONDS = 12
 # Public locality reference. A forced-via route is a *candidate*, not an optimizer result.
 HOLZGERLINGEN = (9.016, 48.639)
+HILDRIZHAUSEN = (8.97020, 48.62534)
 
 
 class SourceFailure(ValueError):
@@ -257,12 +258,16 @@ def main(argv=None):
                 # legally routed, forced-via public town-center corridor. This is NOT a
                 # provider-recommended or time-optimized alternative.
                 if len(candidates)<2:
-                    time.sleep(1.3)
-                    result["fetches"]+=1
-                    forced=fetch_json(route_request(a,b,via=HOLZGERLINGEN),MAX_ROUTE_BYTES)
-                    for v in parse_routes(forced,direction+"-via-Holzgerlingen")[:1]:
-                        v["variant"]="FORCED_VIA_TOWN_CENTER_NOT_OPTIMIZED"
-                        result["routes"].append(v)
+                    for name, via in (("Hildrizhausen", HILDRIZHAUSEN), ("Holzgerlingen", HOLZGERLINGEN)):
+                        time.sleep(1.3)
+                        result["fetches"]+=1
+                        try:
+                            forced=fetch_json(route_request(a,b,via=via),MAX_ROUTE_BYTES)
+                            for v in parse_routes(forced,direction+"-via-"+name)[:1]:
+                                v["variant"]="FORCED_VIA_TOWN_CENTER_NOT_OPTIMIZED"
+                                result["routes"].append(v)
+                        except SourceFailure as e:
+                            result["failures"].append({"source":"OSRM","direction":direction+"-via-"+name,"code":str(e)})
             except SourceFailure as e:
                 result["failures"].append({"source":"OSRM","direction":direction,"code":str(e)})
             time.sleep(1.3)  # demo fair-use 1 request per second
