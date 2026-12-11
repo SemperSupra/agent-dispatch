@@ -18,7 +18,7 @@ MIN_HOST_MEM_KIB=$((11 * 1024 * 1024))
 MIN_HOST_FREE_KIB=$((28 * 1024 * 1024))
 
 usage() {
-  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
+  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--qemu-runtime stock|qemu-cre] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
 }
 
 OUT=""
@@ -39,6 +39,9 @@ G5_MATRIX_PRODUCER=""
 CONTAINER_FIXTURE_DIR=""
 CONTAINER_FIXTURE_PRODUCER=""
 SESSION_MANIFEST=""
+QEMU_RUNTIME="stock"
+QEMU_SELECTION_JSON=""
+QEMU_EXECUTABLE=""
 VANILLA_COLLAGE_READBACK=false
 VANILLA_LANTERN_ZIP=""
 VANILLA_LANTERN_MANIFEST=""
@@ -67,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --container-fixture-dir) CONTAINER_FIXTURE_DIR="$2"; shift 2 ;;
     --container-fixture-producer) CONTAINER_FIXTURE_PRODUCER="$2"; shift 2 ;;
     --session-manifest) SESSION_MANIFEST="$2"; shift 2 ;;
+    --qemu-runtime) QEMU_RUNTIME="$2"; shift 2 ;;
     --vanilla-collage-readback) VANILLA_COLLAGE_READBACK=true; shift ;;
     --vanilla-lantern-zip) VANILLA_LANTERN_ZIP="$2"; shift 2 ;;
     --vanilla-lantern-manifest) VANILLA_LANTERN_MANIFEST="$2"; shift 2 ;;
@@ -79,6 +83,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n "$OUT" ]] || { usage >&2; exit 2; }
+# Refuse an unavailable profile before state allocation or any guest action.
+python3 "$SCRIPT_DIR/truenas_outer_qemu_profile.py" --profile "$QEMU_RUNTIME" --check-admission >/dev/null || exit 2
 [[ -f "$TARGET_REGISTRY" ]] || { echo "missing exact TrueNAS target registry: $TARGET_REGISTRY" >&2; exit 2; }
 TARGET_ENV="$(python3 "$SCRIPT_DIR/truenas_rdte_target.py" --registry "$TARGET_REGISTRY" --version "$TARGET_VERSION" --shell)" || exit 2
 # truenas_rdte_target.py emits only shell-quoted values after strict registry validation.
@@ -225,6 +231,7 @@ write_receipt() {
   export R_RPC_OK="$RPC_DISCOVERY_OK" R_RPC_DISCOVERY="$RPC_DISCOVERY_JSON" R_QEMU_ALIVE="$QEMU_ALIVE_AT_GATE"
   export R_INSTALL_RESULT="$INSTALL_RESULT_JSON" R_MIDDLEWARE_RESULT="$MIDDLEWARE_RESULT_JSON" R_POOL_RESULT="$POOL_RESULT_JSON" R_COMPUTE_RESULT="$COMPUTE_RESULT_JSON" R_APP_RESULT="$APP_RESULT_JSON" R_LIFECYCLE_RESULT="$LIFECYCLE_RESULT_JSON" R_FOUNDRY_RESULT="$FOUNDRY_RESULT_JSON" R_SESSION_RESULT="$SESSION_RESULT_JSON"
   export R_FOUNDRY_CONTROL_DIR="$FOUNDRY_CONTROL_DIR"
+  export R_QEMU_RUNTIME="$QEMU_RUNTIME" R_QEMU_SELECTION="$QEMU_SELECTION_JSON"
   python3 - <<'PY'
 import json, os, pathlib
 
@@ -330,6 +337,8 @@ payload = {
   "foundry_materialization": json.loads(os.environ["R_FOUNDRY_RESULT"]) if os.environ.get("R_FOUNDRY_RESULT") else None,
   "session_execution": json.loads(os.environ["R_SESSION_RESULT"]) if os.environ.get("R_SESSION_RESULT") else None,
   "qemu_alive_at_gate": os.environ.get("R_QEMU_ALIVE"),
+  "outer_runtime_requested": os.environ["R_QEMU_RUNTIME"],
+  "outer_runtime_selection": json.loads(os.environ["R_QEMU_SELECTION"]) if os.environ.get("R_QEMU_SELECTION") else None,
   "serial_tail": os.environ.get("R_SERIAL", ""),
   "limitations": [
     "T0 proves pinned vendor media integrity and installer-environment boot under the disposable virtual target profile.",
@@ -449,10 +458,13 @@ if [[ "$RUNG" == "t2" || "$RUNG" == "t3" || "$RUNG" == "t4" || "$RUNG" == "t5" |
     fi
   fi
 fi
-for cmd in curl sha256sum qemu-img qemu-system-x86_64 xorriso python3; do
+for cmd in curl sha256sum qemu-img xorriso python3; do
   command -v "$cmd" >/dev/null 2>&1 || fail_evidence ENVIRONMENT_FAILURE preflight "missing prerequisite: $cmd"
 done
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || fail_evidence ENVIRONMENT_FAILURE preflight "requires Linux x86_64"
+QEMU_SELECTION_JSON="$(python3 "$SCRIPT_DIR/truenas_outer_qemu_profile.py" --profile "$QEMU_RUNTIME")" ||
+  fail_evidence ENVIRONMENT_FAILURE preflight "selected QEMU runtime identity unavailable"
+QEMU_EXECUTABLE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["executable"])' <<<"$QEMU_SELECTION_JSON")"
 [[ -e /dev/kvm ]] || fail_evidence ENVIRONMENT_FAILURE preflight "/dev/kvm absent"
 sudo -n test -r /dev/kvm && sudo -n test -w /dev/kvm || fail_evidence ENVIRONMENT_FAILURE preflight "passwordless sudo KVM boundary unavailable"
 
@@ -577,7 +589,7 @@ s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
 PY
 )"
 : >"$STATE_DIR/serial.log"
-sudo -n qemu-system-x86_64 \
+sudo -n "$QEMU_EXECUTABLE" \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=virtio,format=qcow2" \
   -cdrom "$SERIAL_ISO" -boot order=d \
@@ -744,7 +756,7 @@ PY
   FOLIORELAY_HOSTFWD=",hostfwd=tcp:127.0.0.1:${FOLIORELAY_CONTROL_HOST_PORT}-:18443,hostfwd=tcp:127.0.0.1:${FOLIORELAY_IPP_HOST_PORT}-:8634,hostfwd=tcp:127.0.0.1:${FOLIORELAY_OBSERVER_HOST_PORT}-:18081"
 fi
 : >"$STATE_DIR/serial.log"
-sudo -n qemu-system-x86_64 \
+sudo -n "$QEMU_EXECUTABLE" \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=none,id=rdteboot,format=qcow2" \
   -device "virtio-blk-pci,drive=rdteboot,id=rdte-boot,addr=0x4,bootindex=1" \

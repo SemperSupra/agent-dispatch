@@ -1,0 +1,87 @@
+name: TrueNAS outer runtime and hot-pair binding contracts
+
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-hot-telemetry-gate-20261211
+      - rdte/truenas-hot-observation-20261211
+      - experiment/gha-kvm-system-rdte
+    paths:
+      - config/truenas-outer-qemu-profiles.json
+      - scripts/truenas_outer_qemu_profile.py
+      - scripts/truenas_session_hot_binding.py
+      - scripts/gha_kvm_truenas_rdte.sh
+      - tests/test_truenas_outer_qemu_profile.py
+      - tests/test_truenas_session_hot_binding.py
+      - .github/workflows/gha-kvm-system-rdte.yml
+      - .github/workflows/qualify-truenas-outer-runtime.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate existing wrapper syntax and offline contracts
+        run: |
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
+  stock-identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Resolve installed stock system executable (no guest)
+        run: |
+          if ! test -x /usr/bin/qemu-system-x86_64; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-system-x86
+          fi
+          python3 scripts/truenas_outer_qemu_profile.py --profile stock
+          /usr/bin/qemu-system-x86_64 --version
+          if python3 scripts/truenas_outer_qemu_profile.py --profile qemu-cre --check-admission; then
+            echo "CRE unexpectedly admitted" >&2
+            exit 1
+          fi
+  revalidate-prepared-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-preparation
+          path: ${{ runner.temp }}/hot-plan
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - name: Revalidate actual prior control artifacts and exact prepared manifest
+        run: |
+          python3 scripts/truenas_session_hot_binding.py \
+            --prepared-plan "$RUNNER_TEMP/hot-plan/plan.json" \
+            --litellm-control "$RUNNER_TEMP/lite-control" \
+            --wow-control "$RUNNER_TEMP/wow-control"
