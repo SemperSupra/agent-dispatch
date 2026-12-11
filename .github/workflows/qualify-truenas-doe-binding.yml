@@ -1,0 +1,148 @@
+name: TrueNAS finite DOE binding contracts (no native execution)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-hot-doe-prep-20261211
+    paths:
+      - .github/workflows/qualify-truenas-doe-binding.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-doe-binding-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/doe
+          github-token: ${{ github.token }}
+          run-id: 48753219285
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - name: Verify exact candidate bindings and unchanged native admission
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import copy
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import shutil
+
+          from truenas_session_hot_binding import (
+              DOE_ARMS, DOE_REFERENCE_SHA, verify_doe_candidate, bind_doe_candidate,
+          )
+          from truenas_session_hot_plan import ROOT
+          from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
+          from truenas_session_runner import stable_topological_capsules
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          raw = (temp / "doe/preparation.json").read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926"
+          prepared = json.loads(raw)
+          assert prepared["reference_manifest_sha256"] == DOE_REFERENCE_SHA
+          assert [v["arm"] for v in prepared["variant_manifests"]] == list(DOE_ARMS)
+          targets = ROOT / "config/truenas-rdte-targets.json"
+          providers = ROOT / "config/truenas-capsule-providers.json"
+          lite, wow = temp / "lite", temp / "wow"
+          password = temp / "synthetic-binding-only.txt"
+          password.write_text("not-a-credential")
+          expected = {
+              "cold-litellm": ["litellm-t6"],
+              "cold-wow": ["wow-sidecar-t6"],
+              "hot-reversed": ["wow-sidecar-t6", "litellm-t6"],
+          }
+          cases = 0
+
+          def refuse(label, fn):
+              global cases
+              try:
+                  fn()
+              except SessionError:
+                  cases += 1
+                  print("REFUSED", label)
+                  return
+              raise AssertionError("unexpectedly accepted: " + label)
+
+          for candidate in prepared["variant_manifests"]:
+              arm = candidate["arm"]
+              verified, reference = verify_doe_candidate(candidate, lite, wow, targets, providers)
+              assert verified == candidate
+              assert reference["manifest"]["manifest_sha256"] == DOE_REFERENCE_SHA
+              assert [r["provider"] for r in stable_topological_capsules(verified["manifest"]["capsules"])] == expected[arm]
+              context = bind_doe_candidate(candidate, lite, wow, targets, providers,
+                                          8443, True, 30401, password)
+              assert list(context["providers"]) == expected[arm]
+              assert context["manifest_sha256"] == DOE_ARMS[arm][1]
+              assert context["native_launch_authorized"] is False
+              assert context["native_forwarding_observed"] is False
+              assert context["host"] == "127.0.0.1"
+              for key in expected[arm]:
+                  original = next(row for row in verified["bindings"] if row["provider"] == key)
+                  assert context["providers"][key]["foundry_commit"] == original["foundry_ref"]
+                  assert context["providers"][key]["ports"] == ({"service": 30401} if key == "litellm-t6" else {})
+              path = temp / (arm + "-held.json")
+              path.write_text(json.dumps(verified["manifest"]))
+              refuse(arm + ": existing native manifest gate", lambda: validate_manifest(path, targets, providers))
+              for field, value in [("native_launch_authorized", True), ("runtime_executed", 0), ("classification", "ADMITTED")]:
+                  bad = dict(candidate, **{field: value})
+                  refuse(arm + ": " + field, lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+              bad = copy.deepcopy(candidate)
+              bad["manifest"]["budget"]["guest_memory_mib"] = 12288
+              bad["manifest"]["manifest_sha256"] = manifest_digest(bad["manifest"])
+              refuse(arm + ": rehashed resource change", lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+              bad = copy.deepcopy(candidate)
+              bad["bindings"][0]["bundle_sha256"] = "0" * 64
+              refuse(arm + ": wrong artifact", lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+              refuse(arm + ": colliding loopback ports", lambda: bind_doe_candidate(
+                  candidate, lite, wow, targets, providers, 8443, True, 8443, password))
+              refuse(arm + ": overlapping provider directories", lambda: verify_doe_candidate(
+                  candidate, lite, lite, targets, providers))
+              print("BOUND_HELD", arm, DOE_ARMS[arm][1], " ".join(expected[arm]))
+
+          reversed_arm = prepared["variant_manifests"][-1]
+          bad = copy.deepcopy(reversed_arm)
+          bad["manifest"]["capsules"].reverse()
+          bad["bindings"].reverse()
+          bad["manifest"]["manifest_sha256"] = manifest_digest(bad["manifest"])
+          refuse("rehashed order drift", lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+          bad = dict(reversed_arm, arm="arbitrary")
+          refuse("unregistered arm", lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+          bad = copy.deepcopy(reversed_arm)
+          bad["manifest"]["capsules"].append(copy.deepcopy(bad["manifest"]["capsules"][0]))
+          bad["manifest"]["manifest_sha256"] = manifest_digest(bad["manifest"])
+          refuse("duplicate capsule", lambda: verify_doe_candidate(bad, lite, wow, targets, providers))
+          copy_dir = temp / "modified-lite"
+          shutil.copytree(lite, copy_dir)
+          (copy_dir / "values.yaml").write_bytes((copy_dir / "values.yaml").read_bytes() + b"\n")
+          refuse("original control byte drift", lambda: verify_doe_candidate(reversed_arm, copy_dir, wow, targets, providers))
+          assert cases == 28
+          print("DOE_BINDINGS_PASS: 3 exact held arms, 28 refusals; no guest, no probe execution, no admission change")
+          PY
+      - name: Existing session contract regression
+        run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
