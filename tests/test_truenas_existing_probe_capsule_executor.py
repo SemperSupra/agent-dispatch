@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import json
+import os
+import subprocess
 import pathlib
 import sys
 import stat
@@ -332,6 +334,43 @@ pathlib.Path(a.out).write_text(json.dumps({
                 descriptor["manifest_sha256"] = context["manifest_sha256"] = value
                 with self.assertRaisesRegex(SessionError, "context manifest identity mismatch"):
                     exe.build_probe_command(descriptor, context, root / "receipt.json")
+
+    def test_actual_single_capsule_context_builder_preserves_binding(self):
+        harness = (ROOT / "scripts/gha_kvm_truenas_rdte.sh").read_text()
+        builder = harness.split("  python3 - \"$SESSION_CONTEXT\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        for provider in exe.PROVIDER_PORT_ARGS:
+            with self.subTest(provider=provider):
+                root, descriptor, ctx = self.fixture(provider)
+                selector = provider.removesuffix("-t6")
+                version = "25.04.1" if provider == "minecraft-paper-t6" else "26.0.0-BETA.3"
+                binding = ctx["providers"][provider]
+                lowered = {"schema": "truenas-single-capsule-lowering/v1",
+                           "provider": provider, "existing_selector": selector,
+                           "version": version, "manifest_sha256": descriptor["manifest_sha256"]}
+                env = dict(os.environ, SCTX_PRODUCT=selector, SCTX_LOWERED=json.dumps(lowered),
+                    SCTX_TARGET_VERSION=version, SCTX_TARGET_SYSTEM="TrueNAS-"+version,
+                    SCTX_MIDDLEWARE_PORT=str(ctx["middleware_port"]),
+                    SCTX_PASSWORD_FILE=ctx["password_file"], SCTX_TLS="true",
+                    SCTX_CONTROL_DIR=binding["control_dir"], SCTX_FOUNDRY_COMMIT=binding["foundry_commit"],
+                    SCTX_LITELLM_PORT="18100", SCTX_GARM_PORT="18101",
+                    SCTX_FOLIO_CONTROL="18102", SCTX_FOLIO_IPP="18103", SCTX_FOLIO_OBSERVER="18104",
+                    SCTX_FOLIO_OBSERVER_BINARY=str(root/"observer"),
+                    SCTX_MINECRAFT_STATUS_PORT="18105",
+                    SCTX_MINECRAFT_ORACLE=str(root/"minecraft_java_status_oracle.py"))
+                out = root/"built.json"
+                subprocess.run([sys.executable, "-c", builder, str(out)], env=env, check=True,
+                               capture_output=True, timeout=5)
+                built = json.loads(out.read_text())
+                self.assertEqual(built, ctx)
+                exe.build_probe_command(descriptor, built, root/"receipt.json")
+                for field, value in (("provider","wrong-t6"),("existing_selector","wrong"),
+                                     ("version","wrong"),("schema","wrong")):
+                    invalid = dict(lowered, **{field:value})
+                    bad = root/("bad-"+field+".json")
+                    cp = subprocess.run([sys.executable, "-c", builder, str(bad)],
+                        env=dict(env,SCTX_LOWERED=json.dumps(invalid)), capture_output=True, timeout=5)
+                    self.assertNotEqual(cp.returncode,0)
+                    self.assertFalse(bad.exists())
 
     def test_remote_host_is_not_admitted(self):
         root, descriptor, context = self.fixture("garm-t6")
