@@ -27,6 +27,8 @@ jobs:
           go test -race -count=2 ./...
           go vet ./...
           go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl" .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-windows-amd64.exe" .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-darwin-arm64" .
           "${RUNNER_TEMP}/rdte-nodectl" describe >/dev/null
           echo RDT_E_NODE_TOOLBELT_HOSTED_PASS
           # A public, synthesized READ-ONLY identity fixture; NOT a coordinator claim.
