@@ -119,7 +119,8 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
             "cross_tenant_filtered":True,"source_upsert_risk":True,
             "native_system_time_parity":False,"native_source_immutability":False,
             "model_inference":False,"native_pst_qualified":False,
-            "fixture_sha256":"a"*64,"verdict_sha256":"b"*64,
+            "fixture_sha256":"da98edee7df6154843599023423852976aec7399d710382aaedaac155dda984e",
+            "verdict_sha256":"b"*64,
         }
     elif profile_id == "mail-temporal-xtdb-r2":
         fixed_result={
@@ -201,6 +202,17 @@ class AssignmentExecutionTests(unittest.TestCase):
                 self.assertEqual(v["assignment_sha256"], p["assignment_sha256"])
                 self.assertEqual(v["receipt_sha256"], hashlib.sha256(encoded).hexdigest())
                 self.assertEqual(v["native_run_id"], RUN_ID)
+
+    def test_xtdb_assignment_requires_exact_fixture(self):
+        raw, plan, receipt, encoded = built("mail-xtdb-frozen-oracle-r3")
+        self.assertEqual(check(raw, encoded, plan["runner"])["classification"], "PASS")
+
+        receipt["result"]["fixture_sha256"] = "a" * 64
+        # check() recomputes the receipt hash, so this tests fixture binding.
+        with self.assertRaisesRegex(
+            verifier.base.VerdictError, "XTDB_FROZEN_TEMPORAL_GOLD_OR_SCOPE_INVALID"
+        ):
+            check(raw, json.dumps(receipt).encode(), plan["runner"])
 
     def test_digest_drift_rejected_before_cpu_execution(self):
         raw, p, receipt, encoded = built()
