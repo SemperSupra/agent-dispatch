@@ -105,7 +105,8 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
             "immutable_source_denied":True,"restart_verified":True,
             "cross_tenant_blocked":True,"network_port_published":False,
             "model_inference":False,"native_pst_qualified":False,
-            "fixture_sha256":"a"*64,"verdict_sha256":"b"*64,
+            "fixture_sha256":"da98edee7df6154843599023423852976aec7399d710382aaedaac155dda984e",
+            "verdict_sha256":"b"*64,
         }
     elif profile_id == "mail-xtdb-frozen-oracle-r3":
         fixed_result={
