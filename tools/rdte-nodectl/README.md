@@ -3,8 +3,8 @@
 A deliberately small **Go standard-library** GitHub Actions adapter for **humans,
 automation and agents**. It is not a new job scheduler, provider registry,
 permission broker or TrueNAS control plane. Agent Dispatch, its immutable
-DLE, the private [TrueNAS batch queue #986](https://github.com/SemperSupra/agent-dispatch-private/issues/986),
-and [coordination #480](https://github.com/SemperSupra/agent-dispatch-private/issues/480)
+DLE, the private TrueNAS batch queue (issue #986),
+and coordination authority (issue #480)
 remain the authorities; GitHub Actions owns actual public job/run identity and
 the exclusive `agent-dispatch-heavyweight-rdte` job group.
 
@@ -44,17 +44,17 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -trimpath -o /tmp/rdte-nodect
 ./rdte-nodectl describe
 # GET-only commands; use exact frozen claim JSON prepared locally:
 ./rdte-nodectl start --plan claim.json
-GITHUB_TOKEN=<scoped-token> ./rdte-nodectl start --plan claim.json --apply
+./rdte-nodectl start --plan claim.json --apply
 ./rdte-nodectl status --plan claim.json --run-id 48793815879
 ./rdte-nodectl watch --plan claim.json --run-id 48793815879 --count 6 --every-seconds 10
 ./rdte-nodectl evidence --plan claim.json --run-id 48793815879
 GITHUB_TOKEN=<scoped-token> ./rdte-nodectl stop --plan claim.json --run-id 48793815879 --apply --ack-ambiguous-retirement
 ```
 
-The example run ID is a historical one-shot **to observe, never replay**.
-In shell snippets above, `<scoped-token>` is a placeholder, not a value
-to enter literally; supply credentials through a secure local environment
-rather than scripts or command-line arguments.
+The example run ID is an already-launched one-shot **to observe, never replay**.
+Set `RDTE_AUTHORITY_REPO`, `RDTE_COORDINATOR_LOGIN`, and a scoped
+`GITHUB_TOKEN` only in the invoking trusted local environment; never put
+these values in shell history, public CI, committed files or guest inputs.
 
 ## Authority and safety
 
