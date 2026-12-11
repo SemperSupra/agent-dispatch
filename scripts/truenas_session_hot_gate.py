@@ -14,6 +14,15 @@ from truenas_session_manifest import SessionError
 import truenas_session_runner as runner
 
 
+# Finite public-safe failure provenance, not raw RPC messages or provider output.
+DIAGNOSTIC_CODES = frozenset({
+    "COMPLETE", "BINDING_REFUSED", "CAMPAIGN_RESERVE", "PRE_WITNESS_REFUSED",
+    "CAPSULE_BUDGET", "PRE_OBSERVATION_UNAVAILABLE", "POST_OBSERVATION_UNAVAILABLE",
+    "PROVIDER_COMPLETION_UNCERTAIN", "PROVIDER_VERDICT_NOT_SUPPORTED",
+    "POST_WITNESS_REFUSED", "UPSTREAM_SESSION_STOP", "DEPENDENCY_NOT_SUPPORTED",
+})
+
+
 def valid_integer(value):
     return type(value) is int and value >= 0
 
@@ -90,7 +99,7 @@ class HotPairGate:
         return (witness["classification"] == "OBSERVATION_CLEAN_NOT_ADMITTED"
                 and witness["resource_observations_satisfied"] is True)
 
-    def refusal(self, capsule, provider, manifest_sha256, reason, witness=None):
+    def refusal(self, capsule, provider, manifest_sha256, reason, code, witness=None):
         receipt = runner.not_executed_receipt(capsule, provider, manifest_sha256, reason)
         receipt.update({
             "authority_satisfied": bool(witness and witness["identity_satisfied"]),
@@ -99,6 +108,7 @@ class HotPairGate:
             "resource_guardrail_satisfied": bool(witness and witness["resource_observations_satisfied"]),
             "gate_pre": witness,
             "provider_verdict": None,
+            "diagnostic_code": code,
         })
         return receipt
 
@@ -110,22 +120,22 @@ class HotPairGate:
                 or provider.get("probe") != SPECS[capsule["provider"]]["probe"]
                 or capsule.get("namespace") != SPECS[capsule["provider"]]["app"]
                 or expected_id in self.consumed_capsules):
-            return self.refusal(capsule, provider, manifest_sha256, "exact hot-pair binding refused")
+            return self.refusal(capsule, provider, manifest_sha256, "exact hot-pair binding refused", "BINDING_REFUSED")
         try:
             if self.deadline - self.clock() <= self.reserve_seconds:
-                return self.refusal(capsule, provider, manifest_sha256, "campaign time reserve exhausted")
+                return self.refusal(capsule, provider, manifest_sha256, "campaign time reserve exhausted", "CAMPAIGN_RESERVE")
             before = self.capture_next()
             pre = self.witness(self.baseline, before)
             if not self.clean(pre):
-                return self.refusal(capsule, provider, manifest_sha256, "independent pre-observation refused", pre)
+                return self.refusal(capsule, provider, manifest_sha256, "independent pre-observation refused", "PRE_WITNESS_REFUSED", pre)
             remaining = self.deadline - self.clock() - self.reserve_seconds
             estimate = capsule["resources"]["estimated_minutes"]
             if remaining <= 0 or not valid_integer(estimate) or estimate == 0:
-                return self.refusal(capsule, provider, manifest_sha256, "capsule time budget exhausted")
+                return self.refusal(capsule, provider, manifest_sha256, "capsule time budget exhausted", "CAPSULE_BUDGET")
             timeout = min(remaining, estimate * 60)
         except Exception as exc:
             return self.refusal(capsule, provider, manifest_sha256,
-                                "pre-observation unavailable: " + type(exc).__name__)
+                                "pre-observation unavailable: " + type(exc).__name__, "PRE_OBSERVATION_UNAVAILABLE")
 
         self.consumed_capsules.add(expected_id)
         started = self.clock()
@@ -160,4 +170,15 @@ class HotPairGate:
                                              "platform_healthy", "resource_guardrail_satisfied")):
             if provider_verdict == "SUPPORTED":
                 receipt["verdict"] = "ORACLE_FAILURE"
+        if not terminal:
+            receipt["diagnostic_code"] = "PROVIDER_COMPLETION_UNCERTAIN"
+        elif post is None:
+            receipt["diagnostic_code"] = "POST_OBSERVATION_UNAVAILABLE"
+        elif not all(receipt[key] for key in ("authority_satisfied", "cleanup_satisfied",
+                                               "platform_healthy", "resource_guardrail_satisfied")):
+            receipt["diagnostic_code"] = "POST_WITNESS_REFUSED"
+        elif provider_verdict != "SUPPORTED":
+            receipt["diagnostic_code"] = "PROVIDER_VERDICT_NOT_SUPPORTED"
+        else:
+            receipt["diagnostic_code"] = "COMPLETE"
         return receipt

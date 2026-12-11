@@ -10,6 +10,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import truenas_session_hot_gate as hot
+from truenas_session_hot_native_pair import minimize_capsule_row
 import truenas_session_hot_observer as obs
 import truenas_session_runner as runner
 import truenas_session_manifest as manifest_mod
@@ -85,6 +86,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual([x["verdict"] for x in result["capsules"]], ["SUPPORTED", "SUPPORTED"])
         self.assertFalse(result["product_acceptance_inferred"])
         self.assertFalse(result["capsules"][0]["gate_post"]["sample_age_proven"])
+        self.assertEqual([x["diagnostic_code"] for x in result["capsules"]], ["COMPLETE", "COMPLETE"])
 
     def test_preexisting_residue_refuses_before_mutation(self):
         before = self.snapshot(2)
@@ -102,6 +104,8 @@ class GateTests(unittest.TestCase):
         result = self.run_pair()
         self.assertEqual(self.events, ["observe"])
         self.assertEqual(result["classification"], "RESOURCE_GUARDRAIL")
+        self.assertEqual([x["diagnostic_code"] for x in result["capsules"]],
+                         ["PRE_WITNESS_REFUSED", "UPSTREAM_SESSION_STOP"])
 
     def test_post_residue_stops_successor_without_masking_provider_result(self):
         after = self.snapshot(3)
@@ -114,6 +118,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(first["provider_verdict"], "SUPPORTED")
         self.assertEqual(first["verdict"], "ORACLE_FAILURE")
         self.assertEqual(second["verdict"], "NOT_EXECUTED")
+        self.assertEqual(first["diagnostic_code"], "POST_WITNESS_REFUSED")
+        self.assertEqual(second["diagnostic_code"], "UPSTREAM_SESSION_STOP")
 
     def test_clean_terminal_product_failure_allows_independent_successor(self):
         def execute(*args, **kwargs):
@@ -124,6 +130,7 @@ class GateTests(unittest.TestCase):
         result = self.run_pair(execute)
         self.assertEqual([x["verdict"] for x in result["capsules"]], ["ORACLE_FAILURE", "SUPPORTED"])
         self.assertEqual(result["classification"], "SESSION_CLEAN")
+        self.assertEqual(result["capsules"][0]["diagnostic_code"], "PROVIDER_VERDICT_NOT_SUPPORTED")
 
     def test_ambiguous_provider_failure_is_not_reconciled_by_inventory_only(self):
         def execute(*args, **kwargs):
@@ -133,18 +140,44 @@ class GateTests(unittest.TestCase):
         result = self.run_pair(execute)
         self.assertEqual(result["capsules"][0]["verdict"], "HARNESS_FAILURE")
         self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
+        self.assertEqual(result["capsules"][0]["diagnostic_code"], "PROVIDER_COMPLETION_UNCERTAIN")
 
     def test_stale_successor_pre_observation_refuses_reuse(self):
         self.pending = iter([self.snapshot(2), self.snapshot(3), self.snapshot(2)])
         result = self.run_pair()
         self.assertEqual(self.events, ["observe", "litellm-t6", "observe", "observe"])
         self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
+        self.assertEqual(result["capsules"][1]["diagnostic_code"], "PRE_OBSERVATION_UNAVAILABLE")
 
     def test_missing_post_witness_stops(self):
         self.pending = iter([self.snapshot(2)])
         result = self.run_pair()
         self.assertEqual(result["capsules"][0]["verdict"], "HARNESS_FAILURE")
         self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
+        self.assertEqual(result["capsules"][0]["diagnostic_code"], "POST_OBSERVATION_UNAVAILABLE")
+
+    def test_public_projection_retains_codes_not_raw_failure_material(self):
+        for code in hot.DIAGNOSTIC_CODES:
+            projected = minimize_capsule_row({"diagnostic_code": code, "reason": "synthetic-secret",
+                                               "provider_receipt": {"detail": "synthetic-secret"},
+                                               "provider_returncode": 2})
+            self.assertEqual(projected["diagnostic_code"], code)
+            self.assertEqual(projected["provider_returncode"], 2)
+            self.assertNotIn("synthetic-secret", json.dumps(projected))
+        for value in ("synthetic-secret", ["COMPLETE"], None):
+            projected = minimize_capsule_row({"diagnostic_code": value, "provider_returncode": True})
+            self.assertEqual(projected["diagnostic_code"], "UNCLASSIFIED")
+            self.assertIsNone(projected["provider_returncode"])
+
+    def test_reserve_refusal_retains_stage(self):
+        gate = self.gate()
+        gate.clock = lambda: 590
+        provider = next(p for p in self.providers if p["id"] == self.caps[0]["provider"])
+        result = gate(pathlib.Path("unused"), self.caps[0], provider, self.doc["manifest_sha256"],
+                      pathlib.Path("unused"), pathlib.Path("unused"))
+        self.assertEqual(result["verdict"], "NOT_EXECUTED")
+        self.assertEqual(result["diagnostic_code"], "CAMPAIGN_RESERVE")
+        self.assertEqual(self.events, [])
 
 
 if __name__ == "__main__":

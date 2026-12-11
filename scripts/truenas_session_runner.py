@@ -277,6 +277,7 @@ def run_session(
                 validated["manifest_sha256"],
                 f"session stopped: {stop_classification}: {stop_reason}",
             )
+            receipt["diagnostic_code"] = "UPSTREAM_SESSION_STOP"
             receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             receipts.append(receipt)
             continue
@@ -293,6 +294,7 @@ def run_session(
                 validated["manifest_sha256"],
                 "unsatisfied dependencies: " + ", ".join(failed_dependencies),
             )
+            receipt["diagnostic_code"] = "DEPENDENCY_NOT_SUPPORTED"
             receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             receipts.append(receipt)
             outcomes[capsule["id"]] = validate_capsule_receipt(
