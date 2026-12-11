@@ -24,60 +24,8 @@ const (
  githubAPI = "https://api.github.com"
  maxReply = 1 << 20
 )
-var repoRE = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+// rdte-nodectl is a thin, bounded GitHub Actions node lifecycle adapter.
-// GitHub owns native runs; Agent Dispatch and the private queue own admission.
-// No arbitrary command execution, scheduler, claims, or success promotion occurs here.
-package main
-
-import (
- "bytes"
- "context"
- "encoding/json"
- "errors"
- "flag"
- "fmt"
- "io"
- "net/http"
- "net/url"
- "os"
- "regexp"
- "strings"
- "time"
-)
-
-const (
- publicRepo = "SemperSupra/agent-dispatch"
- githubAPI = "https://api.github.com"
- maxReply = 1 << 20
-)
-)
-var hex40 = regexp.MustCompile(`^[0-9a-f]{40}// rdte-nodectl is a thin, bounded GitHub Actions node lifecycle adapter.
-// GitHub owns native runs; Agent Dispatch and the private queue own admission.
-// No arbitrary command execution, scheduler, claims, or success promotion occurs here.
-package main
-
-import (
- "bytes"
- "context"
- "encoding/json"
- "errors"
- "flag"
- "fmt"
- "io"
- "net/http"
- "net/url"
- "os"
- "regexp"
- "strings"
- "time"
-)
-
-const (
- publicRepo = "SemperSupra/agent-dispatch"
- githubAPI = "https://api.github.com"
- maxReply = 1 << 20
-)
-)
+var repoRE = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+var hex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var branchRE = regexp.MustCompile(`^rdte/[a-z0-9][a-z0-9._/-]{5,96}$`)
 var workflowRE = regexp.MustCompile(`^\.github/workflows/qualify-[a-z0-9-]+-one-shot\.yml$`)
 
@@ -195,7 +143,7 @@ func verifyClaim(ctx context.Context,c Client,p Plan)error{
  }
  err:=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/comments/%d",c.AuthorityRepo,p.ClaimCommentID),nil,&comment)
  if err!=nil{return err}
- if comment.User.Login!=c.CoordinatorLogin||comment.CreatedAt==""||comment.CreatedAt!=comment.UpdatedAt {
+ if comment.User.Login!=c.CoordinatorLogin||comment.CreatedAt==""||comment.CreatedAt!=comment.UpdatedAt ||comment.IssueURL!=fmt.Sprintf("https://api.github.com/repos/%s/issues/%d",c.AuthorityRepo,p.RequestIssue) {
   return errors.New("coordinator identity or original claim immutability not verified")
  }
  marker:="```json\n"
