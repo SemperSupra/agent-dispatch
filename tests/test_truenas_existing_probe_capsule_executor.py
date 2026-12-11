@@ -31,6 +31,8 @@ class ExistingProbeExecutorTests(unittest.TestCase):
         control.mkdir()
         oracle = root / "minecraft_java_status_oracle.py"
         oracle.write_text("# pinned synthetic oracle\n", encoding="utf-8")
+        observer = root / "observer"
+        observer.write_bytes(b"synthetic observer fixture")
         ports = {
             "litellm-t6": {"service": 18100},
             "wow-sidecar-t6": {},
@@ -66,6 +68,8 @@ class ExistingProbeExecutorTests(unittest.TestCase):
                     "ports": ports,
                     **({"status_oracle": str(oracle),
                         "expected_system_version": "TrueNAS-25.04.1"} if provider_id == "minecraft-paper-t6" else {}),
+                    **({"observer_binary": str(observer), "target_version": "26.0.0-BETA.3",
+                        "expected_system_version": "TrueNAS-26.0.0-BETA.3"} if provider_id == "foliorelay-t6" else {}),
                 }
             },
         }
@@ -86,7 +90,8 @@ class ExistingProbeExecutorTests(unittest.TestCase):
                 "--control-port", "18102",
                 "--ipp-port", "18103",
                 "--observer-port", "18104",
-                "--state-timeout", "300",
+                "--state-timeout", "300", "--observer-binary", "--target-version",
+                "26.0.0-BETA.3", "--expected-system-version", "TrueNAS-26.0.0-BETA.3",
             ],
         }
         for provider_id, required in expected.items():
@@ -185,6 +190,8 @@ p.add_argument("--out", required=True)
 p.add_argument("--host"); p.add_argument("--port"); p.add_argument("--password-file")
 p.add_argument("--control-dir"); p.add_argument("--foundry-commit")
 p.add_argument("--control-port"); p.add_argument("--ipp-port"); p.add_argument("--observer-port")
+p.add_argument("--observer-binary", required=True); p.add_argument("--target-version", required=True)
+p.add_argument("--expected-system-version", required=True)
 p.add_argument("--timeout"); p.add_argument("--job-timeout"); p.add_argument("--state-timeout")
 p.add_argument("--tls", action="store_true")
 a=p.parse_args()
@@ -200,6 +207,9 @@ pathlib.Path(a.out).write_text(json.dumps({
         password.write_text("test\n", encoding="utf-8")
         control = root / "control"
         control.mkdir()
+
+        observer = root / "observer"
+        observer.write_bytes(b"synthetic observer fixture")
 
         targets = root / "targets.json"
         targets.write_text(json.dumps({
@@ -264,6 +274,8 @@ pathlib.Path(a.out).write_text(json.dumps({
                     "control_dir":str(control),
                     "foundry_commit":"1"*40,
                     "ports":{"control":18102,"ipp":18103,"observer":18104},
+                    "observer_binary":str(observer),"target_version":"26.0.0-BETA.3",
+                    "expected_system_version":"TrueNAS-26.0.0-BETA.3",
                 }
             },
         })+"\n", encoding="utf-8")
@@ -291,6 +303,31 @@ pathlib.Path(a.out).write_text(json.dumps({
         self.assertEqual(result["capsules"][0]["verdict"], "SUPPORTED")
         self.assertTrue(result["capsules"][0]["cleanup_satisfied"])
         self.assertTrue(result["capsules"][0]["platform_healthy"])
+
+    def test_nonzero_with_supported_receipt_is_not_a_pass(self):
+        _, descriptor, _ = self.fixture("foliorelay-t6")
+        receipt = exe.wrap_receipt(descriptor, {"classification": "SUPPORTED", "oracleSatisfied": True}, 7, "")
+        self.assertEqual(receipt["verdict"], "HARNESS_FAILURE")
+        self.assertFalse(receipt["cleanup_satisfied"])
+        self.assertFalse(receipt["platform_healthy"])
+
+    def test_remote_host_is_not_admitted(self):
+        root, descriptor, context = self.fixture("garm-t6")
+        context["host"] = "example.invalid"
+        with self.assertRaisesRegex(SessionError, "local disposable"):
+            exe.build_probe_command(descriptor, context, root / "receipt.json")
+
+    def test_foliorelay_observer_artifact_required(self):
+        root, descriptor, context = self.fixture("foliorelay-t6")
+        context["providers"]["foliorelay-t6"]["observer_binary"] = str(root / "absent")
+        with self.assertRaisesRegex(SessionError, "observer artifact"):
+            exe.build_probe_command(descriptor, context, root / "receipt.json")
+
+    def test_duplicate_forwarding_ports_refused(self):
+        root, descriptor, context = self.fixture("foliorelay-t6")
+        context["providers"]["foliorelay-t6"]["ports"]["observer"] = 18102
+        with self.assertRaisesRegex(SessionError, "port collision"):
+            exe.build_probe_command(descriptor, context, root / "receipt.json")
 
     def test_context_requires_exact_provider_binding(self):
         root, descriptor, context = self.fixture("garm-t6")

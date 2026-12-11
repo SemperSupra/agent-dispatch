@@ -101,6 +101,8 @@ def build_probe_command(
     if context.get("schema") != SCHEMA:
         raise SessionError("unsupported capsule context schema")
     host = nonempty(context.get("host"), "context.host")
+    if host != "127.0.0.1":
+        raise SessionError("existing-probe session requires local disposable guest forwarding")
     middleware_port = positive_port(context.get("middleware_port"), "context.middleware_port")
     password_file = pathlib.Path(nonempty(context.get("password_file"), "context.password_file"))
     if not password_file.is_file():
@@ -134,8 +136,23 @@ def build_probe_command(
     ports = binding.get("ports", {})
     if not isinstance(ports, dict):
         raise SessionError(f"{provider_id}.ports must be an object")
+    if set(ports) != set(PROVIDER_PORT_ARGS[provider_id]):
+        raise SessionError("provider port binding inventory mismatch")
+    bound_ports = [positive_port(value, f"{provider_id}.ports.{name}") for name, value in ports.items()]
+    if middleware_port in bound_ports or len(bound_ports) != len(set(bound_ports)):
+        raise SessionError("provider forwarding port collision")
     for name, flag in PROVIDER_PORT_ARGS[provider_id].items():
-        command += [flag, str(positive_port(ports.get(name), f"{provider_id}.ports.{name}"))]
+        command += [flag, str(ports[name])]
+    if provider_id == "foliorelay-t6":
+        target_version = nonempty(binding.get("target_version"), "foliorelay.target_version")
+        expected_system_version = nonempty(binding.get("expected_system_version"), "foliorelay.expected_system_version")
+        if target_version not in {"25.04.1", "25.04.2.6", "25.10.7", "26.0.0-BETA.3"} or expected_system_version != "TrueNAS-" + target_version:
+            raise SessionError("FolioRelay target version mismatch")
+        observer = pathlib.Path(nonempty(binding.get("observer_binary"), "foliorelay.observer_binary"))
+        if not observer.is_file() or observer.is_symlink() or not 0 < observer.stat().st_size <= 6291456:
+            raise SessionError("FolioRelay observer artifact missing or outside size bound")
+        command += ["--observer-binary", str(observer), "--target-version", target_version,
+                    "--expected-system-version", expected_system_version]
     if provider_id == "minecraft-paper-t6":
         status_oracle = pathlib.Path(nonempty(binding.get("status_oracle"), "minecraft.status_oracle"))
         if not status_oracle.is_file() or status_oracle.name != "minecraft_java_status_oracle.py":
@@ -166,7 +183,8 @@ def wrap_receipt(
     capsule = descriptor["capsule"]
     provider = descriptor["provider"]
     supported = bool(
-        provider_receipt
+        returncode == 0
+        and provider_receipt
         and provider_receipt.get("classification") == "SUPPORTED"
         and provider_receipt.get("oracleSatisfied") is True
     )
@@ -182,7 +200,7 @@ def wrap_receipt(
         platform_healthy = False
         # Minecraft T6 provides independent, post-failure read-only cleanup
         # and platform witnesses. Do not promote the failed product oracle.
-        if provider["id"] == "minecraft-paper-t6" and provider_receipt:
+        if provider["id"] == "minecraft-paper-t6" and provider_receipt and observed in KNOWN_FAILURES:
             evidence = provider_receipt.get("cleanup") or {}
             cleanup_satisfied = (evidence.get("attempted") is True
                 and evidence.get("zero_residue") is True
@@ -191,7 +209,8 @@ def wrap_receipt(
             platform_healthy = (cleanup_satisfied
                 and provider_receipt.get("post_failure_platform_healthy") is True)
         reason = (
-            (provider_receipt or {}).get("detail")
+            ("provider returned nonzero with a claimed SUPPORTED receipt" if observed == "SUPPORTED" and returncode != 0 else None)
+            or (provider_receipt or {}).get("detail")
             or stderr.strip()
             or f"provider probe exited {returncode} without accepted receipt"
         )
@@ -225,6 +244,8 @@ def main() -> int:
         descriptor = load_json(a.capsule)
         context = load_json(a.context)
         provider_receipt = a.out.with_suffix(".provider.json")
+        if not a.dry_run and any(path.exists() or path.is_symlink() for path in (a.out, provider_receipt)):
+            raise SessionError("existing capsule/provider receipt refused before execution")
         command = build_probe_command(descriptor, context, provider_receipt)
         if a.dry_run:
             print(json.dumps({"schema":"truenas-capsule-command/v1","argv":command}, indent=2))
@@ -232,7 +253,8 @@ def main() -> int:
         cp = subprocess.run(command, text=True, capture_output=True, check=False)
         source = load_json(provider_receipt) if provider_receipt.is_file() else None
         receipt = wrap_receipt(descriptor, source, cp.returncode, cp.stderr)
-        a.out.write_text(json.dumps(receipt, indent=2, sort_keys=True)+"\n", encoding="utf-8")
+        with a.out.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(receipt, indent=2, sort_keys=True)+"\n")
         print(json.dumps(receipt, indent=2, sort_keys=True))
         return 0
     except (SessionError, OSError) as exc:
