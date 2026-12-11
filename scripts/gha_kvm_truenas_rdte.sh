@@ -18,7 +18,7 @@ MIN_HOST_MEM_KIB=$((11 * 1024 * 1024))
 MIN_HOST_FREE_KIB=$((28 * 1024 * 1024))
 
 usage() {
-  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--qemu-runtime stock|qemu-cre] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
+  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--qemu-runtime stock|qemu-cre] [--hot-native-observe] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
 }
 
 OUT=""
@@ -42,6 +42,12 @@ SESSION_MANIFEST=""
 QEMU_RUNTIME="stock"
 QEMU_SELECTION_JSON=""
 QEMU_EXECUTABLE=""
+HOT_NATIVE_OBSERVE=false
+HOT_QMP_SESSION=""
+HOT_QMP_PHASE=""
+HOT_QMP_RETIRE_ATTEMPTED=false
+HOT_HOST_JSON=""
+HOT_GUEST_JSON=""
 VANILLA_COLLAGE_READBACK=false
 VANILLA_LANTERN_ZIP=""
 VANILLA_LANTERN_MANIFEST=""
@@ -71,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --container-fixture-producer) CONTAINER_FIXTURE_PRODUCER="$2"; shift 2 ;;
     --session-manifest) SESSION_MANIFEST="$2"; shift 2 ;;
     --qemu-runtime) QEMU_RUNTIME="$2"; shift 2 ;;
+    --hot-native-observe) HOT_NATIVE_OBSERVE=true; shift ;;
     --vanilla-collage-readback) VANILLA_COLLAGE_READBACK=true; shift ;;
     --vanilla-lantern-zip) VANILLA_LANTERN_ZIP="$2"; shift 2 ;;
     --vanilla-lantern-manifest) VANILLA_LANTERN_MANIFEST="$2"; shift 2 ;;
@@ -91,6 +98,9 @@ TARGET_ENV="$(python3 "$SCRIPT_DIR/truenas_rdte_target.py" --registry "$TARGET_R
 eval "$TARGET_ENV"
 [[ "$RUNG" == "t0" || "$RUNG" == "t1" || "$RUNG" == "t2" || "$RUNG" == "t3" || "$RUNG" == "t4" || "$RUNG" == "t5" || "$RUNG" == "t6" ]] || { echo "rung must be t0, t1, t2, t3, t4, t5, or t6" >&2; exit 2; }
 [[ "$COMPUTE_FIXTURE" == "none" || "$COMPUTE_FIXTURE" == "container-c0" || "$COMPUTE_FIXTURE" == "vm-v0" || "$COMPUTE_FIXTURE" == "vm-v1" ]] || { echo "unsupported compute fixture: $COMPUTE_FIXTURE" >&2; exit 2; }
+if [[ "$HOT_NATIVE_OBSERVE" == "true" && ( "$VERSION" != "26.0.0-BETA.3" || "$RUNG" != "t5" || "$QEMU_RUNTIME" != "stock" || "$COMPUTE_FIXTURE" != "none" || -n "$SESSION_MANIFEST" ) ]]; then
+  echo "hot native observation requires exact stock disposable BETA.3 T5 without product session" >&2; exit 2
+fi
 if [[ "$COMPUTE_FIXTURE" != "none" && "$RUNG" != "t3" ]]; then
   echo "compute fixture $COMPUTE_FIXTURE requires rung t3" >&2
   exit 2
@@ -203,19 +213,55 @@ APP_RESULT_JSON=""
 LIFECYCLE_RESULT_JSON=""
 FOUNDRY_RESULT_JSON=""
 SESSION_RESULT_JSON=""
+start_qemu() {
+  local phase="$1"
+  shift
+  if [[ "$HOT_NATIVE_OBSERVE" == "true" ]]; then
+    HOT_QMP_PHASE="$phase"
+    HOT_QMP_RETIRE_ATTEMPTED=false
+    HOT_QMP_SESSION="$(sudo -n mktemp -d -- "$STATE_DIR/hot-${phase}.XXXXXX")" || return 1
+    sudo -n "$QEMU_EXECUTABLE" "$@" \
+      -qmp "unix:$HOT_QMP_SESSION/qmp.sock,server=on,wait=off" \
+      -daemonize -pidfile "$HOT_QMP_SESSION/qemu.pid" || return 1
+    QEMU_PID="$(sudo -n cat "$HOT_QMP_SESSION/qemu.pid")" || return 1
+    sudo -n python3 "$SCRIPT_DIR/cre_qmp_witness.py" observe "$HOT_QMP_SESSION" \
+      >"$OUT.hot/$phase-start.json"
+  else
+    sudo -n "$QEMU_EXECUTABLE" "$@" -daemonize -pidfile "$STATE_DIR/qemu.pid" || return 1
+    QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
+  fi
+}
+retire_hot_qemu() {
+  [[ -n "$HOT_QMP_SESSION" && "$HOT_QMP_RETIRE_ATTEMPTED" == "false" ]] || return 1
+  HOT_QMP_RETIRE_ATTEMPTED=true
+  sudo -n python3 "$SCRIPT_DIR/cre_qmp_witness.py" retire "$HOT_QMP_SESSION" \
+    >"$OUT.hot/$HOT_QMP_PHASE-retire.json" || return 1
+  sudo -n rm -f -- "$HOT_QMP_SESSION/incarnation.json" "$HOT_QMP_SESSION/qemu.pid" || return 1
+  sudo -n rmdir -- "$HOT_QMP_SESSION" || return 1
+  HOT_QMP_SESSION=""
+  QEMU_PID=""
+}
 cleanup() {
   set +e
-  if [[ -n "$QEMU_PID" ]]; then
+  if [[ -n "$HOT_QMP_SESSION" ]]; then
+    retire_hot_qemu || return 1
+  elif [[ -n "$QEMU_PID" ]]; then
     sudo -n kill "$QEMU_PID" >/dev/null 2>&1 || true
     sleep 1
     sudo -n kill -9 "$QEMU_PID" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$STATE_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 write_receipt() {
   local classification="$1" oracle="$2" phase="$3" detail="$4"
+  if [[ -n "$HOT_QMP_SESSION" ]] && ! retire_hot_qemu; then
+    classification=HARNESS_FAILURE; oracle=false; phase=hot-retirement
+    detail="owned QEMU retirement could not be verified"
+  fi
   local serial_tail=""
   if [[ -f "$STATE_DIR/serial.log" ]]; then
     serial_tail="$(tail -n 120 "$STATE_DIR/serial.log" | tr -d '\000' | sed -E 's/[^[:print:]\t]//g' | tail -c 16000)"
@@ -232,6 +278,7 @@ write_receipt() {
   export R_INSTALL_RESULT="$INSTALL_RESULT_JSON" R_MIDDLEWARE_RESULT="$MIDDLEWARE_RESULT_JSON" R_POOL_RESULT="$POOL_RESULT_JSON" R_COMPUTE_RESULT="$COMPUTE_RESULT_JSON" R_APP_RESULT="$APP_RESULT_JSON" R_LIFECYCLE_RESULT="$LIFECYCLE_RESULT_JSON" R_FOUNDRY_RESULT="$FOUNDRY_RESULT_JSON" R_SESSION_RESULT="$SESSION_RESULT_JSON"
   export R_FOUNDRY_CONTROL_DIR="$FOUNDRY_CONTROL_DIR"
   export R_QEMU_RUNTIME="$QEMU_RUNTIME" R_QEMU_SELECTION="$QEMU_SELECTION_JSON"
+  export R_HOT_HOST="$HOT_HOST_JSON" R_HOT_GUEST="$HOT_GUEST_JSON"
   python3 - <<'PY'
 import json, os, pathlib
 
@@ -337,6 +384,8 @@ payload = {
   "foundry_materialization": json.loads(os.environ["R_FOUNDRY_RESULT"]) if os.environ.get("R_FOUNDRY_RESULT") else None,
   "session_execution": json.loads(os.environ["R_SESSION_RESULT"]) if os.environ.get("R_SESSION_RESULT") else None,
   "qemu_alive_at_gate": os.environ.get("R_QEMU_ALIVE"),
+  "hot_native_host_observation": json.loads(os.environ["R_HOT_HOST"]) if os.environ.get("R_HOT_HOST") else None,
+  "hot_native_guest_observation": json.loads(os.environ["R_HOT_GUEST"]) if os.environ.get("R_HOT_GUEST") else None,
   "outer_runtime_requested": os.environ["R_QEMU_RUNTIME"],
   "outer_runtime_selection": json.loads(os.environ["R_QEMU_SELECTION"]) if os.environ.get("R_QEMU_SELECTION") else None,
   "serial_tail": os.environ.get("R_SERIAL", ""),
@@ -465,6 +514,10 @@ done
 QEMU_SELECTION_JSON="$(python3 "$SCRIPT_DIR/truenas_outer_qemu_profile.py" --profile "$QEMU_RUNTIME")" ||
   fail_evidence ENVIRONMENT_FAILURE preflight "selected QEMU runtime identity unavailable"
 QEMU_EXECUTABLE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["executable"])' <<<"$QEMU_SELECTION_JSON")"
+if [[ "$HOT_NATIVE_OBSERVE" == "true" ]]; then
+  mkdir -m 700 -- "$OUT.hot" || fail_evidence HARNESS_FAILURE preflight "fresh native observation receipt directory unavailable"
+  printf '%s\n' "$QEMU_SELECTION_JSON" >"$STATE_DIR/hot-selection.json"
+fi
 [[ -e /dev/kvm ]] || fail_evidence ENVIRONMENT_FAILURE preflight "/dev/kvm absent"
 sudo -n test -r /dev/kvm && sudo -n test -w /dev/kvm || fail_evidence ENVIRONMENT_FAILURE preflight "passwordless sudo KVM boundary unavailable"
 
@@ -589,16 +642,14 @@ s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
 PY
 )"
 : >"$STATE_DIR/serial.log"
-sudo -n "$QEMU_EXECUTABLE" \
+start_qemu installer \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=virtio,format=qcow2" \
   -cdrom "$SERIAL_ISO" -boot order=d \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$RPC_PORT-:$INSTALLER_RPC_GUEST_PORT" -device "virtio-net-pci,netdev=net0,mac=$NIC_MAC,addr=0x3" \
   -display none -monitor none \
-  -serial "file:$STATE_DIR/serial.log" \
-  -daemonize -pidfile "$STATE_DIR/qemu.pid" ||
+  -serial "file:$STATE_DIR/serial.log" ||
   fail_evidence ENVIRONMENT_FAILURE boot "QEMU could not start TrueNAS guest"
-QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
 
 T0_OBSERVED="false"
 RPC_HOSTFWD_ACCEPTED="false"
@@ -675,7 +726,9 @@ PY
 
 # The installer exports boot-pool before returning from install(). Terminate the
 # disposable installer VM only after that completed response, then boot the same disk.
-if [[ -n "$QEMU_PID" ]]; then
+if [[ "$HOT_NATIVE_OBSERVE" == "true" ]]; then
+  retire_hot_qemu || fail_evidence HARNESS_FAILURE hot-installer-retirement "installer QEMU retirement not verified"
+elif [[ -n "$QEMU_PID" ]]; then
   sudo -n kill "$QEMU_PID" >/dev/null 2>&1 || true
   for _ in $(seq 1 40); do
     sudo -n kill -0 "$QEMU_PID" >/dev/null 2>&1 || break
@@ -756,7 +809,7 @@ PY
   FOLIORELAY_HOSTFWD=",hostfwd=tcp:127.0.0.1:${FOLIORELAY_CONTROL_HOST_PORT}-:18443,hostfwd=tcp:127.0.0.1:${FOLIORELAY_IPP_HOST_PORT}-:8634,hostfwd=tcp:127.0.0.1:${FOLIORELAY_OBSERVER_HOST_PORT}-:18081"
 fi
 : >"$STATE_DIR/serial.log"
-sudo -n "$QEMU_EXECUTABLE" \
+start_qemu installed \
   -enable-kvm -cpu host -smp "$VCPUS" -m "$RAM_MIB" \
   -drive "file=$STATE_DIR/boot.qcow2,if=none,id=rdteboot,format=qcow2" \
   -device "virtio-blk-pci,drive=rdteboot,id=rdte-boot,addr=0x4,bootindex=1" \
@@ -765,10 +818,8 @@ sudo -n "$QEMU_EXECUTABLE" \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$HTTP_PORT-:80,hostfwd=tcp:127.0.0.1:$HTTPS_PORT-:443${LITELLM_HOSTFWD}${GARM_HOSTFWD}${FOLIORELAY_HOSTFWD}${MINECRAFT_HOSTFWD}" \
   -device "virtio-net-pci,netdev=net0,mac=$NIC_MAC,addr=0x3" \
   -display none -monitor none \
-  -serial "file:$STATE_DIR/serial.log" \
-  -daemonize -pidfile "$STATE_DIR/qemu.pid" ||
+  -serial "file:$STATE_DIR/serial.log" ||
   fail_evidence ENVIRONMENT_FAILURE installed-boot "QEMU could not start installed TrueNAS guest"
-QEMU_PID="$(sudo -n cat "$STATE_DIR/qemu.pid")"
 
 MIDDLEWARE_OUT="$STATE_DIR/middleware-health.json"
 MIDDLEWARE_OK="false"
@@ -1038,6 +1089,22 @@ PY
   fail_evidence ORACLE_FAILURE app-lifecycle "custom app did not complete the bounded T5 lifecycle"
 
 if [[ "$RUNG" == "t5" ]]; then
+  if [[ "$HOT_NATIVE_OBSERVE" == "true" ]]; then
+    host_rc=0
+    guest_rc=0
+    sudo -n timeout 30 python3 "$SCRIPT_DIR/truenas_session_hot_native_observe.py" process \
+      --session "$HOT_QMP_SESSION" --selection "$STATE_DIR/hot-selection.json" \
+      >"$OUT.hot/host-observation.json" || host_rc=$?
+    timeout 120 python3 "$SCRIPT_DIR/truenas_session_hot_native_observe.py" guest \
+      --port "$MIDDLEWARE_PORT" "${MIDDLEWARE_TLS_ARG[@]}" --password-file "$PASSWORD_FILE" \
+      >"$OUT.hot/guest-observation.json" || guest_rc=$?
+    HOT_HOST_JSON="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$OUT.hot/host-observation.json" 2>/dev/null || true)"
+    HOT_GUEST_JSON="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$OUT.hot/guest-observation.json" 2>/dev/null || true)"
+    [[ "$host_rc" == 0 && "$guest_rc" == 0 && -n "$HOT_HOST_JSON" && -n "$HOT_GUEST_JSON" ]] ||
+      fail_evidence ORACLE_FAILURE hot-native-observation "native host or guest observation incomplete; inspect separate witness"
+    write_receipt SUPPORTED true hot-native-observation "owned stock QEMU and native guest observation completed; no product capsules executed or admitted"
+    exit 0
+  fi
   write_receipt SUPPORTED true app-lifecycle "digest-pinned custom app completed stop/start, config mutation with public read-back, redeploy, stop, and delete"
   exit 0
 fi
