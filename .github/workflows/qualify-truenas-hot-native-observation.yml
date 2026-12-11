@@ -1,0 +1,111 @@
+name: TrueNAS hot native observation one-shot
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-qemu-profile-20261211
+    paths:
+      - .github/workflows/qualify-truenas-hot-native-observation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-hot-native-observation-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate exact request and regression contracts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          request = json.loads(pathlib.Path("config/truenas-hot-native-observation-20261211.json").read_text())
+          assert request["request_id"] == "tn-hot-native-observe-20261211-001"
+          assert (request["version"], request["runtime"], request["rung"]) == ("26.0.0-BETA.3", "stock", "t5")
+          assert request["product_capsules_authorized"] is False
+          assert request["guest_ram_mib"] == 8192
+          PY
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m py_compile scripts/truenas_session_hot_native_observe.py
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
+  native:
+    needs: contracts
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-hot-native-observation-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    concurrency:
+      group: agent-dispatch-heavyweight-rdte
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install existing public harness prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Run one disposable TrueNAS guest through T5 and live observation
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          out="$RUNNER_TEMP/tn-hot-native-observe"
+          mkdir -m 700 "$out"
+          rc=0
+          bash scripts/gha_kvm_truenas_rdte.sh --qemu-runtime stock --target-version 26.0.0-BETA.3 --rung t5 --hot-native-observe --out "$out/receipt.json" || rc=$?
+          mkdir -m 700 "$out/public-evidence"
+          python3 - "$out" "$rc" <<'PY'
+          import json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          report = {"schema": "truenas-hot-native-direct-run/v1",
+                    "request_id": "tn-hot-native-observe-20261211-001",
+                    "run_id": os.environ["GITHUB_RUN_ID"],
+                    "attempt": 1, "harness_exit": int(sys.argv[2]),
+                    "product_capsules_executed": False, "runtime": "stock"}
+          path = root / "receipt.json"
+          if path.is_file():
+              raw = json.loads(path.read_text())
+              report["harness"] = {key: raw.get(key) for key in
+                    ("target", "classification", "oracleSatisfied", "phase", "stage",
+                     "oracles", "outer_runtime_selection", "hot_native_host_observation",
+                     "hot_native_guest_observation")}
+          for name in ("installer-start", "installer-retire", "installed-start", "installed-retire"):
+              path = root / "receipt.json.hot" / (name + ".json")
+              if path.is_file():
+                  try:
+                      raw = json.loads(path.read_text())
+                      report[name] = {key: raw.get(key) for key in
+                         ("ok", "operation", "peer_verified", "kvm", "status",
+                          "quit_acknowledged", "forced_retirement", "process_exited", "socket_absent")}
+                  except (ValueError, OSError):
+                      report[name] = {"ok": False}
+          dest = root / "public-evidence/report.json"
+          dest.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          print(dest.read_text())
+          assert report.get("harness", {}).get("oracleSatisfied") is True
+          assert report.get("installed-retire", {}).get("process_exited") is True
+          assert report.get("installer-retire", {}).get("process_exited") is True
+          assert report["harness"]["hot_native_guest_observation"]["classification"] == "NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED"
+          assert report["harness"]["hot_native_host_observation"]["qemu_cgroup_placement_proven"] is True
+          PY
+          exit "$rc"
+      - name: Retain minimized public synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-hot-native-observation
+          path: ${{ runner.temp }}/tn-hot-native-observe/public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
