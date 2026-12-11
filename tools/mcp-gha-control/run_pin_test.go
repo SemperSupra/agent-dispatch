@@ -21,6 +21,7 @@ func TestRunPinFlagsRequireCompleteExpectedIdentity(t *testing.T) {
 		{name: "explicit empty", runID: "123", args: []string{"--source-sha=", "--run-attempt="}},
 		{name: "missing run", args: []string{"--source-sha", source, "--run-attempt", "2"}},
 		{name: "invalid attempt", runID: "123", args: []string{"--source-sha", source, "--run-attempt", "0"}},
+		{name: "positional before pin", runID: "123", args: []string{"stray", "--source-sha", source, "--run-attempt", "2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flags := flag.NewFlagSet(tc.name, flag.ContinueOnError)

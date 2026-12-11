@@ -20,6 +20,9 @@ func addRunPinFlags(flags *flag.FlagSet) *runPin {
 }
 
 func (pin runPin) validateFlags(flags *flag.FlagSet, runID string) error {
+	if flags.NArg() != 0 {
+		return errors.New("UNEXPECTED_POSITIONAL_ARGUMENT")
+	}
 	requested := false
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "source-sha" || f.Name == "run-attempt" {

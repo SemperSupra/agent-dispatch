@@ -53,4 +53,10 @@ jobs:
           test "$status" -eq 2
           test ! -s "${RUNNER_TEMP}/wrong-attempt.json"
           grep -Fxq RUN_ATTEMPT_MISMATCH "${RUNNER_TEMP}/wrong-attempt.err"
+          status=0
+          "$observer" status --run-id 40448376152 stray --source-sha "$source_sha" --run-attempt 2 \
+            >"${RUNNER_TEMP}/unparsed-pin.json" 2>"${RUNNER_TEMP}/unparsed-pin.err" || status=$?
+          test "$status" -eq 2
+          test ! -s "${RUNNER_TEMP}/unparsed-pin.json"
+          grep -Fxq UNEXPECTED_POSITIONAL_ARGUMENT "${RUNNER_TEMP}/unparsed-pin.err"
           echo 'MCP_GHA_READONLY_NATIVE_OBSERVATION_PASS'
