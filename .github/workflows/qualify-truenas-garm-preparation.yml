@@ -1,0 +1,99 @@
+name: GARM exact-target census and held provider preparation
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-batch-diagnostics-20261211
+    paths:
+      - 'scripts/truenas_session_garm_census.py'
+      - 'scripts/truenas_session_garm_join.py'
+      - 'tests/test_truenas_session_garm_join.py'
+      - 'scripts/truenas_session_garm_memory.py'
+      - 'tests/test_truenas_session_garm_memory.py'
+      - 'scripts/truenas_session_garm_preparation.py'
+      - 'tests/test_truenas_session_garm_census.py'
+      - 'tests/test_truenas_session_garm_preparation.py'
+      - '.github/workflows/qualify-truenas-garm-preparation.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scoped-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_truenas_session_garm_census.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session_hot_observer.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session_garm_memory.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session_hot_resources.py' -v
+  held-binding:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch public successor by exact commit
+        env:
+          FOUNDRY_COMMIT: 60fe07b91ecc8fb24c640aba09360a6371847bb4
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/garm-foundry"
+          git -C "$RUNNER_TEMP/garm-foundry" init -q
+          git -C "$RUNNER_TEMP/garm-foundry" remote add origin https://github.com/SemperSupra/truenas-app-foundry.git
+          git -C "$RUNNER_TEMP/garm-foundry" fetch -q --depth=1 origin "$FOUNDRY_COMMIT"
+          git -C "$RUNNER_TEMP/garm-foundry" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/garm-foundry" rev-parse HEAD)" = "$FOUNDRY_COMMIT"
+      - name: Qualify held source binding without registration or native execution
+        run: |
+          set -euo pipefail
+          GARM_FOUNDRY_SOURCE="$RUNNER_TEMP/garm-foundry" python3 -m unittest discover -s tests -p 'test_truenas_session_garm_preparation.py' -v
+          mkdir -p "$RUNNER_TEMP/garm-preparation"
+          python3 scripts/truenas_session_garm_preparation.py --foundry-root "$RUNNER_TEMP/garm-foundry" --out "$RUNNER_TEMP/garm-preparation/receipt.json"
+          jq -e '.classification == "PREPARED_NOT_ADMITTED" and .manifest_sha256 == null and .resource_budget == null and .shared_provider_registered == false and .native_launch_authorized == false and .release_authority == false' "$RUNNER_TEMP/garm-preparation/receipt.json"
+          sha256sum scripts/truenas_session_garm_census.py scripts/truenas_session_garm_preparation.py tests/test_truenas_session_garm_census.py tests/test_truenas_session_garm_preparation.py scripts/truenas_session_garm_memory.py tests/test_truenas_session_garm_memory.py > "$RUNNER_TEMP/garm-preparation/source.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: garm-exact-census-held-binding
+          path: ${{ runner.temp }}/garm-preparation/
+          if-no-files-found: error
+          retention-days: 7
+  cross-repository-join:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch immutable public source and original public control archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOUNDRY_COMMIT: 60fe07b91ecc8fb24c640aba09360a6371847bb4
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/garm-join-source" "$RUNNER_TEMP/garm-join-evidence"
+          git -C "$RUNNER_TEMP/garm-join-source" init -q
+          git -C "$RUNNER_TEMP/garm-join-source" remote add origin https://github.com/SemperSupra/truenas-app-foundry.git
+          git -C "$RUNNER_TEMP/garm-join-source" fetch -q --depth=1 origin "$FOUNDRY_COMMIT"
+          git -C "$RUNNER_TEMP/garm-join-source" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/garm-join-source" rev-parse HEAD)" = "$FOUNDRY_COMMIT"
+          gh api repos/SemperSupra/truenas-app-foundry/actions/artifacts/16502897499/zip > "$RUNNER_TEMP/garm-join-control.zip"
+          echo "236c5727df26c44d89f1022b845d0b3774f7c9746628aad61f6afadeaa250375  $RUNNER_TEMP/garm-join-control.zip" | sha256sum -c
+      - name: Exercise actual mocked Foundry producer and cross-attempt rejection
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/truenas_session_garm_census.py)" = 263e47f51b9cc8ee617cae08fe4e3fee58de15eb
+          test "$(git hash-object scripts/truenas_session_garm_memory.py)" = 1ce1f216620259ad2c3da0e471cddcdda99310c6
+          GARM_FOUNDRY_SOURCE="$RUNNER_TEMP/garm-join-source" GARM_TEST_EXPORT_ZIP="$RUNNER_TEMP/garm-join-control.zip" python3 -m unittest discover -s tests -p 'test_truenas_session_garm_join.py' -v
+          sha256sum scripts/truenas_session_garm_join.py scripts/truenas_session_garm_memory.py tests/test_truenas_session_garm_join.py > "$RUNNER_TEMP/garm-join-evidence/source.sha256"
+          printf '%s\n' '{"classification":"MOCKED_PARTIAL_JOIN_QUALIFIED_NOT_ADMITTED","native_guest_executed":false,"source_custody_attested":false,"native_launch_authorized":false,"release_authority":false}' > "$RUNNER_TEMP/garm-join-evidence/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: garm-partial-evidence-join
+          path: ${{ runner.temp }}/garm-join-evidence/
+          if-no-files-found: error
+          retention-days: 7
