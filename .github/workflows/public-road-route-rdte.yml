@@ -1,0 +1,60 @@
+name: Public open-road data RDT&E
+run-name: Open roads bounded source/geometry qualification
+
+on:
+  pull_request:
+    paths:
+      - 'tools/public-road-route-rdte/**'
+      - '.github/workflows/public-road-route-rdte.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-contract:
+    if: github.repository == 'SemperSupra/agent-dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run offline synthetic positive and negative contracts
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tools/public-road-route-rdte/test_route.py
+          python3 tools/public-road-route-rdte/run.py --mock --out "$RUNNER_TEMP/road-synthetic"
+          python3 -m json.tool "$RUNNER_TEMP/road-synthetic/summary.json" >/dev/null
+          grep -q 'traffic' "$RUNNER_TEMP/road-synthetic/map.html"
+
+  live-open-feeds:
+    if: github.repository == 'SemperSupra/agent-dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Query bounded OSRM alternatives and BW roadworks, retain negative evidence
+        id: survey
+        shell: bash
+        run: |
+          set -uo pipefail
+          python3 tools/public-road-route-rdte/run.py --out "$RUNNER_TEMP/road-live"
+          rc=$?
+          echo "route_probe_exit=$rc" >> "$GITHUB_OUTPUT"
+          echo "route_probe_exit=$rc"
+          test -f "$RUNNER_TEMP/road-live/summary.json"
+          python3 -m json.tool "$RUNNER_TEMP/road-live/summary.json"
+          exit "$rc"
+      - name: Retain small public-only result and map
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-open-road-qualification
+          path: |
+            ${{ runner.temp }}/road-live/result.json
+            ${{ runner.temp }}/road-live/summary.json
+            ${{ runner.temp }}/road-live/map.html
+          if-no-files-found: warn
+          retention-days: 3
