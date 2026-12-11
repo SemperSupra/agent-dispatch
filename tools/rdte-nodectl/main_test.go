@@ -36,6 +36,7 @@ func claimComment(p Plan,author string,edited bool)string{
  obj:=map[string]any{
   "body":"### CLAIM\n\n" + "```json\n"+string(raw)+"\n```",
   "created_at":stamp,"updated_at":newer,
+  "issue_url":"https://api.github.com/repos/"+testAuthorityRepo+"/issues/1002",
   "user":map[string]string{"login":author},
  }
  b,_:=json.Marshal(obj);return string(b)
@@ -142,4 +143,16 @@ func TestClaimParseTrailingAndEditedRejected(t *testing.T){
  })
  if err:=verifyClaim(context.Background(),c,p);err==nil{t.Fatal("edited coordinator claim accepted")}
  if count!=0{t.Fatal("edited coordinator claim proceeded")}
+}
+
+func TestClaimCommentMustBelongToRequestIssue(t *testing.T){
+ p:=testPlan()
+ c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
+  if strings.Contains(r.URL.Path,"/issues/comments/"){
+   fmt.Fprint(w,strings.Replace(claimComment(p,"mark-e-deyoung",false),"/issues/1002","/issues/999",1))
+   return
+  }
+  http.Error(w,"unexpected",404)
+ })
+ if err:=verifyClaim(context.Background(),c,p);err==nil{t.Fatal("valid owner comment on wrong issue admitted")}
 }
