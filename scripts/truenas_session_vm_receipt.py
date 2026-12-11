@@ -9,9 +9,10 @@ from __future__ import annotations
 from truenas_session_vm_inventory import VERSION, compare, valid_digest
 
 BINDINGS = ("manifest_sha256", "artifact_sha256", "guest_identity_sha256",
-            "boot_identity_sha256", "pool_identity_sha256")
-CENSUS_BINDINGS = tuple(k for k in BINDINGS if k != "artifact_sha256")
-RECEIPT_ID = ("capsule_id", "provider", "provider_probe", "manifest_sha256")
+            "boot_identity_sha256", "pool_identity_sha256", "attempt_sha256")
+CENSUS_BINDINGS = tuple(k for k in BINDINGS if k not in {"artifact_sha256", "attempt_sha256"})
+RECEIPT_ID = ("capsule_id", "provider", "provider_probe", "manifest_sha256",
+              "artifact_sha256", "attempt_sha256")
 FAILURES = frozenset({"ORACLE_FAILURE", "HARNESS_FAILURE", "ENVIRONMENT_FAILURE", "UNSUPPORTED"})
 
 
@@ -20,7 +21,9 @@ def reconcile(expected, receipt, baseline, before, after, witness):
 
     expected is the trusted external binding, not values copied from the provider.
     witness is supplied independently by the eventual trusted observer; a matching
-    dictionary alone is not proof of provenance. All observations share the same
+    dictionary alone is not proof of provenance. The trusted caller must provide a
+    fresh attempt identity and bind the actual artifact; a reused or copied
+    digest does not prove execution. All observations share the same
     monotonic clock domain. No raw receipt or observation data is retained.
     """
     if (not isinstance(expected, dict) or expected.get("version") != VERSION
@@ -61,12 +64,17 @@ def reconcile(expected, receipt, baseline, before, after, witness):
     terminal = (isinstance(native, dict) and type(receipt.get("executor_returncode")) is int
                 and receipt["executor_returncode"] == 0 and receipt.get("timed_out", False) is False
                 and type(receipt.get("provider_returncode")) is int
+                and receipt["provider_returncode"] >= 0
                 and native.get("reconcile_required") is False and "ambiguous_mutation" in native
                 and native["ambiguous_mutation"] is None)
     if not terminal:
         result["reason"] = "terminal-outcome-unproven"
         return result
-    result["cleanup_satisfied"] = (receipt.get("cleanup_satisfied") is True
+    # An empty VM inventory cannot establish the safety of retained storage.
+    # Keep successful effect evidence separate from a proven safe final state.
+    storage_safe = all(witness.get(k) is True for k in (
+        "locked_after", "backing_bytes_unchanged", "retained_identity_observed"))
+    result["cleanup_satisfied"] = (storage_safe and receipt.get("cleanup_satisfied") is True
                                   and native.get("native_cleanup") is True
                                   and census["inventory_residue_free"]
                                   and witness.get("retirement_observed") is True)
@@ -82,12 +90,14 @@ def reconcile(expected, receipt, baseline, before, after, witness):
             and native.get("classification") == "SUPPORTED" and native.get("oracleSatisfied") is True):
         result["verdict"] = "SUPPORTED" if gates and result["effect_verified"] else "ORACLE_FAILURE"
         result["reason"] = "fixture-evidence-complete" if result["verdict"] == "SUPPORTED" else "independent-gate-held"
-    elif isinstance(provider_verdict, str) and provider_verdict in FAILURES and native.get("classification") == provider_verdict:
+    elif (isinstance(provider_verdict, str) and provider_verdict in FAILURES
+          and native.get("classification") == provider_verdict and native.get("oracleSatisfied") is False):
         result["verdict"] = provider_verdict
         result["reason"] = "provider-failure-preserved"
     else:
         # Contradictory terminal claims cannot establish safe continuation.
         result["cleanup_satisfied"] = False
         result["platform_healthy"] = False
+        result["effect_verified"] = False
         result["reason"] = "provider-terminal-contradiction"
     return result

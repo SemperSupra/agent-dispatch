@@ -5,14 +5,15 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import truenas_session_vm_inventory as vm
-from truenas_session_vm_receipt import reconcile, BINDINGS, CENSUS_BINDINGS
+from truenas_session_vm_receipt import reconcile, BINDINGS, CENSUS_BINDINGS, RECEIPT_ID
+from truenas_session_state import CapsuleOutcome, decide_after_capsule
 
 
 class VMReceiptTests(unittest.TestCase):
     def setUp(self):
         self.expected = {k: vm.digest(k) for k in BINDINGS}
         self.expected.update(version=vm.VERSION, capsule_id="fixture-vm", provider="fixture-provider", provider_probe="fixture-probe")
-        self.receipt = {k: self.expected[k] for k in ("manifest_sha256", "capsule_id", "provider", "provider_probe")}
+        self.receipt = {k: self.expected[k] for k in RECEIPT_ID}
         self.receipt.update(schema="truenas-capsule-execution/v1", verdict="SUPPORTED", mutating=True,
                             cleanup_required=True, executor_returncode=0, provider_returncode=0,
                             authority_satisfied=True, cleanup_satisfied=True, platform_healthy=True,
@@ -45,7 +46,7 @@ class VMReceiptTests(unittest.TestCase):
         self.assertNotIn("not-retained", str(out))
 
     def test_missing_expected_binding(self):
-        for key in ("artifact_sha256", "manifest_sha256", "provider_probe"):
+        for key in ("artifact_sha256", "manifest_sha256", "attempt_sha256", "provider_probe"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 expected = dict(self.expected)
                 del expected[key]
@@ -53,7 +54,8 @@ class VMReceiptTests(unittest.TestCase):
 
     def test_receipt_identity_and_contract(self):
         for key, value in (("capsule_id", "other"), ("provider", "other"), ("provider_probe", "other"),
-                           ("manifest_sha256", vm.digest("other")), ("mutating", False), ("cleanup_required", False)):
+                           ("manifest_sha256", vm.digest("other")), ("artifact_sha256", vm.digest("other")),
+                           ("attempt_sha256", vm.digest("other")), ("mutating", False), ("cleanup_required", False)):
             with self.subTest(key=key):
                 out = self.run_case(receipt=dict(self.receipt, **{key: value}))
                 self.assertEqual(out["reason"], "receipt-binding-refused")
@@ -128,6 +130,66 @@ class VMReceiptTests(unittest.TestCase):
                 self.assertFalse(out["cleanup_satisfied"])
                 self.assertFalse(out["platform_healthy"])
 
+
+    def decision(self, result):
+        keys = ("cleanup_satisfied", "platform_healthy", "authority_satisfied", "resource_guardrail_satisfied")
+        return decide_after_capsule(CapsuleOutcome(self.expected["capsule_id"], result["verdict"],
+                                                  True, True, **{k: result[k] for k in keys}))
+
+    def test_retained_storage_safety_required_for_cleanup(self):
+        for key in ("locked_after", "backing_bytes_unchanged", "retained_identity_observed"):
+            for value in (None, False, "true"):
+                with self.subTest(key=key, value=value):
+                    out = self.run_case(witness=dict(self.witness, **{key: value}))
+                    self.assertFalse(out["cleanup_satisfied"])
+                    self.assertEqual(out["verdict"], "ORACLE_FAILURE")
+                    self.assertFalse(self.decision(out).continue_mutation)
+                    self.assertEqual(self.decision(out).session_classification, "SESSION_CONTAMINATED")
+
+    def test_failure_with_safe_final_storage_remains_failure(self):
+        r = copy.deepcopy(self.receipt)
+        r.update(verdict="ORACLE_FAILURE", provider_returncode=1)
+        r["provider_receipt"].update(classification="ORACLE_FAILURE", oracleSatisfied=False)
+        out = self.run_case(receipt=r, witness=dict(self.witness, read_only_effect=None))
+        self.assertEqual(out["verdict"], "ORACLE_FAILURE")
+        self.assertFalse(out["effect_verified"])
+        self.assertTrue(out["cleanup_satisfied"])
+        self.assertTrue(self.decision(out).continue_mutation)
+        self.assertFalse(out["native_launch_authorized"])
+        for key in ("locked_after", "backing_bytes_unchanged", "retained_identity_observed"):
+            with self.subTest(key=key):
+                out = self.run_case(receipt=r, witness=dict(self.witness, **{key: None}))
+                self.assertEqual(out["provider_verdict"], "ORACLE_FAILURE")
+                self.assertFalse(self.decision(out).continue_mutation)
+
+    def test_failure_oracle_contradiction_or_absence_stops(self):
+        for value in (True, None, "false"):
+            with self.subTest(value=value):
+                r = copy.deepcopy(self.receipt)
+                r.update(verdict="ORACLE_FAILURE", provider_returncode=1)
+                r["provider_receipt"].update(classification="ORACLE_FAILURE", oracleSatisfied=value)
+                out = self.run_case(receipt=r)
+                self.assertEqual(out["provider_verdict"], "ORACLE_FAILURE")
+                self.assertEqual(out["verdict"], "HARNESS_FAILURE")
+                self.assertFalse(out["effect_verified"])
+                self.assertFalse(self.decision(out).continue_mutation)
+
+    def test_attempt_and_artifact_binding_missing_or_changed(self):
+        for key in ("attempt_sha256", "artifact_sha256"):
+            for value in (None, vm.digest("foreign")):
+                with self.subTest(key=key, value=value):
+                    r = dict(self.receipt, **{key: value})
+                    out = self.run_case(receipt=r)
+                    self.assertEqual(out["reason"], "receipt-binding-refused")
+                    self.assertFalse(self.decision(out).continue_mutation)
+                    out = self.run_case(witness=dict(self.witness, **{key: value}))
+                    self.assertEqual(out["reason"], "independent-witness-unbound")
+                    self.assertFalse(self.decision(out).continue_mutation)
+
+    def test_provider_signal_is_not_terminal_evidence(self):
+        out = self.run_case(receipt=dict(self.receipt, provider_returncode=-9))
+        self.assertEqual(out["reason"], "terminal-outcome-unproven")
+        self.assertFalse(self.decision(out).continue_mutation)
 
 if __name__ == "__main__":
     unittest.main()
