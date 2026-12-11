@@ -241,6 +241,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       runner: ${{ steps.plan.outputs.runner }}
+      request_path: ${{ steps.plan.outputs.request_path }}
       request_sha256: ${{ steps.plan.outputs.request_sha256 }}
       assignment_sha256: ${{ steps.plan.outputs.assignment_sha256 }}
     steps:
@@ -278,7 +279,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install original Ubuntu SWI-Prolog for explicitly admitted temporal profile
-        if: inputs.request == 'requests/gha/mail-temporal-swipl-r2.json'
+        if: needs.plan.outputs.request_path == 'requests/gha/mail-temporal-swipl-r2.json'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
