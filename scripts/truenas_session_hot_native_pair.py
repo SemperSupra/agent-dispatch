@@ -13,7 +13,7 @@ import time
 from truenas_session_hot_binding import (read_plan, verify_pair, bind_context,
                                          verify_doe_candidate, bind_doe_candidate)
 from truenas_session_hot_plan import ROOT, VERSION
-from truenas_session_hot_gate import HotPairGate, resource_witness
+from truenas_session_hot_gate import HotPairGate, resource_witness, DIAGNOSTIC_CODES
 from truenas_session_manifest import (SessionError, REVERSE_ID, REVERSE_SHA,
                                        REVERSE_POLICY, REVERSE_POLICY_PATH,
                                        REVERSE_REFERENCE_SHA, reverse_memory_admitted)
@@ -212,6 +212,19 @@ def checked_json(command, *, timeout):
     return obj
 
 
+def minimize_capsule_row(row):
+    """Keep the original scoped verdict plus bounded diagnostic provenance."""
+    projected = {k: row.get(k) for k in ("capsule_id", "provider", "verdict", "provider_verdict",
+                 "cleanup_satisfied", "platform_healthy", "authority_satisfied",
+                 "resource_guardrail_satisfied", "gate_pre", "gate_post", "timed_out",
+                 "executor_returncode", "capsule_elapsed_seconds")}
+    code = row.get("diagnostic_code")
+    projected["diagnostic_code"] = code if type(code) is str and code in DIAGNOSTIC_CODES else "UNCLASSIFIED"
+    rc = row.get("provider_returncode")
+    projected["provider_returncode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
+    return projected
+
+
 def run_pair(args, plan, runtime_sha, *, reversed_doe=False):
     selection, _ = read_object(args.selection)
     if selection.get("profile") != "stock" or selection.get("executable_sha256") != runtime_sha:
@@ -275,12 +288,7 @@ def run_pair(args, plan, runtime_sha, *, reversed_doe=False):
     result = runner.run_session(manifest_path, TARGETS, PROVIDERS, EXECUTOR, context_path,
                                 args.state / "receipts", capsule_gate=gate)
     # Retain minimized verdicts only. Raw provider output stays in disposable state.
-    rows = []
-    for row in result["capsules"]:
-        rows.append({k: row.get(k) for k in ("capsule_id", "provider", "verdict", "provider_verdict",
-                     "cleanup_satisfied", "platform_healthy", "authority_satisfied",
-                     "resource_guardrail_satisfied", "gate_pre", "gate_post", "timed_out",
-                     "executor_returncode", "capsule_elapsed_seconds")})
+    rows = [minimize_capsule_row(row) for row in result["capsules"]]
     return {"schema": "truenas-hot-native-pair-result/v1", "manifest_sha256": manifest_sha,
             "classification": result["classification"], "capsules": rows,
             "both_supported": len(rows) == 2 and result["session_clean"]
