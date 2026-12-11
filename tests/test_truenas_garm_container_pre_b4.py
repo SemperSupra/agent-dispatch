@@ -58,6 +58,23 @@ class ContainerPreB4Tests(unittest.TestCase):
                 doc, "rdtepool", name, f"rdtepool/foreign_layout/{name}"
             )
 
+    def test_inventory_projection_checks_the_native_rootfs_mount(self):
+        dataset = "rdtepool/.truenas_containers/containers/garm-test"
+        mountpoint = "/mnt/.truenas_containers/rdtepool/containers/garm-test"
+        row = {"id": 7, "uuid": "43e983d3-b812-456e-b39c-12ac68500b3f",
+               "name": "garm-test", "dataset": dataset, "status": {"state": "STOPPED"}}
+        mount = {"fstype": "zfs", "source": dataset, "dest": mountpoint}
+        call = mock.Mock(side_effect=[[row], {"type": "DIRECTORY", "realpath": mountpoint}, mount])
+        observed = probe.observe_native_inventory_projection(call, row, mountpoint)
+        self.assertTrue(observed["exact_inventory_match"] and observed["canonical_rootfs_mount"])
+        self.assertFalse(observed["image_reported_in_inventory"])
+        call.assert_any_call("container.query", [[["id", "=", 7]], {"select": list(row)}])
+
+        other_mount = {**mount, "source": "rdtepool/other"}
+        call = mock.Mock(side_effect=[[row], {"type": "DIRECTORY", "realpath": mountpoint}, other_mount])
+        with self.assertRaises(probe.ProbeError):
+            probe.observe_native_inventory_projection(call, row, mountpoint)
+
     def test_rootfs_projection_rejects_noncanonical_pool_and_name(self):
         doc = self.fixture()
         for pool, name in ((".", "garm-test"), ("..", "garm-test"),

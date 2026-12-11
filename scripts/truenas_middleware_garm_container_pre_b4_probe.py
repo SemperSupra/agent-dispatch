@@ -137,6 +137,28 @@ def require_created_container(call, expected: dict, states: set[str]) -> dict:
     return row
 
 
+def observe_native_inventory_projection(call, row: dict, mountpoint: str) -> dict:
+    keys = ["id", "uuid", "name", "dataset", "status"]
+    filters = [["id", "=", row["id"]]]
+    projected = call("container.query", [filters, {"select": keys}])
+    if not isinstance(projected, list) or len(projected) != 1 or not isinstance(projected[0], dict):
+        raise ProbeError("selected container ID did not return one inventory row")
+    if any(key not in projected[0] or projected[0][key] != row[key] for key in keys):
+        raise ProbeError("selected container identity or state disagrees with full inventory")
+    stat = call("filesystem.stat", [mountpoint])
+    mount = call("filesystem.statfs", [mountpoint])
+    if not isinstance(stat, dict) or stat.get("type") != "DIRECTORY" or stat.get("realpath") != mountpoint:
+        raise ProbeError("container root filesystem is not a canonical directory")
+    if not isinstance(mount, dict) or mount.get("fstype") != "zfs" or mount.get("source") != row["dataset"] or mount.get("dest") != mountpoint:
+        raise ProbeError("container root filesystem mount disagrees with its middleware dataset")
+    return {
+        "selected_fields": keys,
+        "exact_inventory_match": True,
+        "canonical_rootfs_mount": True,
+        "image_reported_in_inventory": "image" in row,
+    }
+
+
 def require_container_absent(call, expected: dict) -> None:
     by_id = call("container.query", [[["id", "=", expected["id"]]]])
     by_name = call("container.query", [[["name", "=", expected["name"]]]])
@@ -288,6 +310,7 @@ def main() -> int:
 
         methods = call("core.get_methods", [])
         required = set((fixture.get("target") or {}).get("required_methods") or [])
+        required.add("filesystem.statfs")
         missing = sorted(m for m in required if m not in methods)
         if missing:
             raise ProbeError(f"required middleware methods missing: {missing}")
@@ -364,6 +387,7 @@ def main() -> int:
         receipt["dataset"] = dataset
         receipt["mountpoint"] = mountpoint
         receipt["rootfs_projection_source"] = fixture["rootfs_projection"]["source_path"]
+        receipt["native_inventory"] = observe_native_inventory_projection(call, row, mountpoint)
 
         receipt["staged_files"] = stage_bootstrap_files(
             fixture, mountpoint, token,
