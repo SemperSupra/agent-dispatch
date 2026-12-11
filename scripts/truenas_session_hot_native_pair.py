@@ -19,7 +19,8 @@ import truenas_session_runner as runner
 TARGETS = ROOT / "config/truenas-rdte-targets.json"
 PROVIDERS = ROOT / "config/truenas-capsule-providers.json"
 ADMISSION = ROOT / "config/truenas-hot-pair-native-admission.json"
-MANIFEST_SHA = "86e89b9ee4adc5d9179a9499d4eba77ef2fe3a08d8032065ba6c226c8225a150"
+MANIFEST_SHA = "0458fde034f240220b5e051b8c0e4ab992c9effe7fbd18300df99ef29eb2b30b"
+REQUEST_ID = "tn-hot-pair-10g-20261211-002"
 OBSERVER = ROOT / "scripts/truenas_session_hot_native_observe.py"
 EXECUTOR = ROOT / "scripts/truenas_existing_probe_capsule_executor.py"
 FLOORS = {"host_memory_bytes": 3 * 2**30, "host_storage_bytes": 8 * 2**30,
@@ -77,7 +78,7 @@ def admission_check(predecessor_path, plan_path, lite_dir, wow_dir, *, policy_pa
     policy, _ = read_object(policy_path)
     if (policy.get("schema") != "truenas-hot-native-pair-admission/v1"
             or policy.get("state") != "ADMITTED"
-            or policy.get("request_id") != "tn-hot-pair-20261211-001"):
+            or policy.get("request_id") != REQUEST_ID):
         raise SessionError("native pair remains held pending accepted predecessor evidence")
     if policy.get("manifest_sha256") != MANIFEST_SHA or policy.get("floors") != FLOORS:
         raise SessionError("reviewed manifest or resource envelope drift")

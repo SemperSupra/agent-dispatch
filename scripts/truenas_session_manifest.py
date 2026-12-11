@@ -190,7 +190,13 @@ def validate_manifest(manifest_path: pathlib.Path, target_registry_path: pathlib
     guest_memory_mib = _positive_int(budget.get("guest_memory_mib"), "budget.guest_memory_mib")
     download_mib = _positive_int(budget.get("download_mib"), "budget.download_mib")
     timeout_minutes = _positive_int(budget.get("timeout_minutes"), "budget.timeout_minutes")
-    if guest_memory_mib > 8192:
+    # One reviewed experiment only: the exact second hot-pair manifest.
+    # No generic increase to the default 8-GiB session envelope.
+    if guest_memory_mib > 8192 and not (
+        guest_memory_mib == 10240
+        and session_id == "tn-hot-pair-10g-20261211-002"
+        and manifest_digest(doc) == "0458fde034f240220b5e051b8c0e4ab992c9effe7fbd18300df99ef29eb2b30b"
+    ):
         raise SessionError("budget.guest_memory_mib exceeds the current 8-GiB guardrail")
     if timeout_minutes > 50:
         raise SessionError("budget.timeout_minutes exceeds the current 50-minute guardrail")

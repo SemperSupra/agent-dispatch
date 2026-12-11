@@ -127,7 +127,8 @@ def prepare_pair(lite_dir, wow_dir, session_id, targets_path, providers_path):
         raise SessionError("provider ownership collision")
     doc = {"schema": "truenas-session/v1", "session_id": session_id, "version": VERSION,
            "authority": AUTHORITY, "pool": {"name": "rdtepool", "data_disks": 2},
-           "budget": {"guest_memory_mib": 8192, "download_mib": 2048, "timeout_minutes": 45},
+           "budget": {"guest_memory_mib": 10240 if session_id == "tn-hot-pair-10g-20261211-002" else 8192,
+                      "download_mib": 2048, "timeout_minutes": 45},
            "capsules": capsules}
     doc["manifest_sha256"] = manifest_digest(doc)
     return {"schema": "truenas-hot-pair-plan/v1", "classification": "PREPARED_NOT_ADMITTED",

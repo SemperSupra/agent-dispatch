@@ -116,6 +116,10 @@ if [[ -n "$HOT_PAIR_PLAN" || -n "$HOT_PAIR_WOW" || -n "$HOT_PAIR_PREDECESSOR" ]]
     --prepared-plan "$HOT_PAIR_PLAN" --litellm-control "$FOUNDRY_CONTROL_DIR" \
     --wow-control "$HOT_PAIR_WOW" --predecessor "$HOT_PAIR_PREDECESSOR" >/dev/null ||
     { echo "hot pair is not admitted; refusing guest allocation" >&2; exit 2; }
+  # The exact admission check above binds the sole reviewed memory variant.
+  RAM_MIB="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"]["budget"]["guest_memory_mib"])' "$HOT_PAIR_PLAN")"
+  [[ "$RAM_MIB" == 10240 ]] || { echo "unexpected admitted guest memory variant" >&2; exit 2; }
+  MIN_HOST_MEM_KIB=$(( (RAM_MIB + 3 * 1024) * 1024 ))
   HOT_NATIVE_OBSERVE=true
   HOT_PAIR_DEADLINE="$(python3 -c 'import time; print(time.monotonic()+45*60)')"
 elif [[ "$HOT_NATIVE_OBSERVE" == "true" && ( "$VERSION" != "26.0.0-BETA.3" || "$RUNG" != "t5" || "$QEMU_RUNTIME" != "stock" || "$COMPUTE_FIXTURE" != "none" || -n "$SESSION_MANIFEST" ) ]]; then
@@ -548,8 +552,14 @@ MEM_AVAIL_KIB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
 FREE_KIB="$(df -Pk "$STATE_DIR" | awk 'NR==2 {print $4}')"
 HOST_CPUS="$(nproc)"
 (( HOST_CPUS >= VCPUS )) || fail_evidence SKIPPED_GUARDRAIL preflight "host CPU count $HOST_CPUS below requested guest vCPU count $VCPUS"
-(( MEM_AVAIL_KIB >= MIN_HOST_MEM_KIB )) || fail_evidence SKIPPED_GUARDRAIL preflight "host memory headroom below 11 GiB required before allocating 8 GiB guest"
+(( MEM_AVAIL_KIB >= MIN_HOST_MEM_KIB )) || fail_evidence SKIPPED_GUARDRAIL preflight "host memory headroom below $((MIN_HOST_MEM_KIB / 1024)) MiB required before allocating $RAM_MIB MiB guest"
 (( FREE_KIB >= MIN_HOST_FREE_KIB )) || fail_evidence SKIPPED_GUARDRAIL preflight "host disk headroom below 28 GiB"
+if [[ -n "$HOT_PAIR_PLAN" && "$RAM_MIB" == 10240 ]]; then
+  sudo -n python3 "$SCRIPT_DIR/truenas_session_hot_cgroup.py" --host-sample "$STATE_DIR" >"$OUT.hot/host-preflight.json" ||
+    fail_evidence SKIPPED_GUARDRAIL preflight "effective host memory observation unavailable"
+  python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); raise SystemExit(0 if v.get("cgroup_hierarchy_observed") is True and type(v.get("effective_available_memory_bytes")) is int and v["effective_available_memory_bytes"] >= 13*2**30 else 1)' "$OUT.hot/host-preflight.json" ||
+    fail_evidence SKIPPED_GUARDRAIL preflight "effective host memory below 13 GiB for exact 10 GiB experiment"
+fi
 
 FOLIORELAY_OBSERVER_BINARY=""
 if [[ "$RUNG" == "t6" && "$T6_PRODUCT" == "foliorelay" ]]; then
