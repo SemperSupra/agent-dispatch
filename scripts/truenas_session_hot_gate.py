@@ -47,7 +47,7 @@ def resource_witness(snapshot, floors):
 
 class HotPairGate:
     def __init__(self, *, expected_manifest_sha256, baseline, capture, floors, deadline,
-                 clock=time.monotonic):
+                 clock=time.monotonic, reserve_seconds=30):
         if (not isinstance(expected_manifest_sha256, str) or len(expected_manifest_sha256) != 64
                 or any(c not in "0123456789abcdef" for c in expected_manifest_sha256)):
             raise SessionError("exact prepared manifest identity required")
@@ -60,6 +60,9 @@ class HotPairGate:
         self.floors = dict(floors)
         self.deadline = deadline
         self.clock = clock
+        if not valid_integer(reserve_seconds) or reserve_seconds < 30:
+            raise SessionError("invalid post-observation and retirement reserve")
+        self.reserve_seconds = reserve_seconds
         self.last_observed_ns = baseline['observation']['captured_monotonic_ns']
         self.consumed_capsules = set()
 
@@ -109,13 +112,13 @@ class HotPairGate:
                 or expected_id in self.consumed_capsules):
             return self.refusal(capsule, provider, manifest_sha256, "exact hot-pair binding refused")
         try:
-            if self.deadline - self.clock() <= 30:
+            if self.deadline - self.clock() <= self.reserve_seconds:
                 return self.refusal(capsule, provider, manifest_sha256, "campaign time reserve exhausted")
             before = self.capture_next()
             pre = self.witness(self.baseline, before)
             if not self.clean(pre):
                 return self.refusal(capsule, provider, manifest_sha256, "independent pre-observation refused", pre)
-            remaining = self.deadline - self.clock() - 30
+            remaining = self.deadline - self.clock() - self.reserve_seconds
             estimate = capsule["resources"]["estimated_minutes"]
             if remaining <= 0 or not valid_integer(estimate) or estimate == 0:
                 return self.refusal(capsule, provider, manifest_sha256, "capsule time budget exhausted")
