@@ -4,7 +4,6 @@
 package main
 
 import (
- "bytes"
  "context"
  "encoding/json"
  "errors"
@@ -14,6 +13,7 @@ import (
  "net/http"
  "net/url"
  "os"
+ "path"
  "regexp"
  "strconv"
  "strings"
@@ -22,10 +22,10 @@ import (
 
 const (
  publicRepo = "SemperSupra/agent-dispatch"
+ coordinatorSourceIssue = 480
  githubAPI = "https://api.github.com"
  maxReply = 1 << 20
 )
-var repoRE = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 var hex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var branchRE = regexp.MustCompile(`^rdte/[a-z0-9][a-z0-9._/-]{5,96}$`)
 var workflowRE = regexp.MustCompile(`^\.github/workflows/qualify-[a-z0-9-]+-one-shot\.yml$`)
@@ -51,7 +51,7 @@ type Plan struct {
  ConsumerCapsules []string `json:"consumer_capsules"`
  NoRetry bool `json:"no_retry"`
 }
-type Client struct { HTTP *http.Client; Base string; Token string; AuthorityRepo string; CoordinatorLogin string }
+type Client struct { HTTP *http.Client; Base string; Token string }
 type Run struct {
  ID int64 `json:"id"`
  Path string `json:"path"`
@@ -76,41 +76,58 @@ type ActionResult struct {
  Retirement string `json:"retirement"`
 }
 func client() Client {
- return Client{HTTP:&http.Client{Timeout:20*time.Second}, Base:githubAPI, Token:os.Getenv("GITHUB_TOKEN"), AuthorityRepo:os.Getenv("RDTE_AUTHORITY_REPO"), CoordinatorLogin:os.Getenv("RDTE_COORDINATOR_LOGIN")}
+ return Client{HTTP:&http.Client{Timeout:20*time.Second}, Base:githubAPI, Token:os.Getenv("GITHUB_TOKEN")}
 }
-func (c Client) call(ctx context.Context, method, path string, input, output any) error {
- if !strings.HasPrefix(path,"/repos/") {return errors.New("unapproved API path")}
- if method!=http.MethodGet && (method!=http.MethodPost || path!="/repos/"+publicRepo+"/pulls") {
-  return errors.New("unapproved API mutation path")
- }
- var body io.Reader
- if input!=nil {
-  b,err:=json.Marshal(input);if err!=nil{return err}
-  body=bytes.NewReader(b)
- }
- if method!="GET" && c.Token=="" {return errors.New("GITHUB_TOKEN with scoped write permission required")}
- req,err:=http.NewRequestWithContext(ctx,method,c.Base+path,body);if err!=nil{return err}
- req.Header.Set("Accept","application/vnd.github+json")
- req.Header.Set("X-GitHub-Api-Version","2022-11-28")
- if input!=nil {req.Header.Set("Content-Type","application/json")}
- if c.Token!="" {req.Header.Set("Authorization","Bearer "+c.Token)}
- resp,err:=c.HTTP.Do(req);if err!=nil{return err};defer resp.Body.Close()
- if resp.StatusCode<200||resp.StatusCode>=300{return apiResponseError(method,resp)}
- if output==nil{return nil}
- limited:=io.LimitReader(resp.Body,maxReply+1)
- b,err:=io.ReadAll(limited);if err!=nil{return err}
- if len(b)>maxReply{return errors.New("GitHub API result exceeds bounded size")}
- if err:=json.Unmarshal(b,output);err!=nil{return err}
- return nil
+func (c Client) call(ctx context.Context, method, route string, output any) error {
+	if method != http.MethodGet {
+		return errors.New("provider client is read-only")
+	}
+	prefix := "/repos/" + publicRepo + "/"
+	if !strings.HasPrefix(route, prefix) {
+		return errors.New("unapproved public repository API route")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+route, nil)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(req.URL.Path, prefix) || path.Clean(req.URL.Path) != req.URL.Path {
+		return errors.New("unapproved public repository API route")
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return apiResponseError(resp)
+	}
+	if output == nil {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxReply {
+		return errors.New("GitHub API result exceeds bounded size")
+	}
+	return json.Unmarshal(b, output)
 }
 
-func apiResponseError(method string, response *http.Response) error {
-	if method == http.MethodGet && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests) {
+func apiResponseError(response *http.Response) error {
+	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
 		return fmt.Errorf("GitHub API HTTP %d for GET (read blocked; rate_limit_remaining=%s rate_limit_reset_unix=%s retry_after_seconds=%s)",
 			response.StatusCode, decimalHeader(response.Header, "X-RateLimit-Remaining"),
 			decimalHeader(response.Header, "X-RateLimit-Reset"), decimalHeader(response.Header, "Retry-After"))
 	}
-	return fmt.Errorf("GitHub API HTTP %d for %s (no mutation assumed; reconcile before retry)", response.StatusCode, method)
+	return fmt.Errorf("GitHub API HTTP %d for GET (read failed)", response.StatusCode)
 }
 
 func decimalHeader(headers http.Header, name string) string {
@@ -158,90 +175,59 @@ func validatePlan(p Plan)error{
  }
  return nil
 }
-func verifyClaim(ctx context.Context,c Client,p Plan)error{
- if !repoRE.MatchString(c.AuthorityRepo)||c.CoordinatorLogin=="" {return errors.New("configured authority repository and coordinator login are required")}
- var comment struct{
-  Body string `json:"body"`
-  CreatedAt string `json:"created_at"`
-  UpdatedAt string `json:"updated_at"`
-  User struct{Login string `json:"login"`} `json:"user"`
-  IssueURL string `json:"issue_url"`
- }
- err:=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/comments/%d",c.AuthorityRepo,p.ClaimCommentID),nil,&comment)
- if err!=nil{return err}
- if comment.User.Login!=c.CoordinatorLogin||comment.CreatedAt==""||comment.CreatedAt!=comment.UpdatedAt ||comment.IssueURL!=fmt.Sprintf("https://api.github.com/repos/%s/issues/%d",c.AuthorityRepo,p.RequestIssue) {
-  return errors.New("coordinator identity or original claim immutability not verified")
- }
- marker:="```json\n"
- a:=strings.Index(comment.Body,marker)
- if a<0{return errors.New("missing versioned coordinator claim")}
- rest:=comment.Body[a+len(marker):]
- z:=strings.Index(rest,"\n```")
- if z<0{return errors.New("unterminated coordinator claim")}
- expected:=p;expected.ClaimCommentID=0
- got,err:=parseClaimJSON(rest[:z]);if err!=nil{return err}
- if !claimsEqual(expected,got){return errors.New("coordinator claim mismatch")}
- var issue struct{
-  Number int `json:"number"`
-  State string `json:"state"`
- }
- err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/%d",c.AuthorityRepo,p.RequestIssue),nil,&issue)
- if err!=nil{return err}
- if issue.Number!=p.RequestIssue||issue.State!="open"{return errors.New("request not open")}
- return nil
-}
-func parseClaimJSON(s string)(Plan,error){
- var p Plan
- d:=json.NewDecoder(strings.NewReader(s));d.DisallowUnknownFields()
- if err:=d.Decode(&p);err!=nil{return p,err}
- var extra any
- if err:=d.Decode(&extra);err!=io.EOF{return p,errors.New("trailing claim JSON")}
- return p,nil
-}
-func claimsEqual(a,b Plan)bool {
- // Compare the entire normalized claim, including ordered capsule list.
- aa,_:=json.Marshal(a);bb,_:=json.Marshal(b)
- return bytes.Equal(aa,bb)
-}
 func verifyBranch(ctx context.Context,c Client,p Plan)error{
  var b struct{Commit struct{SHA string `json:"sha"`} `json:"commit"`}
- e:=c.call(ctx,"GET","/repos/"+publicRepo+"/branches/"+url.PathEscape(p.HeadBranch),nil,&b)
+ e:=c.call(ctx,http.MethodGet,"/repos/"+publicRepo+"/branches/"+url.PathEscape(p.HeadBranch),&b)
  if e!=nil{return e}
  if b.Commit.SHA!=p.HeadSHA{return errors.New("branch tip changed since coordinator claim")}
  return nil
 }
-func start(ctx context.Context,c Client,p Plan,apply bool)(any,error){
- if err:=validatePlan(p);err!=nil{return nil,err}
- if err:=verifyClaim(ctx,c,p);err!=nil{return nil,err}
- if err:=verifyBranch(ctx,c,p);err!=nil{return nil,err}
- var prs []struct{Number int `json:"number"`}
- e:=c.call(ctx,"GET","/repos/"+publicRepo+"/pulls?state=all&head="+url.QueryEscape("SemperSupra:"+p.HeadBranch)+"&per_page=100",nil,&prs)
- if e!=nil{return nil,e}
- if len(prs)!=0{return nil,errors.New("branch already used for a PR: reconcile; never replay")}
- var runs struct{WorkflowRuns []Run `json:"workflow_runs"`}
- e=c.call(ctx,"GET","/repos/"+publicRepo+"/actions/runs?head_sha="+p.HeadSHA+"&per_page=100",nil,&runs)
- if e!=nil{return nil,e}
- for _,r:=range runs.WorkflowRuns {
-  if r.Path==p.Workflow{return nil,errors.New("existing run identity: do not retry consumed one-shot")}
- }
- if !apply{
-  return map[string]any{"schema":"rdte-node-operation/v1","state":"VERIFIED_CLAIM_DRY_RUN","request_issue":p.RequestIssue,"source_sha":p.HeadSHA,"retirement":"NOT_STARTED"},nil
- }
- if c.Token==""{return nil,errors.New("GITHUB_TOKEN required for new PR")}
- data:=map[string]any{
-  "title":fmt.Sprintf("RDT&E bounded ephemeral node #%d",p.RequestIssue),
-  "head":p.HeadBranch,"base":p.BaseBranch,"draft":true,
-  "body":fmt.Sprintf("Frozen coordinator claim https://github.com/%s/issues/%d#issuecomment-%d\nWorkflow: %s\nHead: %s\nManifest: %s @ %s\nOne use only. No replay or automatic product acceptance.",c.AuthorityRepo,p.RequestIssue,p.ClaimCommentID,p.Workflow,p.HeadSHA,p.ManifestPath,p.ManifestBlob),
- }
- var pr struct{Number int `json:"number"`;URL string `json:"html_url"`}
- if err:=c.call(ctx,"POST","/repos/"+publicRepo+"/pulls",data,&pr);err!=nil{return nil,err}
- if pr.Number<1||pr.URL==""{return nil,errors.New("ambiguous create PR response; reconcile before retry")}
- return map[string]any{"schema":"rdte-node-operation/v1","state":"START_REQUESTED_RUN_NOT_YET_OBSERVED","request_issue":p.RequestIssue,"pr_number":pr.Number,"pr_url":pr.URL,"source_sha":p.HeadSHA,"retirement":"NOT_YET_APPLICABLE"},nil
+func start(ctx context.Context, c Client, p Plan, apply bool) (any, error) {
+	if apply {
+		return nil, errors.New("start is read-only: --apply is unavailable")
+	}
+	if err := validatePlan(p); err != nil {
+		return nil, err
+	}
+	if p.SourceIssue != coordinatorSourceIssue {
+		return nil, errors.New("start preview requires coordinator source issue #480")
+	}
+	if err := verifyBranch(ctx, c, p); err != nil {
+		return nil, err
+	}
+	var prs []struct {
+		Number int `json:"number"`
+	}
+	prsRoute := "/repos/" + publicRepo + "/pulls?state=all&head=" + url.QueryEscape("SemperSupra:"+p.HeadBranch) + "&per_page=100"
+	if err := c.call(ctx, http.MethodGet, prsRoute, &prs); err != nil {
+		return nil, err
+	}
+	if len(prs) != 0 {
+		return nil, errors.New("branch already used for a PR: reconcile; never replay")
+	}
+	var runs struct {
+		WorkflowRuns []Run `json:"workflow_runs"`
+	}
+	runsRoute := "/repos/" + publicRepo + "/actions/runs?head_sha=" + p.HeadSHA + "&per_page=100"
+	if err := c.call(ctx, http.MethodGet, runsRoute, &runs); err != nil {
+		return nil, err
+	}
+	for _, r := range runs.WorkflowRuns {
+		if r.Path == p.Workflow {
+			return nil, errors.New("existing run identity: reconcile consumed one-shot")
+		}
+	}
+	return map[string]any{
+		"schema": "rdte-node-operation/v1", "state": "PUBLIC_START_PREVIEW_ONLY",
+		"request_issue": p.RequestIssue, "source_sha": p.HeadSHA,
+		"claim_record_verified": false, "execution_authorized": false,
+		"retirement": "NOT_APPLICABLE_TO_PREVIEW",
+	}, nil
 }
 func readRun(ctx context.Context,c Client,p Plan,id int64)(Run,error){
  var r Run
  if id<1{return r,errors.New("invalid run ID")}
- if err:=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/actions/runs/%d",publicRepo,id),nil,&r);err!=nil{return r,err}
+ if err:=c.call(ctx,http.MethodGet,fmt.Sprintf("/repos/%s/actions/runs/%d",publicRepo,id),&r);err!=nil{return r,err}
  if r.ID!=id||r.Repository.FullName!=publicRepo||r.HeadSHA!=p.HeadSHA||
  r.HeadBranch!=p.HeadBranch||r.Path!=p.Workflow||r.RunAttempt!=p.Attempt{
   return Run{},errors.New("native run identity mismatch; no action permitted")
@@ -299,7 +285,7 @@ func evidence(ctx context.Context, c Client, p Plan, id int64) (any, error) {
 		} `json:"jobs"`
 	}
 	jobsPath := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100", publicRepo, id, r.RunAttempt)
-	if err := c.call(ctx, "GET", jobsPath, nil, &jobs); err != nil {
+	if err := c.call(ctx, http.MethodGet, jobsPath, &jobs); err != nil {
 		return nil, err
 	}
 	for _, job := range jobs.Jobs {
@@ -317,7 +303,7 @@ func evidence(ctx context.Context, c Client, p Plan, id int64) (any, error) {
 		} `json:"artifacts"`
 	}
 	artifactsPath := fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts?per_page=100", publicRepo, id)
-	if err := c.call(ctx, "GET", artifactsPath, nil, &artifacts); err != nil {
+	if err := c.call(ctx, http.MethodGet, artifactsPath, &artifacts); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -334,10 +320,10 @@ func main(){
   _=emit(map[string]any{
    "schema":"rdte-ephemeral-node-toolbelt/v1","audiences":[]string{"human","automation","agent"},
    "commands":[]string{"start","status","watch","stop","evidence"},
-   "provider":"github-actions","authority":"configured existing private Agent Dispatch authority and shared batch queue",
-   "execution":"one-use, exact claimed PR-open workflow; central repository only",
-   "write_permissions":"local GITHUB_TOKEN scoped pull_requests:write to start; private issues:read for claim",
-   "limitations":[]string{"stop is read-only; active cancellation unavailable","no arbitrary guest exec","no cross-repository scheduler","no automatic product admission","terminal Actions != verified guest cleanup","live node exists only during owning GHA job"},
+   "provider":"github-actions","authority":"coordinator source issue #480; claim comparison remains with the private operator",
+   "execution":"read-only public workflow observation and preview",
+   "write_permissions":"none; provider client is read-only",
+   "limitations":[]string{"start is preview-only; claim authority not verified","stop is read-only; active cancellation unavailable","no arbitrary guest exec","no cross-repository scheduler","no automatic product admission","terminal Actions != verified guest cleanup","live node exists only during owning GHA job"},
   });return
  }
  cmd:=os.Args[1]
@@ -347,7 +333,7 @@ func main(){
  flags:=flag.NewFlagSet(cmd,flag.ContinueOnError)
  file:=flags.String("plan","","frozen exact coordinator claim JSON with claim_comment_id")
  id:=flags.Int64("run-id",0,"native GitHub Actions run ID")
- apply:=flags.Bool("apply",false,"allow the authorized start mutation")
+ apply:=flags.Bool("apply",false,"legacy option; provider operations are read-only")
  flags.Bool("ack-ambiguous-retirement",false,"legacy option; stop is read-only")
  count:=flags.Int("count",6,"bounded observation count (1..30)")
  every:=flags.Int("every-seconds",10,"poll interval (5..120)")

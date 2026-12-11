@@ -12,8 +12,6 @@ import (
  "time"
 )
 
-const testAuthorityRepo = "example/private-authority"
-
 func testPlan()Plan{
  return Plan{
   Schema:"rdte-ephemeral-node-claim/v1",State:"CLAIMED",RequestIssue:1002,
@@ -28,51 +26,11 @@ func testPlan()Plan{
   ConsumerCapsules:[]string{},NoRetry:true,
  }
 }
-func claimComment(p Plan,author string,edited bool)string{
- p.ClaimCommentID=0
- raw,_:=json.Marshal(p)
- stamp:="2026-12-11T13:30:00Z"
- newer:=stamp
- if edited{newer="2026-12-11T13:31:00Z"}
- obj:=map[string]any{
-  "body":"### CLAIM\n\n" + "```json\n"+string(raw)+"\n```",
-  "created_at":stamp,"updated_at":newer,
-  "issue_url":"https://api.github.com/repos/"+testAuthorityRepo+"/issues/1002",
-  "user":map[string]string{"login":author},
- }
- b,_:=json.Marshal(obj);return string(b)
-}
 func clientFor(t *testing.T, handler func(http.ResponseWriter,*http.Request))Client{
  t.Helper()
  srv:=httptest.NewServer(http.HandlerFunc(handler))
  t.Cleanup(srv.Close)
- return Client{HTTP:&http.Client{Timeout:time.Second*3},Base:srv.URL,Token:"test-only",AuthorityRepo:testAuthorityRepo,CoordinatorLogin:"mark-e-deyoung"}
-}
-func testHandler(t *testing.T,p Plan,postCounter *int,invalidAuthor bool)func(http.ResponseWriter,*http.Request){
- t.Helper()
- return func(w http.ResponseWriter,r *http.Request){
-  w.Header().Set("Content-Type","application/json")
-  switch {
-  case r.URL.Path=="/repos/"+testAuthorityRepo+"/issues/comments/42":
-   author:="mark-e-deyoung";if invalidAuthor{author="untrusted"}
-   fmt.Fprint(w,claimComment(p,author,false))
-  case r.URL.Path=="/repos/"+testAuthorityRepo+"/issues/1002":
-   fmt.Fprint(w,`{"number":1002,"state":"open"}`)
-  case strings.HasPrefix(r.URL.Path,"/repos/"+publicRepo+"/branches/"):
-   fmt.Fprintf(w,`{"commit":{"sha":"%s"}}`,p.HeadSHA)
-  case r.URL.Path=="/repos/"+publicRepo+"/pulls" && r.Method=="GET":
-   fmt.Fprint(w,"[]")
-  case r.URL.Path=="/repos/"+publicRepo+"/actions/runs":
-   fmt.Fprint(w,`{"workflow_runs":[]}`)
-  case r.URL.Path=="/repos/"+publicRepo+"/pulls" && r.Method=="POST":
-   *postCounter++
-   w.WriteHeader(http.StatusCreated)
-   fmt.Fprint(w,`{"number":1523,"html_url":"https://github.com/SemperSupra/agent-dispatch/pull/1523"}`)
-  default:
-   t.Errorf("unexpected API request %s %s",r.Method,r.URL)
-   http.Error(w,"unexpected",http.StatusNotFound)
-  }
- }
+ return Client{HTTP:&http.Client{Timeout:time.Second*3},Base:srv.URL,Token:"test-only"}
 }
 func TestValidatePlanFailClosed(t *testing.T){
  good:=testPlan()
@@ -88,23 +46,79 @@ func TestValidatePlanFailClosed(t *testing.T){
  bad=good;bad.HeadSHA=strings.Repeat("a",39)
  if err:=validatePlan(bad);err==nil{t.Fatal("non-SHA source admitted")}
 }
-func TestStartRequiresClaimAndDoesNotReplay(t *testing.T){
- p:=testPlan()
- count:=0
- c:=clientFor(t,testHandler(t,p,&count,false))
- ctx:=context.Background()
- dry,err:=start(ctx,c,p,false)
- if err!=nil{t.Fatal(err)}
- if count!=0{t.Fatal("dry-run made a mutation")}
- state:=dry.(map[string]any)["state"]
- if state!="VERIFIED_CLAIM_DRY_RUN"{t.Fatal(state)}
- live,err:=start(ctx,c,p,true)
- if err!=nil{t.Fatal(err)}
- if count!=1{t.Fatalf("expected one PR mutation, got %d",count)}
- if live.(map[string]any)["state"]!="START_REQUESTED_RUN_NOT_YET_OBSERVED"{t.Fatal(live)}
- bad:=clientFor(t,testHandler(t,p,&count,true))
- if _,err=start(ctx,bad,p,true);err==nil{t.Fatal("untrusted claim author admitted")}
- if count!=1{t.Fatal("untrusted source mutated repository")}
+func TestStartPreviewChecksPublicPinsWithoutClaimAuthority(t *testing.T) {
+	p := testPlan()
+	for _, tc := range []struct {
+		name, branchSource, pulls, runs, errText string
+		reads int32
+	}{
+		{"exact preview", p.HeadSHA, `[]`, `{"workflow_runs":[]}`, "", 3},
+		{"source drift", strings.Repeat("1", 40), `[]`, `{"workflow_runs":[]}`, "branch tip changed", 1},
+		{"used branch", p.HeadSHA, `[{"number":1523}]`, `{"workflow_runs":[]}`, "branch already used", 2},
+		{"existing workflow run", p.HeadSHA, `[]`, fmt.Sprintf(`{"workflow_runs":[{"path":%q}]}`, p.Workflow), "existing run identity", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+				reads.Add(1)
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected provider write: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected", http.StatusMethodNotAllowed)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/repos/"+publicRepo+"/branches/"+p.HeadBranch:
+					fmt.Fprintf(w, `{"commit":{"sha":"%s"}}`, tc.branchSource)
+				case "/repos/" + publicRepo + "/pulls":
+					if r.URL.Query().Get("state") != "all" || r.URL.Query().Get("head") != "SemperSupra:"+p.HeadBranch {
+						t.Errorf("PR lookup lost the exact branch pin: %s", r.URL.RawQuery)
+					}
+					fmt.Fprint(w, tc.pulls)
+				case "/repos/" + publicRepo + "/actions/runs":
+					if r.URL.Query().Get("head_sha") != p.HeadSHA {
+						t.Errorf("run lookup lost the exact source pin: %s", r.URL.RawQuery)
+					}
+					fmt.Fprint(w, tc.runs)
+				default:
+					t.Errorf("unexpected provider read: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			out, err := start(context.Background(), c, p, false)
+			if count := reads.Load(); count != tc.reads {
+				t.Fatalf("expected %d public reads, got %d", tc.reads, count)
+			}
+			if tc.errText != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errText) || out != nil {
+					t.Fatalf("unexpected start preview: %v, %v", out, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := out.(map[string]any)
+			if preview["state"] != "PUBLIC_START_PREVIEW_ONLY" || preview["claim_record_verified"] != false || preview["execution_authorized"] != false {
+				t.Fatalf("public preview implies authority: %v", preview)
+			}
+		})
+	}
+}
+
+func TestStartRejectsApplyAndForeignScopeBeforeTransport(t *testing.T) {
+	c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected provider operation: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "unexpected provider operation", http.StatusMethodNotAllowed)
+	})
+	p := testPlan()
+	if out, err := start(context.Background(), c, p, true); err == nil || !strings.Contains(err.Error(), "--apply is unavailable") || out != nil {
+		t.Fatalf("start apply was not refused: %v, %v", out, err)
+	}
+	p.SourceIssue = 481
+	if out, err := start(context.Background(), c, p, false); err == nil || !strings.Contains(err.Error(), "coordinator source issue #480") || out != nil {
+		t.Fatalf("foreign coordinator source was not refused: %v, %v", out, err)
+	}
 }
 func TestStopPreviewPinsIdentityAndNeverWrites(t *testing.T) {
 	p := testPlan()
@@ -155,20 +169,39 @@ func TestStopPreviewPinsIdentityAndNeverWrites(t *testing.T) {
 	}
 }
 
-func TestAPIRejectsNonStartMutationBeforeTransport(t *testing.T) {
+func TestAPIRejectsWritesAndForeignRoutesBeforeTransport(t *testing.T) {
 	c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected provider operation: %s %s", r.Method, r.URL.Path)
 		http.Error(w, "unexpected provider operation", http.StatusMethodNotAllowed)
 	})
-	for _, operation := range []struct{ method, path string }{
-		{http.MethodPost, "/repos/" + publicRepo + "/actions/runs/123/cancel"},
-		{http.MethodDelete, "/repos/" + publicRepo + "/pulls"},
-		{http.MethodPost, "/repos/example/foreign/pulls"},
+	for _, operation := range []struct{ method, path, errText string }{
+		{http.MethodPost, "/repos/" + publicRepo + "/pulls", "provider client is read-only"},
+		{http.MethodPost, "/repos/" + publicRepo + "/actions/runs/123/cancel", "provider client is read-only"},
+		{http.MethodDelete, "/repos/" + publicRepo + "/pulls", "provider client is read-only"},
+		{http.MethodGet, "/repos/example/private-authority/issues/comments/42", "unapproved public repository API route"},
+		{http.MethodGet, "/repos/" + publicRepo + "/../foreign/issues/comments/42", "unapproved public repository API route"},
+		{http.MethodGet, "/repos/" + publicRepo + "/%2e%2e/foreign/issues/comments/42", "unapproved public repository API route"},
 	} {
-		err := c.call(context.Background(), operation.method, operation.path, nil, nil)
-		if err == nil || err.Error() != "unapproved API mutation path" {
-			t.Fatalf("expected mutation route refusal for %s %s: %v", operation.method, operation.path, err)
+		err := c.call(context.Background(), operation.method, operation.path, nil)
+		if err == nil || err.Error() != operation.errText {
+			t.Fatalf("expected route refusal for %s %s: %v", operation.method, operation.path, err)
 		}
+	}
+}
+
+func TestAPIRejectsRedirectAwayFromPinnedPublicRoute(t *testing.T) {
+	const expectedRoute = "/repos/" + publicRepo + "/actions/runs/123"
+	c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != expectedRoute {
+			t.Errorf("unexpected redirect was followed: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/repos/example/private-authority/issues/comments/42", http.StatusFound)
+	})
+	err := c.call(context.Background(), http.MethodGet, expectedRoute, nil)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 302 for GET") {
+		t.Fatalf("expected redirect refusal: %v", err)
 	}
 }
 func TestRunSourceDriftRefused(t *testing.T){
@@ -273,7 +306,7 @@ func TestReadOnlyDenialPreservesBoundedProviderMetadata(t *testing.T) {
 				http.Error(w, "private-marker", tc.status)
 			})
 			c.Token = ""
-			err := c.call(context.Background(), http.MethodGet, "/repos/"+publicRepo+"/actions/runs/123", nil, nil)
+			err := c.call(context.Background(), http.MethodGet, "/repos/"+publicRepo+"/actions/runs/123", nil)
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d for GET", tc.status)) ||
 				!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker") {
 				t.Fatalf("unexpected provider read diagnostic: %v", err)
@@ -284,29 +317,7 @@ func TestReadOnlyDenialPreservesBoundedProviderMetadata(t *testing.T) {
 		})
 	}
 }
-func TestClaimParseTrailingAndEditedRejected(t *testing.T){
+func TestPlanParseRejectsTrailingData(t *testing.T){
  p:=testPlan();raw,_:=json.Marshal(p)
  if _,err:=parsePlan(strings.NewReader(string(raw)+"{}"));err==nil{t.Fatal("trailing data accepted")}
- count:=0
- c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
-  if strings.Contains(r.URL.Path,"/issues/comments/"){
-   fmt.Fprint(w,claimComment(p,"mark-e-deyoung",true));return
-  }
-  if strings.Contains(r.URL.Path,"/issues/1002"){fmt.Fprint(w,`{"number":1002,"state":"open"}`);return}
-  count++;http.Error(w,"unexpected",404)
- })
- if err:=verifyClaim(context.Background(),c,p);err==nil{t.Fatal("edited coordinator claim accepted")}
- if count!=0{t.Fatal("edited coordinator claim proceeded")}
-}
-
-func TestClaimCommentMustBelongToRequestIssue(t *testing.T){
- p:=testPlan()
- c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
-  if strings.Contains(r.URL.Path,"/issues/comments/"){
-   fmt.Fprint(w,strings.Replace(claimComment(p,"mark-e-deyoung",false),"/issues/1002","/issues/999",1))
-   return
-  }
-  http.Error(w,"unexpected",404)
- })
- if err:=verifyClaim(context.Background(),c,p);err==nil{t.Fatal("valid owner comment on wrong issue admitted")}
 }
