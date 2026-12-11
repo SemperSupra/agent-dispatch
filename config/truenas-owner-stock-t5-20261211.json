@@ -1,0 +1,39 @@
+{
+  "schema": "truenas-owner-stock-t5-disposable/v1",
+  "request": "https://github.com/SemperSupra/agent-dispatch-private/issues/1000",
+  "coordination": "https://github.com/SemperSupra/agent-dispatch-private/issues/480",
+  "intake": "https://github.com/SemperSupra/agent-dispatch-private/issues/986",
+  "source_base_sha": "6fd0d93dc8ab6e145edb5f2406dd3fecd4cbdbd3",
+  "target": "26.0.0-BETA.3",
+  "runtime": "stock",
+  "rung": "t5",
+  "hot_native_observe": true,
+  "guest": {
+    "vcpus": 2,
+    "ram_mib": 8192,
+    "boot_disk": "24G",
+    "data_disks": [
+      "8G",
+      "8G"
+    ],
+    "topology": "MIRROR"
+  },
+  "limits": {
+    "heavyweight_guests": 1,
+    "job_timeout_minutes": 50,
+    "host_memory_min_kib": 11534336,
+    "host_free_disk_min_kib": 29360128
+  },
+  "products_admitted": [],
+  "guest_access": "job-owned-only",
+  "session_type": "owner-directed-infrastructure-smoke",
+  "no_retry": true,
+  "no_auto_promotion": true,
+  "no_private_inputs": true,
+  "immutable_source_blobs": {
+    "scripts/gha_kvm_truenas_rdte.sh": "5525904a9377efb4a0fb5d556651979cc9f77950",
+    "scripts/truenas_outer_qemu_profile.py": "89b148bc79599903818e27fcda7b3d93dd73daaa",
+    "scripts/cre_qmp_witness.py": "4745a988349ce6d1cfebea17a17a7625be7f8437",
+    "config/truenas-rdte-targets.json": "cccf012e251fcce414fa7faaec7d7d13a3ebce06"
+  }
+}
