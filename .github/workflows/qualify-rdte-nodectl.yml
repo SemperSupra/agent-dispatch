@@ -1,0 +1,31 @@
+name: RDT&E ephemeral node toolbelt hosted qualification
+on:
+  pull_request:
+    paths:
+      - tools/rdte-nodectl/**
+      - .github/workflows/qualify-rdte-nodectl.yml
+permissions:
+  contents: read
+jobs:
+  go-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact review source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualification (stdlib-only, no native guest or credentials)
+        working-directory: tools/rdte-nodectl
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          go test -race -count=2 ./...
+          go vet ./...
+          go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl" .
+          "${RUNNER_TEMP}/rdte-nodectl" describe >/dev/null
+          echo RDT_E_NODE_TOOLBELT_HOSTED_PASS
