@@ -1,0 +1,170 @@
+name: TrueNAS cold comparison integration contracts (held)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-batch-diagnostics-20261211
+    paths:
+      - .github/workflows/qualify-truenas-cold-native-contracts.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-doe-cold-native-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/doe
+          github-token: ${{ github.token }}
+          run-id: 48753219285
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-10g-native-result
+          path: ${{ runner.temp }}/forward
+          github-token: ${{ github.token }}
+          run-id: 48749472643
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-reversed-10g-native-result
+          path: ${{ runner.temp }}/reverse
+          github-token: ${{ github.token }}
+          run-id: 48759102482
+      - name: Validate both actual reference orders and held isolated arms
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 - <<'PY'
+          import copy, hashlib, json, os, pathlib, subprocess, time
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import truenas_session_hot_native_pair as pair
+          import truenas_session_manifest as manifest
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          lite, wow = temp/"lite", temp/"wow"
+          forward_path, reverse_path = temp/"forward/report.json", temp/"reverse/report.json"
+          forward, fsha = pair.read_object(forward_path)
+          reverse, rsha = pair.read_object(reverse_path)
+          assert fsha == manifest.REVERSE_REFERENCE_SHA and rsha == manifest.COLD_REFERENCE_SHA
+          runtime = pair.validate_pair_reference(forward)
+          assert pair.validate_pair_reference(reverse, reversed_reference=True) == runtime
+          raw = (temp/"doe/preparation.json").read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926"
+          arms = {r["arm"]: r for r in json.loads(raw)["variant_manifests"]}
+          negatives = []
+
+          def refuse(label, fn):
+              try:
+                  fn()
+              except manifest.SessionError:
+                  negatives.append(label)
+                  print("REFUSED", label)
+                  return
+              raise AssertionError("unexpectedly admitted: " + label)
+
+          policy = temp/"simulated-cold-policy.json"
+          selection = temp/"fixture-selection.json"
+          selection.write_text(json.dumps({"profile":"stock","executable_sha256":runtime}))
+          password = temp/"fixture-password.txt"
+          password.write_text("synthetic-not-a-credential")
+          host = {"runtime_executable_sha256": runtime, "forwarding_verified": True}
+          guest = {"classification":"NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED",
+                   "memory":{},"after":{"captured_monotonic_ns":10}}
+          tampered = temp/"changed-reverse.json"
+          tampered.write_bytes(reverse_path.read_bytes()+b"\n")
+          for arm, (_, sha, provider) in manifest.COLD_ARMS.items():
+              candidate = arms[arm]
+              plan_path, mpath = temp/(arm+"-plan.json"), temp/(arm+"-manifest.json")
+              plan_path.write_text(json.dumps(candidate))
+              mpath.write_text(json.dumps(candidate["manifest"]))
+              assert manifest.manifest_digest(candidate["manifest"]) == sha
+              refuse(arm+": held memory",lambda:manifest.validate_manifest(mpath,pair.TARGETS,pair.PROVIDERS))
+              refuse(arm+": held admission",lambda:pair.admission_check_cold(arm,temp/"missing",temp/"missing",temp/"missing",lite,wow))
+              state, out = temp/(arm+"-must-not-allocate"), temp/(arm+"-must-not-create.json")
+              cp = subprocess.run(["bash","scripts/gha_kvm_truenas_rdte.sh","--out",str(out),"--state-dir",str(state),
+                  "--target-version",pair.VERSION,"--rung","t6","--qemu-runtime","stock","--t6-product","litellm",
+                  "--foundry-control-dir",str(lite),"--foundry-commit","4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba",
+                  "--hot-pair-plan",str(plan_path),"--hot-pair-wow-control",str(wow),"--hot-pair-predecessor",str(forward_path),
+                  "--hot-pair-cold",arm,"--hot-pair-reverse-reference",str(reverse_path)],
+                  capture_output=True,text=True,timeout=10)
+              assert cp.returncode == 2 and "not admitted" in cp.stderr
+              assert not state.exists() and not out.exists()
+              print("HELD_SHELL_REFUSED",arm)
+              policy.write_text(json.dumps(manifest.cold_policy(arm)))
+              other = next(a for a in manifest.COLD_ARMS if a != arm)
+              other_plan = temp/(arm+"-wrong-plan.json")
+              other_plan.write_text(json.dumps(arms[other]))
+              other_manifest = temp/(arm+"-wrong-manifest.json")
+              other_manifest.write_text(json.dumps(arms[other]["manifest"]))
+              with patch.object(pair,"COLD_POLICY_PATH",policy), patch.object(manifest,"COLD_POLICY_PATH",policy):
+                  verified, rs = pair.admission_check_cold(arm,forward_path,reverse_path,plan_path,lite,wow)
+                  assert verified == candidate and rs == runtime
+                  assert manifest.validate_manifest(mpath,pair.TARGETS,pair.PROVIDERS)["capsule_count"] == 1
+                  refuse(arm+": cross-arm plan",lambda:pair.admission_check_cold(arm,forward_path,reverse_path,other_plan,lite,wow))
+                  refuse(arm+": cross-arm memory",lambda:manifest.validate_manifest(other_manifest,pair.TARGETS,pair.PROVIDERS))
+                  refuse(arm+": wrong reference bytes",lambda:pair.admission_check_cold(arm,forward_path,tampered,plan_path,lite,wow))
+                  refuse(arm+": swapped reference",lambda:pair.admission_check_cold(arm,reverse_path,forward_path,plan_path,lite,wow))
+                  wrong = copy.deepcopy(candidate)
+                  wrong["manifest"]["capsules"][0]["resources"]["estimated_minutes"] += 1
+                  wrong["manifest"]["manifest_sha256"] = manifest.manifest_digest(wrong["manifest"])
+                  wrong_path = temp/(arm+"-drift.json")
+                  wrong_path.write_text(json.dumps(wrong))
+                  refuse(arm+": rehashed resource drift",lambda:pair.admission_check_cold(arm,forward_path,reverse_path,wrong_path,lite,wow))
+                  policy.write_text(json.dumps(dict(manifest.cold_policy(arm), reverse_report_sha256="0"*64)))
+                  refuse(arm+": policy drift",lambda:pair.admission_check_cold(arm,forward_path,reverse_path,plan_path,lite,wow))
+                  policy.write_text(json.dumps(manifest.cold_policy(arm)))
+                  other_provider = manifest.COLD_ARMS[other][2]
+                  for i, order in enumerate(([provider], [other_provider], [provider,other_provider], [])):
+                      args = SimpleNamespace(selection=selection,deadline=time.monotonic()+500,
+                          state=temp/(arm+"-mock-"+str(i)),tls=False,port=18080,lite_host_port=18081,
+                          litellm_control=lite,wow_control=wow,qmp_session=temp/"unused",password_file=password)
+                      fixture = {"classification":"SESSION_CLEAN","session_clean":True,"capsules":[
+                          {"capsule_id":p+"-hot","provider":p,"verdict":"SUPPORTED","diagnostic_code":"COMPLETE"}
+                          for p in order]}
+                      with patch.object(pair,"checked_json",side_effect=[host,guest]),patch.object(pair.runner,"run_session",return_value=fixture) as execute:
+                          result = pair.run_pair(args,candidate,runtime,cold_arm=arm)
+                      assert result["manifest_sha256"] == sha and result["experiment_arm"] == arm
+                      assert result["all_supported"] is (i==0)
+                      assert result["both_supported"] is False
+                      assert result["product_acceptance_inferred"] is False
+                      assert execute.call_args.kwargs["capsule_gate"].expected_manifest_sha256 == sha
+                      assert json.loads((args.state/"manifest.json").read_text()) == candidate["manifest"]
+                      context = json.loads((args.state/"context.json").read_text())
+                      assert list(context["providers"]) == [provider] and context["native_launch_authorized"] is False
+                  print("COLD_ARM_MOCKED_CARDINALITY_PASS",arm)
+              assert not manifest.cold_memory_admitted(candidate["manifest"])
+          assert len(negatives)==16,negatives
+          assert json.loads(manifest.COLD_POLICY_PATH.read_text())["state"]=="HELD"
+          print("COLD_CONTRACTS_PASS: both actual hot references, 2 held arms, 16 refusals, 8 mocked cardinality/order outcomes; no native execution")
+          PY
+      - name: Existing contract regressions
+        run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v

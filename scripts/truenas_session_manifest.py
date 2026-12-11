@@ -36,6 +36,28 @@ REVERSE_POLICY = {
                "guest_memory_bytes": 2 * 2**30, "guest_storage_bytes": 2**30},
 }
 
+# Two exact cold-comparison candidates; neither is admitted on the held branch.
+COLD_REFERENCE_SHA = "354c6e9947288b11213e5af5b865fcd7a6d432d5c9226daebc8b052bea05f863"
+COLD_ARMS = {
+    "cold-litellm": ("tn-doe-10g-cold-litellm-20261211-candidate",
+        "1071f8655a63e5e8a1c26d789c5758417ad4bffd704006351b2f24c305798e4f", "litellm-t6"),
+    "cold-wow": ("tn-doe-10g-cold-wow-20261211-candidate",
+        "cd2f9f09722fd0ec25fe06160c7c007983a5e3bafdc816214f896ddcf950eab2", "wow-sidecar-t6"),
+}
+COLD_POLICY_PATH = pathlib.Path(__file__).resolve().parents[1] / "config/truenas-cold-native-admission.json"
+
+
+def cold_policy(arm):
+    if arm not in COLD_ARMS:
+        raise SessionError("unsupported cold comparison arm")
+    request_id, sha, _ = COLD_ARMS[arm]
+    return {"schema": "truenas-cold-native-admission/v1", "state": "ADMITTED",
+            "arm": arm, "request_id": request_id, "manifest_sha256": sha,
+            "forward_report_sha256": REVERSE_REFERENCE_SHA,
+            "reverse_report_sha256": COLD_REFERENCE_SHA,
+            "floors": dict(REVERSE_POLICY["floors"])}
+
+
 class SessionError(RuntimeError):
     pass
 
@@ -80,6 +102,26 @@ def reverse_memory_admitted(doc):
         return _load_json(REVERSE_POLICY_PATH) == REVERSE_POLICY
     except (SessionError, OSError):
         return False
+
+
+def cold_memory_admitted(doc):
+    # Narrow exact structural exception only; native entry still validates
+    # both original reference reports, controls, runtime and one-use policy.
+    for arm, (request_id, sha, provider) in COLD_ARMS.items():
+        if (doc.get("session_id") != request_id or doc.get("manifest_sha256") != sha
+                or manifest_digest(doc) != sha
+                or doc.get("budget", {}).get("guest_memory_mib") != 10240):
+            continue
+        capsules = doc.get("capsules", [])
+        if len(capsules) != 1 or capsules[0].get("provider") != provider:
+            return False
+        try:
+            if COLD_POLICY_PATH.is_symlink() or COLD_POLICY_PATH.stat().st_size > 8192:
+                return False
+            return _load_json(COLD_POLICY_PATH) == cold_policy(arm)
+        except (SessionError, OSError):
+            return False
+    return False
 
 
 def load_target_versions(path: pathlib.Path) -> set[str]:
@@ -227,7 +269,7 @@ def validate_manifest(manifest_path: pathlib.Path, target_registry_path: pathlib
         guest_memory_mib == 10240
         and session_id == "tn-hot-pair-10g-20261211-002"
         and manifest_digest(doc) == "0458fde034f240220b5e051b8c0e4ab992c9effe7fbd18300df99ef29eb2b30b"
-    ) and not reverse_memory_admitted(doc):
+    ) and not reverse_memory_admitted(doc) and not cold_memory_admitted(doc):
         raise SessionError("budget.guest_memory_mib exceeds the current 8-GiB guardrail")
     if timeout_minutes > 50:
         raise SessionError("budget.timeout_minutes exceeds the current 50-minute guardrail")
