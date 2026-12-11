@@ -1,0 +1,12 @@
+{
+  "schema": "truenas-hot-native-observation-request/v1",
+  "request_id": "tn-hot-native-observe-20261211-001",
+  "version": "26.0.0-BETA.3",
+  "runtime": "stock",
+  "rung": "t5",
+  "prior_prepared_pair_manifest_sha256": "86e89b9ee4adc5d9179a9499d4eba77ef2fe3a08d8032065ba6c226c8225a150",
+  "purpose": "Qualify read-only guest memory event, inventory, and owned QEMU runtime evidence after standard synthetic T5, then retire; no product capsules",
+  "guest_ram_mib": 8192,
+  "timeout_minutes": 50,
+  "product_capsules_authorized": false
+}
