@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Resolve a finite outer-emulator profile; never install or launch an emulator.
 
-The registry is reviewed source, not a workflow input. This first increment
-admits only the existing stock baseline. CRE has an explicit reserved profile,
-but no modified binary is admitted until its own qualification is established.
+The registry is reviewed source, not a workflow input. The checked-in registry
+currently admits only the existing stock baseline. CRE selection requires a
+reviewed exact public executable, producer commit and qualification receipt.
 """
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ class ProfileError(RuntimeError):
     pass
 
 
+def exact_hex(value, length):
+    return isinstance(value, str) and len(value) == length and all(c in '0123456789abcdef' for c in value)
+
+
 def profile(profile_id, registry=REGISTRY):
     data = json.loads(registry.read_text(encoding="utf-8"))
     if data.get("schema") != "truenas-outer-qemu-profiles/v1" or data.get("default") != "stock":
@@ -41,10 +45,15 @@ def profile(profile_id, registry=REGISTRY):
     if row.get("executable") != PATHS[profile_id] or row.get("accelerator") != "kvm":
         raise ProfileError("runtime profile path or accelerator drift")
     if profile_id == "qemu-cre":
-        # Deliberately no configurable executable path, digest override, or
-        # download/install here. Qualification of the actual CRE runtime and
-        # its integration must first earn a reviewed admission successor.
-        raise ProfileError("QEMU CRE requested but exact qualified public runtime is not admitted; no fallback")
+        # Only a reviewed registry change can bind a qualified release.
+        # Neither CLI arguments nor environment variables can supply pins.
+        if (row.get("state") != "qualified"
+                or row.get("source") != "reviewed-public-runtime-release"
+                or not exact_hex(row.get("executable_sha256"), 64)
+                or not exact_hex(row.get("producer_commit"), 40)
+                or not exact_hex(row.get("qualification_receipt"), 64)):
+            raise ProfileError("QEMU CRE requested but exact qualified public runtime is not admitted; no fallback")
+        return row
     if row.get("state") != "baseline" or row.get("source") != "runner-system-package":
         raise ProfileError("stock baseline profile not admitted")
     return row
@@ -74,14 +83,20 @@ def trusted_file(path):
 def resolve(profile_id):
     row = profile(profile_id)
     real = trusted_file(pathlib.Path(row["executable"]))
+    observed_sha = sha256_file(real)
+    if profile_id == "qemu-cre" and observed_sha != row["executable_sha256"]:
+        raise ProfileError("qualified CRE executable digest mismatch; no fallback")
     return {
         "schema": "truenas-outer-qemu-selection/v1",
         "profile": profile_id,
         "executable": str(real),
-        "executable_sha256": sha256_file(real),
+        "executable_sha256": observed_sha,
+        "producer_commit": row.get("producer_commit"),
+        "qualification_receipt_sha256": row.get("qualification_receipt"),
         "accelerator_requested": row["accelerator"],
         "source": row["source"],
         "cre_instrumentation_qualified": False,
+        "runtime_profile_admitted": True,
         "guest_execution_observed": False,
     }
 
