@@ -191,7 +191,7 @@ func start(ctx context.Context,c Client,p Plan,apply bool)(any,error){
  e:=c.call(ctx,"GET","/repos/"+publicRepo+"/pulls?state=all&head="+url.QueryEscape("SemperSupra:"+p.HeadBranch)+"&per_page=100",nil,&prs)
  if e!=nil{return nil,e}
  if len(prs)!=0{return nil,errors.New("branch already used for a PR: reconcile; never replay")}
- var runs struct{WorkflowRuns []Run `json:"workflow_runs"`} `json:"workflow_runs"`
+ var runs struct{WorkflowRuns []Run `json:"workflow_runs"`}
  e=c.call(ctx,"GET","/repos/"+publicRepo+"/actions/runs?head_sha="+p.HeadSHA+"&per_page=100",nil,&runs)
  if e!=nil{return nil,e}
  for _,r:=range runs.WorkflowRuns {
@@ -253,14 +253,14 @@ func evidence(ctx context.Context,c Client,p Plan,id int64)(any,error){
   Status string `json:"status"`
   Conclusion *string `json:"conclusion"`
   HTMLURL string `json:"html_url"`
- } `json:"jobs"`} `json:"jobs"`
+ } `json:"jobs"`}
  var artifacts struct{Artifacts []struct{
   ID int64 `json:"id"`
   Name string `json:"name"`
   SizeInBytes int64 `json:"size_in_bytes"`
   Expired bool `json:"expired"`
   ExpiresAt string `json:"expires_at"`
- } `json:"artifacts"`} `json:"artifacts"`
+ } `json:"artifacts"`}
  if err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=100",publicRepo,id),nil,&jobs);err!=nil{return nil,err}
  if err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts?per_page=100",publicRepo,id),nil,&artifacts);err!=nil{return nil,err}
  return map[string]any{"schema":"rdte-node-evidence-index/v1","native":observation(p,r),"jobs":jobs.Jobs,"artifacts":artifacts.Artifacts,"evidence_state":"METADATA_ONLY_UNVERIFIED","retirement":"UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"},nil
