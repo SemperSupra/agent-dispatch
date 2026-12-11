@@ -1035,6 +1035,7 @@ if [[ -n "$SESSION_MANIFEST" ]]; then
   SESSION_CONTEXT="$STATE_DIR/session-context.json"
   SESSION_OUT="$STATE_DIR/session-execution.json"
   SESSION_RECEIPTS="$STATE_DIR/session-capsules"
+  [[ ! -e "$SESSION_OUT" && ! -L "$SESSION_OUT" && ! -e "$SESSION_RECEIPTS" && ! -L "$SESSION_RECEIPTS" ]] || fail_evidence HARNESS_FAILURE foundry-materialization "session evidence path already exists; refusing replay"
   export SCTX_PRODUCT="$T6_PRODUCT" SCTX_MIDDLEWARE_PORT="$MIDDLEWARE_PORT"
   export SCTX_PASSWORD_FILE="$PASSWORD_FILE" SCTX_CONTROL_DIR="$FOUNDRY_CONTROL_DIR" SCTX_FOUNDRY_COMMIT="$FOUNDRY_COMMIT"
   export SCTX_LITELLM_PORT="$LITELLM_HOST_PORT" SCTX_GARM_PORT="$GARM_HOST_PORT"
@@ -1088,7 +1089,7 @@ PY
     --executor "$SCRIPT_DIR/truenas_existing_probe_capsule_executor.py" \
     --context "$SESSION_CONTEXT" \
     --out-dir "$SESSION_RECEIPTS" \
-    --out "$SESSION_OUT" >/dev/null 2>&1 || true
+    --out "$SESSION_OUT" >/dev/null 2>&1 || fail_evidence HARNESS_FAILURE foundry-materialization "session runner returned nonzero; refusing stale or ambiguous evidence"
   [[ -f "$SESSION_OUT" ]] || fail_evidence HARNESS_FAILURE foundry-materialization "single-capsule session runner did not emit a receipt"
   SESSION_RESULT_JSON="$(cat "$SESSION_OUT")"
   SESSION_CAPSULE_VERDICT="$(python3 - "$SESSION_OUT" <<'PY'
