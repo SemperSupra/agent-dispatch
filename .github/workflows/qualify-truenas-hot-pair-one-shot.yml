@@ -1,0 +1,145 @@
+name: TrueNAS hot pair native one-shot
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-hot-pair-native-20261211
+    paths:
+      - .github/workflows/qualify-truenas-hot-pair-one-shot.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-hot-pair-run-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
+  native:
+    needs: contracts
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-hot-pair-run-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    concurrency:
+      group: agent-dispatch-heavyweight-rdte
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-native-observation
+          path: ${{ runner.temp }}/predecessor
+          github-token: ${{ github.token }}
+          run-id: 48745329679
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-preparation
+          path: ${{ runner.temp }}/hot-plan
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - name: Validate downloaded terminal predecessor and actual prepared controls
+        run: |
+          set -euo pipefail
+          echo "7dcdf18182f02cdd74171b01fe2a1478eac22057c6d8b3e1dba5a7b0e94c8108  $RUNNER_TEMP/predecessor/report.json" | sha256sum -c -
+          python3 scripts/truenas_session_hot_native_pair.py --check-only \
+            --prepared-plan "$RUNNER_TEMP/hot-plan/plan.json" \
+            --litellm-control "$RUNNER_TEMP/lite-control" \
+            --wow-control "$RUNNER_TEMP/wow-control" \
+            --predecessor "$RUNNER_TEMP/predecessor/report.json"
+      - name: Install public harness prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Exercise one owned stock guest and two sequential synthetic capsules
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          out="$RUNNER_TEMP/tn-hot-pair"
+          mkdir -m 700 "$out"
+          started="$(date +%s)"
+          rc=0
+          bash scripts/gha_kvm_truenas_rdte.sh --qemu-runtime stock --target-version 26.0.0-BETA.3 --rung t6 \
+            --t6-product litellm --foundry-control-dir "$RUNNER_TEMP/lite-control" \
+            --foundry-commit 4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba \
+            --hot-pair-plan "$RUNNER_TEMP/hot-plan/plan.json" \
+            --hot-pair-wow-control "$RUNNER_TEMP/wow-control" \
+            --hot-pair-predecessor "$RUNNER_TEMP/predecessor/report.json" --out "$out/receipt.json" || rc=$?
+          mkdir -m 700 "$out/public-evidence"
+          python3 - "$out" "$rc" "$started" <<'PY'
+          import json, os, pathlib, sys, time
+          root = pathlib.Path(sys.argv[1])
+          report = {"schema": "truenas-hot-native-pair-direct-run/v1",
+                    "request_id": "tn-hot-pair-20261211-001", "runtime": "stock",
+                    "run_id": os.environ["GITHUB_RUN_ID"], "attempt": 1,
+                    "harness_exit": int(sys.argv[2]),
+                    "campaign_elapsed_seconds": int(time.time()) - int(sys.argv[3]),
+                    "product_acceptance_inferred": False}
+          path = root / "receipt.json"
+          if path.is_file():
+              raw = json.loads(path.read_text())
+              report["harness"] = {key: raw.get(key) for key in
+                    ("target", "classification", "oracleSatisfied", "phase", "oracles",
+                     "outer_runtime_selection", "hot_native_pair_execution")}
+          for name in ("installer-start", "installer-retire", "installed-start", "installed-retire"):
+              path = root / "receipt.json.hot" / (name + ".json")
+              if path.is_file():
+                  try:
+                      raw = json.loads(path.read_text())
+                      report[name] = {key: raw.get(key) for key in
+                         ("ok", "operation", "peer_verified", "kvm", "status",
+                          "quit_acknowledged", "forced_retirement", "process_exited", "socket_absent")}
+                  except (ValueError, OSError):
+                      report[name] = {"ok": False}
+          dest = root / "public-evidence/report.json"
+          dest.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          print(dest.read_text())
+          harness = report.get("harness") or {}
+          pair = harness.get("hot_native_pair_execution") or {}
+          assert report["harness_exit"] == 0
+          assert harness.get("oracleSatisfied") is True
+          assert pair.get("both_supported") is True
+          assert len(pair.get("capsules", [])) == 2
+          assert all(row.get("verdict") == "SUPPORTED" for row in pair["capsules"])
+          for name in ("installer-retire", "installed-retire"):
+              row = report.get(name) or {}
+              assert all(row.get(key) is True for key in ("ok", "peer_verified", "quit_acknowledged", "process_exited", "socket_absent"))
+              assert not row.get("forced_retirement")
+          PY
+      - name: Retain minimized synthetic qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-hot-pair-native-result
+          path: ${{ runner.temp }}/tn-hot-pair/public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
