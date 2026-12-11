@@ -57,6 +57,7 @@ class ExistingProbeExecutorTests(unittest.TestCase):
         }
         context = {
             "schema": "truenas-capsule-context/v1",
+            "manifest_sha256": descriptor["manifest_sha256"],
             "host": "127.0.0.1",
             "middleware_port": 18000,
             "password_file": str(password),
@@ -265,6 +266,7 @@ pathlib.Path(a.out).write_text(json.dumps({
         context = root / "context.json"
         context.write_text(json.dumps({
             "schema":"truenas-capsule-context/v1",
+            "manifest_sha256":manifest["manifest_sha256"],
             "host":"127.0.0.1",
             "middleware_port":18000,
             "password_file":str(password),
@@ -310,6 +312,26 @@ pathlib.Path(a.out).write_text(json.dumps({
         self.assertEqual(receipt["verdict"], "HARNESS_FAILURE")
         self.assertFalse(receipt["cleanup_satisfied"])
         self.assertFalse(receipt["platform_healthy"])
+
+    def test_stale_missing_or_malformed_context_manifest_refused(self):
+        for provider in exe.PROVIDER_PORT_ARGS:
+            for value in (None, "b"*64, "a"*63, "A"*64, True, ["a"*64]):
+                with self.subTest(provider=provider,value=value):
+                    root, descriptor, context = self.fixture(provider)
+                    if value is None:
+                        context.pop("manifest_sha256")
+                    else:
+                        context["manifest_sha256"] = value
+                    with self.assertRaisesRegex(SessionError, "context manifest identity mismatch"):
+                        exe.build_probe_command(descriptor, context, root / "receipt.json")
+
+    def test_equal_but_invalid_manifest_identity_refused(self):
+        for value in ("not-a-sha", "A"*64, None, 42):
+            with self.subTest(value=value):
+                root, descriptor, context = self.fixture("litellm-t6")
+                descriptor["manifest_sha256"] = context["manifest_sha256"] = value
+                with self.assertRaisesRegex(SessionError, "context manifest identity mismatch"):
+                    exe.build_probe_command(descriptor, context, root / "receipt.json")
 
     def test_remote_host_is_not_admitted(self):
         root, descriptor, context = self.fixture("garm-t6")
