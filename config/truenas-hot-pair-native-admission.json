@@ -1,0 +1,14 @@
+{
+  "schema": "truenas-hot-native-pair-admission/v1",
+  "state": "HELD",
+  "request_id": "tn-hot-pair-20261211-001",
+  "manifest_sha256": "86e89b9ee4adc5d9179a9499d4eba77ef2fe3a08d8032065ba6c226c8225a150",
+  "predecessor_report_sha256": null,
+  "floors": {
+    "host_memory_bytes": 3221225472,
+    "host_storage_bytes": 8589934592,
+    "guest_memory_bytes": 2147483648,
+    "guest_storage_bytes": 1073741824
+  },
+  "note": "Candidate floors only. Reviewed successor must bind terminal native observation before enabling. No native pair launch by this revision."
+}

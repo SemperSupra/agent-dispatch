@@ -1,0 +1,31 @@
+name: TrueNAS hot-pair native integration contracts
+
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-hot-native-observation-20261211
+    paths:
+      - scripts/truenas_session*.py
+      - scripts/gha_kvm_truenas_rdte.sh
+      - tests/test_truenas_session*.py
+      - config/truenas-hot-pair-native-admission.json
+      - .github/workflows/qualify-truenas-hot-pair-native-contracts.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate native integration and held admission
+        run: |
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
