@@ -163,6 +163,8 @@ def execute_capsule(
     manifest_sha256: str,
     context: pathlib.Path,
     receipt_path: pathlib.Path,
+    *,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     if receipt_path.exists() or receipt_path.is_symlink():
         raise SessionError(f"{capsule['id']}: receipt path already exists; refusing replay")
@@ -195,6 +197,7 @@ def execute_capsule(
             text=True,
             capture_output=True,
             check=False,
+            timeout=timeout_seconds,
         )
         if receipt_path.is_file():
             receipt = load_json(receipt_path)
@@ -206,6 +209,11 @@ def execute_capsule(
             manifest_sha256,
             f"executor exited {cp.returncode} without receipt",
         )
+    except subprocess.TimeoutExpired:
+        receipt = harness_failure_receipt(capsule, provider, manifest_sha256,
+                                          "capsule process deadline exceeded; outcome uncertain")
+        receipt["timed_out"] = True
+        return receipt
     finally:
         descriptor_path.unlink(missing_ok=True)
 
@@ -217,6 +225,8 @@ def run_session(
     executor: pathlib.Path,
     context: pathlib.Path,
     out_dir: pathlib.Path,
+    *,
+    capsule_gate=None,
 ) -> dict[str, Any]:
     validated = validate_manifest(manifest_path, targets_path, providers_path)
     manifest = load_json(manifest_path)
@@ -269,7 +279,8 @@ def run_session(
             )
             continue
 
-        receipt = execute_capsule(
+        execute_one = execute_capsule if capsule_gate is None else capsule_gate
+        receipt = execute_one(
             executor,
             capsule,
             provider,
