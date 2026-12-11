@@ -109,7 +109,7 @@ jobs:
               try:
                   validate_manifest(path, targets, providers)
               except SessionError as exc:
-                  if "8 GiB" not in str(exc) and "8192" not in str(exc):
+                  if str(exc) != "budget.guest_memory_mib exceeds the current 8-GiB guardrail":
                       raise AssertionError("unexpected rejection: " + str(exc)) from exc
               else:
                   raise AssertionError("unadmitted 10 GiB variant accepted")
