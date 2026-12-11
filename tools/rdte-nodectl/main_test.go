@@ -106,23 +106,70 @@ func TestStartRequiresClaimAndDoesNotReplay(t *testing.T){
  if _,err=start(ctx,bad,p,true);err==nil{t.Fatal("untrusted claim author admitted")}
  if count!=1{t.Fatal("untrusted source mutated repository")}
 }
-func TestStopRequiresPinsAndAmbiguousRetirementAck(t *testing.T){
- p:=testPlan()
- count:=0
- c:=clientFor(t,func(w http.ResponseWriter,r *http.Request){
-  w.Header().Set("Content-Type","application/json")
-  if strings.HasSuffix(r.URL.Path,"/cancel"){
-   count++;w.WriteHeader(http.StatusAccepted);return
-  }
-  fmt.Fprintf(w,`{"id":123,"path":"%s","head_sha":"%s","head_branch":"%s","run_attempt":1,"status":"in_progress","html_url":"https://github.com/SemperSupra/agent-dispatch/actions/runs/123","repository":{"full_name":"%s"}}`,p.Workflow,p.HeadSHA,p.HeadBranch,publicRepo)
- })
- ctx:=context.Background()
- if _,err:=stop(ctx,c,p,123,true,false);err==nil{t.Fatal("stop without cleanup acknowledgment accepted")}
- if count!=0{t.Fatal("mutation without acknowledgment")}
- if _,err:=stop(ctx,c,p,123,false,true);err==nil{t.Fatal("stop without apply accepted")}
- if count!=0{t.Fatal("mutation without apply")}
- out,err:=stop(ctx,c,p,123,true,true);if err!=nil{t.Fatal(err)}
- if count!=1||out.State!="CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED"{t.Fatalf("bad stop: %+v / %d",out,count)}
+func TestStopPreviewPinsIdentityAndNeverWrites(t *testing.T) {
+	p := testPlan()
+	for _, tc := range []struct {
+		name    string
+		status  string
+		attempt int
+		source  string
+		apply   bool
+		state   string
+		errText string
+	}{
+		{"active preview", "in_progress", 1, p.HeadSHA, false, "ACTIVE_CANCELLATION_UNAVAILABLE", ""},
+		{"active apply blocked", "in_progress", 1, p.HeadSHA, true, "", "active cancellation unavailable"},
+		{"queued apply blocked", "queued", 1, p.HeadSHA, true, "", "active cancellation unavailable"},
+		{"terminal preview", "completed", 1, p.HeadSHA, false, "ALREADY_TERMINAL_NO_NEW_EFFECT", ""},
+		{"terminal apply stays a no-op", "completed", 1, p.HeadSHA, true, "ALREADY_TERMINAL_NO_NEW_EFFECT", ""},
+		{"newer attempt refused", "in_progress", 2, p.HeadSHA, true, "", "native run identity mismatch"},
+		{"foreign source refused", "in_progress", 1, strings.Repeat("1", 40), true, "", "native run identity mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/"+publicRepo+"/actions/runs/123" {
+					t.Errorf("unexpected provider operation: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected provider operation", http.StatusMethodNotAllowed)
+					return
+				}
+				reads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":123,"path":"%s","head_sha":"%s","head_branch":"%s","run_attempt":%d,"status":"%s","repository":{"full_name":"%s"}}`, p.Workflow, tc.source, p.HeadBranch, tc.attempt, tc.status, publicRepo)
+			})
+			// The fixture client presents a token, but the local plan supplies no stop authority.
+			out, err := stop(context.Background(), c, p, 123, tc.apply)
+			if count := reads.Load(); count != 1 {
+				t.Fatalf("expected one exact workflow metadata GET, got %d", count)
+			}
+			if tc.errText != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errText) || out != (ActionResult{}) {
+					t.Fatalf("unexpected stop output: %+v, %v", out, err)
+				}
+				return
+			}
+			if err != nil || out.State != tc.state || out.RunAttempt != 1 || out.SourceSHA != p.HeadSHA || out.Retirement != "UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT" {
+				t.Fatalf("unexpected stop preview: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAPIRejectsNonStartMutationBeforeTransport(t *testing.T) {
+	c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected provider operation: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "unexpected provider operation", http.StatusMethodNotAllowed)
+	})
+	for _, operation := range []struct{ method, path string }{
+		{http.MethodPost, "/repos/" + publicRepo + "/actions/runs/123/cancel"},
+		{http.MethodDelete, "/repos/" + publicRepo + "/pulls"},
+		{http.MethodPost, "/repos/example/foreign/pulls"},
+	} {
+		err := c.call(context.Background(), operation.method, operation.path, nil, nil)
+		if err == nil || err.Error() != "unapproved API mutation path" {
+			t.Fatalf("expected mutation route refusal for %s %s: %v", operation.method, operation.path, err)
+		}
+	}
 }
 func TestRunSourceDriftRefused(t *testing.T){
  p:=testPlan()

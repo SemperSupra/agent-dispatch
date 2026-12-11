@@ -80,6 +80,9 @@ func client() Client {
 }
 func (c Client) call(ctx context.Context, method, path string, input, output any) error {
  if !strings.HasPrefix(path,"/repos/") {return errors.New("unapproved API path")}
+ if method!=http.MethodGet && (method!=http.MethodPost || path!="/repos/"+publicRepo+"/pulls") {
+  return errors.New("unapproved API mutation path")
+ }
  var body io.Reader
  if input!=nil {
   b,err:=json.Marshal(input);if err!=nil{return err}
@@ -258,16 +261,25 @@ func observation(p Plan,r Run)ActionResult {
  }
  return ActionResult{Schema:"rdte-node-operation/v1",State:state,RunID:r.ID,RequestIssue:p.RequestIssue,SourceSHA:p.HeadSHA,RunAttempt:r.RunAttempt,NativeStatus:r.Status,NativeConclusion:concl,URL:r.HTMLURL,Retirement:"UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"}
 }
-func stop(ctx context.Context,c Client,p Plan,id int64,apply,ack bool)(ActionResult,error){
- if err:=validatePlan(p);err!=nil{return ActionResult{},err}
- r,err:=readRun(ctx,c,p,id);if err!=nil{return ActionResult{},err}
- if r.Status=="completed"{
-  out:=observation(p,r);out.State="ALREADY_TERMINAL_NO_NEW_EFFECT";return out,nil
- }
- if !ack{return ActionResult{},errors.New("stop requires --ack-ambiguous-retirement")}
- if !apply{return ActionResult{},errors.New("stop requires --apply")}
- if err:=c.call(ctx,"POST",fmt.Sprintf("/repos/%s/actions/runs/%d/cancel",publicRepo,id),nil,nil);err!=nil{return ActionResult{},err}
- out:=observation(p,r);out.State="CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED";return out,nil
+func stop(ctx context.Context, c Client, p Plan, id int64, apply bool) (ActionResult, error) {
+	if err := validatePlan(p); err != nil {
+		return ActionResult{}, err
+	}
+	r, err := readRun(ctx, c, p, id)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	out := observation(p, r)
+	if r.Status == "completed" {
+		out.State = "ALREADY_TERMINAL_NO_NEW_EFFECT"
+		return out, nil
+	}
+	// GitHub's cancellation operation has no precondition for the observed attempt.
+	if apply {
+		return ActionResult{}, errors.New("active cancellation unavailable: provider cannot bind cancellation to the observed attempt")
+	}
+	out.State = "ACTIVE_CANCELLATION_UNAVAILABLE"
+	return out, nil
 }
 func evidence(ctx context.Context, c Client, p Plan, id int64) (any, error) {
 	r, err := readRun(ctx, c, p, id)
@@ -324,8 +336,8 @@ func main(){
    "commands":[]string{"start","status","watch","stop","evidence"},
    "provider":"github-actions","authority":"configured existing private Agent Dispatch authority and shared batch queue",
    "execution":"one-use, exact claimed PR-open workflow; central repository only",
-   "write_permissions":"local GITHUB_TOKEN scoped pull_requests:write to start; actions:write to stop; private issues:read for claim",
-   "limitations":[]string{"no arbitrary guest exec","no cross-repository scheduler","no automatic product admission","terminal Actions != verified guest cleanup","live node exists only during owning GHA job"},
+   "write_permissions":"local GITHUB_TOKEN scoped pull_requests:write to start; private issues:read for claim",
+   "limitations":[]string{"stop is read-only; active cancellation unavailable","no arbitrary guest exec","no cross-repository scheduler","no automatic product admission","terminal Actions != verified guest cleanup","live node exists only during owning GHA job"},
   });return
  }
  cmd:=os.Args[1]
@@ -335,8 +347,8 @@ func main(){
  flags:=flag.NewFlagSet(cmd,flag.ContinueOnError)
  file:=flags.String("plan","","frozen exact coordinator claim JSON with claim_comment_id")
  id:=flags.Int64("run-id",0,"native GitHub Actions run ID")
- apply:=flags.Bool("apply",false,"allow exactly one authorized mutation")
- ack:=flags.Bool("ack-ambiguous-retirement",false,"acknowledge cancellation does not prove cleanup")
+ apply:=flags.Bool("apply",false,"allow the authorized start mutation")
+ flags.Bool("ack-ambiguous-retirement",false,"legacy option; stop is read-only")
  count:=flags.Int("count",6,"bounded observation count (1..30)")
  every:=flags.Int("every-seconds",10,"poll interval (5..120)")
  if err:=flags.Parse(os.Args[2:]);err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}
@@ -358,7 +370,7 @@ func main(){
    if i+1<*count{time.Sleep(time.Duration(*every)*time.Second)}
   }
   if err==nil{return}
- case "stop":result,err=stop(ctx,c,p,*id,*apply,*ack)
+ case "stop":result,err=stop(ctx,c,p,*id,*apply)
  case "evidence":result,err=evidence(ctx,c,p,*id)
  }
  if err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}
