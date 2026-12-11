@@ -39,7 +39,9 @@ def parse_stat(raw, expected_pid):
     try:
         pid = int(prefix[:first])
         fields = raw[marker+2:].split()
-        if pid != expected_pid or len(fields) < 20 or fields[0] in (b"Z", b"X", b"x"):
+        if len(fields) < 20:
+            raise WitnessError("STAT_SHAPE_REFUSED")
+        if pid != expected_pid or fields[0] in (b"Z", b"X", b"x"):
             raise WitnessError("PROCESS_NOT_RUNNING")
         started = int(fields[19])
         if started <= 0:
