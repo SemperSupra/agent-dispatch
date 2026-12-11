@@ -31,6 +31,7 @@ class GarmMemoryTests(unittest.TestCase):
     def test_exact_target_positive_is_not_admission(self):
         result=self.run_projection()
         self.assertEqual(result["guest_available_memory_bytes"],3*2**30)
+        self.assertEqual((result["acknowledged_monotonic_ns"],result["delivered_monotonic_ns"],result["finished_monotonic_ns"]),(1,2,3))
         self.assertNotIn("SYNTHETIC_IGNORED_MARKER",str(result))
         for key in ("source_sample_age_proven","continuous_peak_observed","source_custody_attested",
                     "resource_admission_inferred","native_launch_authorized"):
