@@ -128,6 +128,7 @@ class HotPairGate:
                                 "pre-observation unavailable: " + type(exc).__name__)
 
         self.consumed_capsules.add(expected_id)
+        started = self.clock()
         try:
             receipt = runner.execute_capsule(executor, capsule, provider, manifest_sha256,
                                              context, receipt_path, timeout_seconds=timeout)
@@ -135,6 +136,7 @@ class HotPairGate:
         except Exception as exc:
             receipt = runner.harness_failure_receipt(capsule, provider, manifest_sha256,
                                                      "capsule execution uncertain: " + type(exc).__name__)
+        receipt["capsule_elapsed_seconds"] = round(self.clock() - started, 3)
         provider_verdict = receipt["verdict"]
         receipt["provider_verdict"] = provider_verdict
         receipt["gate_pre"] = pre
