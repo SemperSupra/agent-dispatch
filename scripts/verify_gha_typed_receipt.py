@@ -21,8 +21,8 @@ SCHEMA = "gha-workload-verdict/v1"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
-# SHA-256 of the fixed temporal_sqlite SOURCE_ROWS in the R2 fixture encoding.
-POSTGRES_R2_FIXTURE_SHA256 = "da98edee7df6154843599023423852976aec7399d710382aaedaac155dda984e"
+# SHA-256 of the frozen temporal_sqlite SOURCE_ROWS shared by PostgreSQL R2 and XTDB R3.
+FROZEN_TEMPORAL_FIXTURE_SHA256 = "da98edee7df6154843599023423852976aec7399d710382aaedaac155dda984e"
 RECEIPT_FIELDS = {
     "schema", "assignment_id", "data_class", "observed_architecture",
     "qualified", "request_path", "request_sha256", "requested_runner",
@@ -294,7 +294,7 @@ def evaluate(
                 result.get("network_port_published") is not False or
                 result.get("model_inference") is not False or
                 result.get("native_pst_qualified") is not False or
-                result.get("fixture_sha256") != POSTGRES_R2_FIXTURE_SHA256 or
+                result.get("fixture_sha256") != FROZEN_TEMPORAL_FIXTURE_SHA256 or
                 not isinstance(result.get("verdict_sha256"),str) or
                 not HEX64.fullmatch(result["verdict_sha256"])):
             raise VerdictError("NATIVE_POSTGRES_TEMPORAL_SCOPE_INVALID")
@@ -315,8 +315,7 @@ def evaluate(
                 result.get("native_source_immutability") is not False or
                 result.get("model_inference") is not False or
                 result.get("native_pst_qualified") is not False or
-                not isinstance(result.get("fixture_sha256"),str) or
-                not HEX64.fullmatch(result["fixture_sha256"]) or
+                result.get("fixture_sha256") != FROZEN_TEMPORAL_FIXTURE_SHA256 or
                 not isinstance(result.get("verdict_sha256"),str) or
                 not HEX64.fullmatch(result["verdict_sha256"])):
             raise VerdictError("XTDB_FROZEN_TEMPORAL_GOLD_OR_SCOPE_INVALID")
