@@ -1,0 +1,32 @@
+name: TrueNAS hot telemetry and gate contracts
+
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-hot-observation-20261211
+      - rdte/truenas-hot-pair-preflight-20261211
+      - experiment/gha-kvm-system-rdte
+    paths:
+      - scripts/truenas_session*.py
+      - tests/test_truenas_session*.py
+      - .github/workflows/qualify-truenas-hot-telemetry-gate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate existing native wrapper syntax
+        run: bash -n scripts/gha_kvm_truenas_rdte.sh
+      - name: Run existing and new session, telemetry, and mandatory gate contracts
+        run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+      - name: Observe actual public runner effective memory headroom
+        run: python3 scripts/truenas_session_hot_cgroup.py --host-sample "$RUNNER_TEMP"
