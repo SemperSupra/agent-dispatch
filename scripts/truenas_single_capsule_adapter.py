@@ -6,7 +6,7 @@ import json
 import pathlib
 import sys
 
-from truenas_session_manifest import SessionError, validate_manifest
+from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
 
 def load_json(path: pathlib.Path):
     value=json.loads(path.read_text(encoding="utf-8"))
@@ -23,6 +23,9 @@ def provider_map(path: pathlib.Path):
 def lower_single(manifest_path, targets_path, providers_path):
     validated=validate_manifest(manifest_path,targets_path,providers_path)
     manifest=load_json(manifest_path)
+    if (manifest.get("manifest_sha256") != validated["manifest_sha256"]
+            or manifest_digest(manifest) != validated["manifest_sha256"]):
+        raise SessionError("session manifest changed after lowering validation")
     capsules=manifest["capsules"]
     if len(capsules)!=1:
         raise SessionError("single-capsule equivalence adapter requires exactly one capsule")
