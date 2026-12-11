@@ -201,7 +201,7 @@ def execute_capsule(
         )
         if receipt_path.is_file():
             receipt = load_json(receipt_path)
-            receipt.setdefault("executor_returncode", cp.returncode)
+            receipt["executor_returncode"] = cp.returncode
             return receipt
         return harness_failure_receipt(
             capsule,
