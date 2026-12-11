@@ -1,0 +1,156 @@
+name: TrueNAS matched DOE preparation (no native execution)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-hot-pair-10g-20261211
+    paths:
+      - .github/workflows/qualify-truenas-hot-doe-preparation.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-hot-doe-prep-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-preparation
+          path: ${{ runner.temp }}/hot-plan
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow-control
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-10g-native-result
+          path: ${{ runner.temp }}/reference
+          github-token: ${{ github.token }}
+          run-id: 48749472643
+      - name: Reconstruct matched arms and prove existing admission stays closed
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import copy
+          import hashlib
+          import json
+          import os
+          import pathlib
+
+          from truenas_session_hot_binding import verify_pair
+          from truenas_session_hot_plan import prepare_pair, ROOT
+          from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          targets = ROOT / "config/truenas-rdte-targets.json"
+          providers = ROOT / "config/truenas-capsule-providers.json"
+          lite, wow = temp / "lite-control", temp / "wow-control"
+          source = json.loads((temp / "hot-plan/plan.json").read_text())
+          assert source["manifest"] == json.loads((temp / "hot-plan/manifest.json").read_text())
+          original = verify_pair(source, lite, wow, targets, providers)
+          assert original["manifest"]["manifest_sha256"] == "86e89b9ee4adc5d9179a9499d4eba77ef2fe3a08d8032065ba6c226c8225a150"
+          reference = prepare_pair(lite, wow, "tn-hot-pair-10g-20261211-002", targets, providers)
+          base = reference["manifest"]
+          assert base["manifest_sha256"] == "0458fde034f240220b5e051b8c0e4ab992c9effe7fbd18300df99ef29eb2b30b"
+          assert reference["bindings"] == original["bindings"]
+          raw = (temp / "reference/report.json").read_bytes()
+          report_sha = hashlib.sha256(raw).hexdigest()
+          assert report_sha == "c4c3747592f32960d093b1447917f65337089822e2fccffae5a9b4f37b118e9d"
+          report = json.loads(raw)
+          pair = report["harness"]["hot_native_pair_execution"]
+          assert report["run_id"] == "48749472643" and report["attempt"] == 1
+          assert report["harness"]["oracleSatisfied"] is True and pair["both_supported"] is True
+          assert pair["manifest_sha256"] == base["manifest_sha256"]
+          assert [r["verdict"] for r in pair["capsules"]] == ["SUPPORTED", "SUPPORTED"]
+          assert all(r["cleanup_satisfied"] is True and r["resource_guardrail_satisfied"] is True for r in pair["capsules"])
+          assert [c["provider"] for c in base["capsules"]] == ["litellm-t6", "wow-sidecar-t6"]
+
+          out = temp / "matched-doe-preparation"
+          out.mkdir(exist_ok=False)
+          baseline_path = out / "reference-manifest.json"
+          baseline_path.write_text(json.dumps(base, sort_keys=True, indent=2) + "\n")
+          validate_manifest(baseline_path, targets, providers)
+          variants = []
+          cases = (
+              ("cold-litellm", (0,), "1071f8655a63e5e8a1c26d789c5758417ad4bffd704006351b2f24c305798e4f"),
+              ("cold-wow", (1,), "cd2f9f09722fd0ec25fe06160c7c007983a5e3bafdc816214f896ddcf950eab2"),
+              ("hot-reversed", (1, 0), "de90145fe80d87d6ff6128955d5554933e026f709e702b0af7dcd2f7f7362292"),
+          )
+          for arm, indices, expected in cases:
+              m = copy.deepcopy(base)
+              m["session_id"] = "tn-doe-10g-" + arm + "-20261211-candidate"
+              m["capsules"] = [copy.deepcopy(base["capsules"][i]) for i in indices]
+              m["manifest_sha256"] = manifest_digest(m)
+              assert m["manifest_sha256"] == expected
+              assert m["budget"] == base["budget"] and m["pool"] == base["pool"]
+              path = out / (arm + "-manifest.json")
+              path.write_text(json.dumps(m, sort_keys=True, indent=2) + "\n")
+              try:
+                  validate_manifest(path, targets, providers)
+              except SessionError as exc:
+                  if "8 GiB" not in str(exc) and "8192" not in str(exc):
+                      raise AssertionError("unexpected rejection: " + str(exc)) from exc
+              else:
+                  raise AssertionError("unadmitted 10 GiB variant accepted")
+              bindings = [copy.deepcopy(reference["bindings"][i]) for i in indices]
+              candidate = dict(reference, manifest=m, bindings=bindings)
+              try:
+                  verify_pair(candidate, lite, wow, targets, providers)
+              except SessionError:
+                  pass
+              else:
+                  raise AssertionError("unadmitted variant accepted by fixed pair verifier")
+              variants.append({
+                  "arm": arm, "classification": "PREPARED_NOT_ADMITTED",
+                  "native_launch_authorized": False, "runtime_executed": False,
+                  "manifest": m, "bindings": bindings,
+              })
+              print(arm, expected, "PREPARED_NOT_ADMITTED; two existing gates refused")
+          assert len({v["manifest"]["manifest_sha256"] for v in variants}) == 3
+          result = {
+              "schema": "truenas-matched-doe-preparation/v1",
+              "classification": "PREPARED_NOT_ADMITTED",
+              "native_launch_authorized": False, "runtime_executed": False,
+              "reference_report_sha256": report_sha,
+              "reference_manifest_sha256": base["manifest_sha256"],
+              "reference_run_id": report["run_id"],
+              "runtime_executable_sha256": report["harness"]["outer_runtime_selection"]["executable_sha256"],
+              "variant_manifests": variants,
+              "limitations": [
+                  "Existing 10 GiB exact-manifest exception does not admit any variant.",
+                  "Native harness currently enforces fixed pair/order; independent source review, exact variant admission, and matching environment/timing evidence required.",
+                  "Not a dispatch or execution request.",
+              ],
+          }
+          output = out / "preparation.json"
+          output.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n")
+          assert hashlib.sha256(output.read_bytes()).hexdigest() == "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926"
+          print("PREPARATION_BYTES_MATCH; reference accepted; three candidates refused by both gates; no guest launched")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/matched-doe-preparation/
+          if-no-files-found: error
+          retention-days: 7
