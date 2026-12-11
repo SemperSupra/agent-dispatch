@@ -1,0 +1,32 @@
+name: TrueNAS hot observation contracts
+
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-hot-pair-preflight-20261211
+      - rdte/truenas-session-fresh-evidence-20261211
+      - experiment/gha-kvm-system-rdte
+    paths:
+      - scripts/truenas_session_hot_observer.py
+      - scripts/truenas_session_hot_resources.py
+      - tests/test_truenas_session_hot_observer.py
+      - tests/test_truenas_session_hot_resources.py
+      - .github/workflows/qualify-truenas-hot-observation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run read-only observation and session tests
+        run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+      - name: Observe actual public runner host resources only
+        run: python3 scripts/truenas_session_hot_resources.py --host-sample "$RUNNER_TEMP"
