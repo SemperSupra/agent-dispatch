@@ -85,6 +85,13 @@ def admission_check(predecessor_path, plan_path, lite_dir, wow_dir, *, policy_pa
     if sha != policy.get("predecessor_report_sha256"):
         raise SessionError("predecessor report digest mismatch")
     host = validate_predecessor(report)
+    observed_guest = report["harness"]["hot_native_guest_observation"]
+    measurements = {"host_memory_bytes": host.get("effective_available_memory_bytes"),
+                    "host_storage_bytes": host.get("state_filesystem_free_bytes"),
+                    "guest_memory_bytes": observed_guest["memory"].get("guest_available_memory_bytes"),
+                    "guest_storage_bytes": observed_guest["after"].get("guest_available_storage_bytes")}
+    if any(type(value) is not int or value < FLOORS[key] for key, value in measurements.items()):
+        raise SessionError("predecessor did not establish candidate resource floors")
     runtime_sha = host.get("runtime_executable_sha256")
     if not isinstance(runtime_sha, str) or len(runtime_sha) != 64 or any(c not in "0123456789abcdef" for c in runtime_sha):
         raise SessionError("predecessor executable identity missing")
@@ -119,11 +126,16 @@ def run_pair(args, plan, runtime_sha):
     context_path.write_text(json.dumps(context))
     context_path.chmod(0o600)
     host_cmd = ["sudo", "-n", sys.executable, str(OBSERVER), "process",
-                "--session", str(args.qmp_session), "--selection", str(args.selection)]
+                "--session", str(args.qmp_session), "--selection", str(args.selection),
+                "--middleware-port", str(args.port), "--lite-host-port", str(args.lite_host_port)]
+    if args.tls:
+        host_cmd.append("--middleware-tls")
     guest_cmd = [sys.executable, str(OBSERVER), "guest", "--port", str(args.port),
                  "--password-file", str(args.password_file)]
     if args.tls:
         guest_cmd.append("--tls")
+
+    observations = []
 
     def capture():
         if args.deadline - time.monotonic() <= 150:
@@ -133,10 +145,14 @@ def run_pair(args, plan, runtime_sha):
         host = checked_json(host_cmd, timeout=30)
         guest = checked_json(guest_cmd, timeout=120)
         if (host.get("runtime_executable_sha256") != runtime_sha
+                or host.get("forwarding_verified") is not True
                 or guest.get("classification") != "NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED"):
             raise SessionError("independent native observation refused")
-        return {"host": host, "guest_memory": guest["memory"], "observation": guest["after"]}
+        snapshot = {"host": host, "guest_memory": guest["memory"], "observation": guest["after"]}
+        observations.append(snapshot)
+        return snapshot
 
+    started = time.monotonic()
     baseline = capture()
     gate = HotPairGate(expected_manifest_sha256=MANIFEST_SHA, baseline=baseline, capture=capture,
                        floors=FLOORS, deadline=args.deadline, reserve_seconds=180)
@@ -148,11 +164,12 @@ def run_pair(args, plan, runtime_sha):
         rows.append({k: row.get(k) for k in ("capsule_id", "provider", "verdict", "provider_verdict",
                      "cleanup_satisfied", "platform_healthy", "authority_satisfied",
                      "resource_guardrail_satisfied", "gate_pre", "gate_post", "timed_out",
-                     "executor_returncode")})
+                     "executor_returncode", "capsule_elapsed_seconds")})
     return {"schema": "truenas-hot-native-pair-result/v1", "manifest_sha256": MANIFEST_SHA,
             "classification": result["classification"], "capsules": rows,
             "both_supported": len(rows) == 2 and result["session_clean"]
                               and all(row["verdict"] == "SUPPORTED" for row in rows),
+            "observations": observations, "elapsed_seconds": round(time.monotonic() - started, 3),
             "product_acceptance_inferred": False, "runtime": "stock",
             "source_sample_age_proven": False}
 

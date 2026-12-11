@@ -33,10 +33,12 @@ def predecessor():
                           "data_pool_created", "apps_runtime_exercised", "app_lifecycle_exercised")},
             "hot_native_host_observation": {
                 "qmp_peer_verified": True, "kvm_enabled": True, "qemu_cgroup_placement_proven": True,
-                "runtime_executable_sha256": "a" * 64},
+                "runtime_executable_sha256": "a" * 64,
+                "effective_available_memory_bytes": 4 * 2**30, "state_filesystem_free_bytes": 10 * 2**30},
             "hot_native_guest_observation": {
                 "classification": "NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED",
-                "memory": {"event_transport_identity_bound": True, "post_subscription_event_observed": True,
+                "after": {"guest_available_storage_bytes": 2 * 2**30},
+                "memory": {"guest_available_memory_bytes": 3 * 2**30, "event_transport_identity_bound": True, "post_subscription_event_observed": True,
                            "subscription_unsubscribe_acknowledged": True}}
         }
     }
@@ -74,11 +76,14 @@ class NativePairTests(unittest.TestCase):
         with self.assertRaisesRegex(SessionError, "substrate"):
             pair.validate_predecessor(r)
 
-    def test_checked_in_hold_refuses_before_artifact_read(self):
-        with mock.patch.object(pair, "verify_pair") as verify:
-            with self.assertRaisesRegex(SessionError, "remains held"):
-                pair.admission_check(*([pathlib.Path("absent")] * 4))
-            verify.assert_not_called()
+    def test_held_policy_refuses_before_artifact_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            policy = pathlib.Path(td) / "policy.json"
+            policy.write_text(json.dumps({"schema": "truenas-hot-native-pair-admission/v1", "state": "HELD"}))
+            with mock.patch.object(pair, "verify_pair") as verify:
+                with self.assertRaisesRegex(SessionError, "remains held"):
+                    pair.admission_check(*([pathlib.Path("absent")] * 4), policy_path=policy)
+                verify.assert_not_called()
 
     def test_held_shell_path_refuses_before_state_allocation(self):
         with tempfile.TemporaryDirectory() as td:
@@ -127,7 +132,7 @@ class NativePairTests(unittest.TestCase):
                              litellm_control=root/"lite", wow_control=root/"wow",
                              qmp_session=root/"qmp", password_file=root/"pw")
             plan = {"manifest": {"manifest_sha256": pair.MANIFEST_SHA}}
-            host = {"runtime_executable_sha256": "a"*64}
+            host = {"runtime_executable_sha256": "a"*64, "forwarding_verified": True}
             guest = {"classification": "NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED", "memory": {},
                      "after": {"captured_monotonic_ns": 10}}
             simulated = {"classification": "SESSION_CLEAN", "session_clean": True, "capsules": [
