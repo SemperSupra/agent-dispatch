@@ -111,7 +111,7 @@ class NativePairTests(unittest.TestCase):
             policy = root / "policy.json"
             policy.write_text(json.dumps({
                 "schema": "truenas-hot-native-pair-admission/v1", "state": "ADMITTED",
-                "request_id": "tn-hot-pair-20261211-001", "manifest_sha256": pair.MANIFEST_SHA,
+                "request_id": pair.REQUEST_ID, "manifest_sha256": pair.MANIFEST_SHA,
                 "floors": pair.FLOORS, "predecessor_report_sha256": sha}))
             plan = {"manifest": {"manifest_sha256": pair.MANIFEST_SHA}}
             with mock.patch.object(pair, "read_plan", return_value=plan), mock.patch.object(pair, "verify_pair", return_value=plan):
