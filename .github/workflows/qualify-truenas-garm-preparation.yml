@@ -5,6 +5,8 @@ on:
       - rdte/truenas-batch-diagnostics-20261211
     paths:
       - 'scripts/truenas_session_garm_census.py'
+      - 'scripts/truenas_session_garm_memory.py'
+      - 'tests/test_truenas_session_garm_memory.py'
       - 'scripts/truenas_session_garm_preparation.py'
       - 'tests/test_truenas_session_garm_census.py'
       - 'tests/test_truenas_session_garm_preparation.py'
@@ -23,6 +25,8 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s tests -p 'test_truenas_session_garm_census.py' -v
           python3 -m unittest discover -s tests -p 'test_truenas_session_hot_observer.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session_garm_memory.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_session_hot_resources.py' -v
   held-binding:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -48,7 +52,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/garm-preparation"
           python3 scripts/truenas_session_garm_preparation.py --foundry-root "$RUNNER_TEMP/garm-foundry" --out "$RUNNER_TEMP/garm-preparation/receipt.json"
           jq -e '.classification == "PREPARED_NOT_ADMITTED" and .manifest_sha256 == null and .resource_budget == null and .shared_provider_registered == false and .native_launch_authorized == false and .release_authority == false' "$RUNNER_TEMP/garm-preparation/receipt.json"
-          sha256sum scripts/truenas_session_garm_census.py scripts/truenas_session_garm_preparation.py tests/test_truenas_session_garm_census.py tests/test_truenas_session_garm_preparation.py > "$RUNNER_TEMP/garm-preparation/source.sha256"
+          sha256sum scripts/truenas_session_garm_census.py scripts/truenas_session_garm_preparation.py tests/test_truenas_session_garm_census.py tests/test_truenas_session_garm_preparation.py scripts/truenas_session_garm_memory.py tests/test_truenas_session_garm_memory.py > "$RUNNER_TEMP/garm-preparation/source.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: garm-exact-census-held-binding
