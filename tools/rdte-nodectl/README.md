@@ -26,7 +26,7 @@ workflows** in `SemperSupra/agent-dispatch`:
 | `start` | Validate a live original immutable owner/coordinator claim from a private issue, verify pinned source branch SHA, reject replay, then create one draft PR on `--apply`. The PR is the execution trigger, not proof of guest boot. |
 | `status` | Read one native Actions run and fail closed on repo/workflow/head SHA/attempt drift. |
 | `watch` | Bounded read-only status polling (at most 30 observations). Not a daemon. |
-| `stop` | Request cancellation of that exact pinned Actions run only with `--apply --ack-ambiguous-retirement`; does not claim clean guest retirement. |
+| `stop` | Preview the exact pinned Actions run. A completed run returns `ALREADY_TERMINAL_NO_NEW_EFFECT`. An active run returns `ACTIVE_CANCELLATION_UNAVAILABLE`; `--apply` on an active run exits 2. |
 | `evidence` | Read jobs for the exact run attempt and verify every job's run ID, attempt and source. Artifact listings are run-scoped metadata. Actual artifact bytes, attempt binding, digests and independent retirement require separate trusted verification. |
 
 The plan is a **locally held** JSON copy of the authoritative claim body.
@@ -48,7 +48,7 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -trimpath -o /tmp/rdte-nodect
 ./rdte-nodectl status --plan claim.json --run-id 48793815879
 ./rdte-nodectl watch --plan claim.json --run-id 48793815879 --count 6 --every-seconds 10
 ./rdte-nodectl evidence --plan claim.json --run-id 48793815879
-GITHUB_TOKEN=<scoped-token> ./rdte-nodectl stop --plan claim.json --run-id 48793815879 --apply --ack-ambiguous-retirement
+./rdte-nodectl stop --plan claim.json --run-id 48793815879
 ```
 
 The example run ID is an already-launched one-shot **to observe, never replay**.
@@ -73,15 +73,17 @@ these values in shell history, public CI, committed files or guest inputs.
   authorize product capsules or arbitrary guest commands.
 - No automatic retries of failed, cancelled or ambiguous Actions runs.
   New source/target after a claim requires a new request, branch and claim.
-- Status `completed/success` describes GitHub executor completion only,
-  never TrueNAS health, product acceptance, cleanup, retirement or evidence
-  custody. A cancellation is `CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED`
-  until independent reconciliation.
+- Status `completed/success` describes GitHub executor completion only.
+  TrueNAS health, product acceptance, cleanup, retirement and evidence custody
+  require their own observations.
+- GitHub cancellation accepts a run ID without verifying the expected attempt.
+  `stop` is read-only even with the legacy `--ack-ambiguous-retirement` flag.
+  Active cancellation requires an operation that binds the expected attempt
+  atomically and a current owner-authorized recovery scope.
 - This module uses the GitHub REST API via `GITHUB_TOKEN` only on the
   invoking client. Private issue read access is needed for `start`;
-  minimal `pull_requests:write` for starting and `actions:write` for
-  stopping. No token, private data or privileged agent session is sent to
-  public workflow jobs.
+  minimal `pull_requests:write` for starting. No token, private data or
+  privileged agent session is sent to public workflow jobs.
 - R01 has no arbitrary shell, network pivot, production/HIL mutation,
   cross-repository job placement, secret storage, implicit promotion or
   persistent background service.
@@ -97,4 +99,4 @@ work scheduler. The existing Agent Dispatch MCP and BrowserParity/Observatory
 receipts should be consumers, not a parallel registry or transport.
 
 Integrate a typed MCP facade and a read-only three-audience UI only after
-the equivalent exact-run refusal, cancellation and retention tests pass.
+the equivalent exact-run refusal, read-only recovery preview and retention tests pass.
