@@ -43,6 +43,20 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/mcp-gha-evidence-readonly" status --run-id 40448376152 |
-            python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["run_id"]==40448376152; assert x["control_state"]=="EXECUTOR_COMPLETE_EVIDENCE_NOT_VALIDATED"; assert x["science_state"]=="UNJUDGED_NEEDS_TRUSTED_PRIVATE_INGEST"'
+          observer="${RUNNER_TEMP}/mcp-gha-evidence-readonly"
+          source_sha=f90290cb86003b294dd686dc4c09ea10a5e3fef3
+          "$observer" status --run-id 40448376152 --source-sha "$source_sha" --run-attempt 1 |
+            python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["run_id"]==40448376152 and x["run_attempt"]==1; assert x["expected_run_identity_matched"] is True; assert x["control_state"]=="EXECUTOR_COMPLETE_EVIDENCE_NOT_VALIDATED"; assert x["science_state"]=="UNJUDGED_NEEDS_TRUSTED_PRIVATE_INGEST"'
+          status=0
+          "$observer" status --run-id 40448376152 --source-sha "$source_sha" --run-attempt 2 \
+            >"${RUNNER_TEMP}/wrong-attempt.json" 2>"${RUNNER_TEMP}/wrong-attempt.err" || status=$?
+          test "$status" -eq 2
+          test ! -s "${RUNNER_TEMP}/wrong-attempt.json"
+          grep -Fxq RUN_ATTEMPT_MISMATCH "${RUNNER_TEMP}/wrong-attempt.err"
+          status=0
+          "$observer" status --run-id 40448376152 stray --source-sha "$source_sha" --run-attempt 2 \
+            >"${RUNNER_TEMP}/unparsed-pin.json" 2>"${RUNNER_TEMP}/unparsed-pin.err" || status=$?
+          test "$status" -eq 2
+          test ! -s "${RUNNER_TEMP}/unparsed-pin.json"
+          grep -Fxq UNEXPECTED_POSITIONAL_ARGUMENT "${RUNNER_TEMP}/unparsed-pin.err"
           echo 'MCP_GHA_READONLY_NATIVE_OBSERVATION_PASS'
