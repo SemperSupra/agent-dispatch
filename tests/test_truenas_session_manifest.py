@@ -136,6 +136,15 @@ class SessionManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(MOD.SessionError, "estimated time exceeds"):
             self.validate(doc)
 
+    def test_oversized_manifest_requires_exact_reviewed_bytes(self):
+        for sid in ("unrelated-session", "tn-hot-pair-10g-20261211-002"):
+            with self.subTest(session_id=sid):
+                doc = base_manifest()
+                doc["session_id"] = sid
+                doc["budget"]["guest_memory_mib"] = 10240
+                with self.assertRaisesRegex(MOD.SessionError, "8-GiB guardrail"):
+                    self.validate(doc)
+
     def test_dependency_cycle_rejected(self):
         doc = base_manifest()
         first = doc["capsules"][0]
