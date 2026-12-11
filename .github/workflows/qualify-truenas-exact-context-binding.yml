@@ -1,0 +1,81 @@
+name: TrueNAS exact dispatch context binding (held)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-provider-kind-convergence-20261211
+    paths:
+      - .github/workflows/qualify-truenas-exact-context-binding.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-exact-context-binding-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 24aff838b86229492f1f7d2f5a0616472ad80c33
+          path: predecessor
+          persist-credentials: false
+      - name: Confirm predecessor failure and corrective refusal (no probe execution)
+        env:
+          PYTHONPATH: scripts:tests
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import importlib.util
+          import pathlib
+          import subprocess
+          import truenas_existing_probe_capsule_executor as current
+          from test_truenas_existing_probe_capsule_executor import ExistingProbeExecutorTests
+          from truenas_session_manifest import SessionError
+
+          assert subprocess.check_output(["git","-C","predecessor","rev-parse","HEAD"],text=True).strip() == "24aff838b86229492f1f7d2f5a0616472ad80c33"
+          old_path = pathlib.Path("predecessor/scripts/truenas_existing_probe_capsule_executor.py")
+          spec = importlib.util.spec_from_file_location("predecessor_executor",old_path)
+          old = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(old)
+          cases = 0
+          test = ExistingProbeExecutorTests()
+          try:
+              for provider in current.PROVIDER_PORT_ARGS:
+                  for value in (None, "b"*64):
+                      root, descriptor, context = test.fixture(provider)
+                      if value is None:
+                          context.pop("manifest_sha256")
+                      else:
+                          context["manifest_sha256"] = value
+                      output = root/"receipt.json"
+                      assert old.build_probe_command(descriptor,context,output)
+                      assert not output.exists()
+                      try:
+                          current.build_probe_command(descriptor,context,output)
+                      except SessionError as exc:
+                          assert "context manifest identity mismatch" in str(exc)
+                      else:
+                          raise AssertionError("incorrect context accepted")
+                      assert not output.exists()
+                      cases += 1
+              assert cases == 12
+              print("EXACT_CONTEXT_DIFFERENTIAL_PASS: 12 predecessor command-construction acceptances reproduced; 12 corrected refusals, no probe executed")
+          finally:
+              test.doCleanups()
+          PY
+      - name: Regress shared contracts and actual context builder
+        run: |
+          set -euo pipefail
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_single_capsule_adapter.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
