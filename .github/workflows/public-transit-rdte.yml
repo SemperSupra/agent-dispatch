@@ -1,0 +1,35 @@
+name: Bounded public transit feed qualification
+on:
+  pull_request:
+    paths:
+      - 'tools/public-transit-rdte/**'
+      - '.github/workflows/public-transit-rdte.yml'
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v discover -s tools/public-transit-rdte -p 'test_*.py'
+      - run: python3 -m py_compile tools/public-transit-rdte/run.py
+  live-open-feeds:
+    runs-on: ubuntu-24.04
+    needs: offline-contract
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Probe public NVBW metadata only
+        run: python3 tools/public-transit-rdte/run.py --out "$RUNNER_TEMP/transit"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-transit-qualifier
+          path: ${{ runner.temp }}/transit/public-transit-source-observation.json
+          if-no-files-found: warn
+          retention-days: 3
