@@ -21,11 +21,63 @@ import (
 
 const (
  publicRepo = "SemperSupra/agent-dispatch"
- privateRepo = "SemperSupra/agent-dispatch-private"
  githubAPI = "https://api.github.com"
  maxReply = 1 << 20
 )
-var hex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var repoRE = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+// rdte-nodectl is a thin, bounded GitHub Actions node lifecycle adapter.
+// GitHub owns native runs; Agent Dispatch and the private queue own admission.
+// No arbitrary command execution, scheduler, claims, or success promotion occurs here.
+package main
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "errors"
+ "flag"
+ "fmt"
+ "io"
+ "net/http"
+ "net/url"
+ "os"
+ "regexp"
+ "strings"
+ "time"
+)
+
+const (
+ publicRepo = "SemperSupra/agent-dispatch"
+ githubAPI = "https://api.github.com"
+ maxReply = 1 << 20
+)
+)
+var hex40 = regexp.MustCompile(`^[0-9a-f]{40}// rdte-nodectl is a thin, bounded GitHub Actions node lifecycle adapter.
+// GitHub owns native runs; Agent Dispatch and the private queue own admission.
+// No arbitrary command execution, scheduler, claims, or success promotion occurs here.
+package main
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "errors"
+ "flag"
+ "fmt"
+ "io"
+ "net/http"
+ "net/url"
+ "os"
+ "regexp"
+ "strings"
+ "time"
+)
+
+const (
+ publicRepo = "SemperSupra/agent-dispatch"
+ githubAPI = "https://api.github.com"
+ maxReply = 1 << 20
+)
+)
 var branchRE = regexp.MustCompile(`^rdte/[a-z0-9][a-z0-9._/-]{5,96}$`)
 var workflowRE = regexp.MustCompile(`^\.github/workflows/qualify-[a-z0-9-]+-one-shot\.yml$`)
 
@@ -50,7 +102,7 @@ type Plan struct {
  ConsumerCapsules []string `json:"consumer_capsules"`
  NoRetry bool `json:"no_retry"`
 }
-type Client struct { HTTP *http.Client; Base string; Token string }
+type Client struct { HTTP *http.Client; Base string; Token string; AuthorityRepo string; CoordinatorLogin string }
 type Run struct {
  ID int64 `json:"id"`
  Path string `json:"path"`
@@ -75,7 +127,7 @@ type ActionResult struct {
  Retirement string `json:"retirement"`
 }
 func client() Client {
- return Client{HTTP:&http.Client{Timeout:20*time.Second}, Base:githubAPI, Token:os.Getenv("GITHUB_TOKEN")}
+ return Client{HTTP:&http.Client{Timeout:20*time.Second}, Base:githubAPI, Token:os.Getenv("GITHUB_TOKEN"), AuthorityRepo:os.Getenv("RDTE_AUTHORITY_REPO"), CoordinatorLogin:os.Getenv("RDTE_COORDINATOR_LOGIN")}
 }
 func (c Client) call(ctx context.Context, method, path string, input, output any) error {
  if !strings.HasPrefix(path,"/repos/") {return errors.New("unapproved API path")}
@@ -116,7 +168,7 @@ func validatePlan(p Plan)error{
  if p.Schema!="rdte-ephemeral-node-claim/v1"||p.State!="CLAIMED"||p.Provider!="github-actions"{
   return errors.New("unadmitted schema, state, or provider")
  }
- if p.PublicRepo!=publicRepo||p.SourceIssue!=480||p.RequestIssue<1||p.ClaimCommentID<1{
+ if p.PublicRepo!=publicRepo||p.SourceIssue<1||p.RequestIssue<1||p.ClaimCommentID<1{
   return errors.New("unbound repository, issue or coordinator claim")
  }
  if !branchRE.MatchString(p.HeadBranch)||!branchRE.MatchString(p.BaseBranch)||
@@ -133,6 +185,7 @@ func validatePlan(p Plan)error{
  return nil
 }
 func verifyClaim(ctx context.Context,c Client,p Plan)error{
+ if !repoRE.MatchString(c.AuthorityRepo)||c.CoordinatorLogin=="" {return errors.New("configured authority repository and coordinator login are required")}
  var comment struct{
   Body string `json:"body"`
   CreatedAt string `json:"created_at"`
@@ -140,9 +193,9 @@ func verifyClaim(ctx context.Context,c Client,p Plan)error{
   User struct{Login string `json:"login"`} `json:"user"`
   IssueURL string `json:"issue_url"`
  }
- err:=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/comments/%d",privateRepo,p.ClaimCommentID),nil,&comment)
+ err:=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/comments/%d",c.AuthorityRepo,p.ClaimCommentID),nil,&comment)
  if err!=nil{return err}
- if comment.User.Login!="mark-e-deyoung"||comment.CreatedAt==""||comment.CreatedAt!=comment.UpdatedAt {
+ if comment.User.Login!=c.CoordinatorLogin||comment.CreatedAt==""||comment.CreatedAt!=comment.UpdatedAt {
   return errors.New("coordinator identity or original claim immutability not verified")
  }
  marker:="```json\n"
@@ -158,7 +211,7 @@ func verifyClaim(ctx context.Context,c Client,p Plan)error{
   Number int `json:"number"`
   State string `json:"state"`
  }
- err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/%d",privateRepo,p.RequestIssue),nil,&issue)
+ err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/issues/%d",c.AuthorityRepo,p.RequestIssue),nil,&issue)
  if err!=nil{return err}
  if issue.Number!=p.RequestIssue||issue.State!="open"{return errors.New("request not open")}
  return nil
@@ -204,7 +257,7 @@ func start(ctx context.Context,c Client,p Plan,apply bool)(any,error){
  data:=map[string]any{
   "title":fmt.Sprintf("RDT&E bounded ephemeral node #%d",p.RequestIssue),
   "head":p.HeadBranch,"base":p.BaseBranch,"draft":true,
-  "body":fmt.Sprintf("Frozen coordinator claim https://github.com/%s/issues/%d#issuecomment-%d\nWorkflow: %s\nHead: %s\nManifest: %s @ %s\nOne use only. No replay or automatic product acceptance.",privateRepo,p.RequestIssue,p.ClaimCommentID,p.Workflow,p.HeadSHA,p.ManifestPath,p.ManifestBlob),
+  "body":fmt.Sprintf("Frozen coordinator claim https://github.com/%s/issues/%d#issuecomment-%d\nWorkflow: %s\nHead: %s\nManifest: %s @ %s\nOne use only. No replay or automatic product acceptance.",c.AuthorityRepo,p.RequestIssue,p.ClaimCommentID,p.Workflow,p.HeadSHA,p.ManifestPath,p.ManifestBlob),
  }
  var pr struct{Number int `json:"number"`;URL string `json:"html_url"`}
  if err:=c.call(ctx,"POST","/repos/"+publicRepo+"/pulls",data,&pr);err!=nil{return nil,err}
@@ -272,9 +325,9 @@ func main(){
   _=emit(map[string]any{
    "schema":"rdte-ephemeral-node-toolbelt/v1","audiences":[]string{"human","automation","agent"},
    "commands":[]string{"start","status","watch","stop","evidence"},
-   "provider":"github-actions","authority":"existing private Agent Dispatch #480 and queue #986",
+   "provider":"github-actions","authority":"configured existing private Agent Dispatch authority and shared batch queue",
    "execution":"one-use, exact claimed PR-open workflow; central repository only",
-   "write_permissions":"GITHUB_TOKEN scoped pulls:write to start; actions:write to stop; no token forwarded to public guest",
+   "write_permissions":"local GITHUB_TOKEN scoped pull_requests:write to start; actions:write to stop; private issues:read for claim",
    "limitations":[]string{"no arbitrary guest exec","no cross-repository scheduler","no automatic product admission","terminal Actions != verified guest cleanup","live node exists only during owning GHA job"},
   });return
  }
