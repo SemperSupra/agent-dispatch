@@ -1,0 +1,65 @@
+name: TrueNAS hot pair preparation
+
+on:
+  pull_request:
+    branches:
+      - rdte/truenas-session-fresh-evidence-20261211
+      - experiment/gha-kvm-system-rdte
+    paths:
+      - scripts/truenas_session_hot_plan.py
+      - scripts/truenas_existing_probe_capsule_executor.py
+      - tests/test_truenas_session_hot_plan.py
+      - tests/test_truenas_existing_probe_capsule_executor.py
+      - .github/workflows/qualify-truenas-hot-pair.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+  export-lite:
+    uses: SemperSupra/truenas-app-foundry/.github/workflows/export-litellm-t6-control.yml@4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba
+    with:
+      foundry_ref: 4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba
+  export-wow:
+    uses: SemperSupra/truenas-app-foundry/.github/workflows/export-wow-sidecar-t6-control.yml@9ac2eef97581caff5b0de740560c55a778fa3f1c
+    with:
+      foundry_ref: 9ac2eef97581caff5b0de740560c55a778fa3f1c
+  prepare:
+    needs: [contracts, export-lite, export-wow]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite-control
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow-control
+      - name: Prepare exact two-provider plan without starting a guest
+        run: |
+          python3 scripts/truenas_session_hot_plan.py \
+            --litellm-control "$RUNNER_TEMP/lite-control" \
+            --wow-control "$RUNNER_TEMP/wow-control" \
+            --session-id "tn-hot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --out-dir "$RUNNER_TEMP/hot-plan"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-hot-pair-preparation
+          path: ${{ runner.temp }}/hot-plan/
+          if-no-files-found: error
+          retention-days: 7
