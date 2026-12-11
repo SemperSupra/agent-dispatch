@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: python3 -m unittest -v discover -s tools/public-transit-rdte -p 'test_*.py'
+      - run: python3 -m unittest discover -v -s tools/public-transit-rdte -p 'test_*.py'
       - run: python3 -m py_compile tools/public-transit-rdte/run.py
   live-open-feeds:
     runs-on: ubuntu-24.04
