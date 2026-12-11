@@ -15,6 +15,7 @@ import (
  "net/url"
  "os"
  "regexp"
+ "strconv"
  "strings"
  "time"
 )
@@ -91,7 +92,7 @@ func (c Client) call(ctx context.Context, method, path string, input, output any
  if input!=nil {req.Header.Set("Content-Type","application/json")}
  if c.Token!="" {req.Header.Set("Authorization","Bearer "+c.Token)}
  resp,err:=c.HTTP.Do(req);if err!=nil{return err};defer resp.Body.Close()
- if resp.StatusCode<200||resp.StatusCode>=300{return fmt.Errorf("GitHub API HTTP %d for %s (no mutation assumed; reconcile before retry)",resp.StatusCode,method)}
+ if resp.StatusCode<200||resp.StatusCode>=300{return apiResponseError(method,resp)}
  if output==nil{return nil}
  limited:=io.LimitReader(resp.Body,maxReply+1)
  b,err:=io.ReadAll(limited);if err!=nil{return err}
@@ -99,6 +100,28 @@ func (c Client) call(ctx context.Context, method, path string, input, output any
  if err:=json.Unmarshal(b,output);err!=nil{return err}
  return nil
 }
+
+func apiResponseError(method string, response *http.Response) error {
+	if method == http.MethodGet && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests) {
+		return fmt.Errorf("GitHub API HTTP %d for GET (read blocked; rate_limit_remaining=%s rate_limit_reset_unix=%s retry_after_seconds=%s)",
+			response.StatusCode, decimalHeader(response.Header, "X-RateLimit-Remaining"),
+			decimalHeader(response.Header, "X-RateLimit-Reset"), decimalHeader(response.Header, "Retry-After"))
+	}
+	return fmt.Errorf("GitHub API HTTP %d for %s (no mutation assumed; reconcile before retry)", response.StatusCode, method)
+}
+
+func decimalHeader(headers http.Header, name string) string {
+	value := headers.Get(name)
+	if len(value) > 12 {
+		return "unknown"
+	}
+	number, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return "unknown"
+	}
+	return strconv.FormatUint(number, 10)
+}
+
 func parsePlan(r io.Reader) (Plan,error) {
  var p Plan
  d:=json.NewDecoder(io.LimitReader(r,32769))
