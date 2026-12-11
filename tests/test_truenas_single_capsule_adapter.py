@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS=ROOT/"scripts"
@@ -68,6 +69,19 @@ class SingleCapsuleEquivalenceTests(unittest.TestCase):
                 self.assertEqual(lowered["probe"],probe)
                 self.assertFalse(lowered["runtime_semantics_changed"])
                 self.assertEqual(lowered["manifest_sha256"],session.manifest_digest(manifest(provider)))
+
+    def test_reread_manifest_drift_refused_even_when_rehashed(self):
+        doc=manifest("foliorelay-t6")
+        path=self.write(doc)
+        changed=json.loads(json.dumps(doc))
+        changed["capsules"][0]["namespace"]="rdte-changed"
+        for rehash in (False,True):
+            with self.subTest(rehash=rehash):
+                if rehash:
+                    changed["manifest_sha256"]=session.manifest_digest(changed)
+                with mock.patch.object(adapter,"load_json",return_value=changed):
+                    with self.assertRaisesRegex(session.SessionError,"changed after lowering validation"):
+                        adapter.lower_single(path,TARGETS,PROVIDERS)
 
     def test_multi_capsule_manifest_is_rejected_by_equivalence_adapter(self):
         doc=manifest("foliorelay-t6")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -100,6 +101,10 @@ def build_probe_command(
 
     if context.get("schema") != SCHEMA:
         raise SessionError("unsupported capsule context schema")
+    manifest_sha = descriptor.get("manifest_sha256")
+    if (type(manifest_sha) is not str or re.fullmatch(r"[0-9a-f]{64}", manifest_sha) is None
+            or context.get("manifest_sha256") != manifest_sha):
+        raise SessionError("capsule context manifest identity mismatch")
     host = nonempty(context.get("host"), "context.host")
     if host != "127.0.0.1":
         raise SessionError("existing-probe session requires local disposable guest forwarding")

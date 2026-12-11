@@ -1179,6 +1179,8 @@ if [[ -n "$SESSION_MANIFEST" ]]; then
   SESSION_RECEIPTS="$STATE_DIR/session-capsules"
   [[ ! -e "$SESSION_OUT" && ! -L "$SESSION_OUT" && ! -e "$SESSION_RECEIPTS" && ! -L "$SESSION_RECEIPTS" ]] || fail_evidence HARNESS_FAILURE foundry-materialization "session evidence path already exists; refusing replay"
   export SCTX_PRODUCT="$T6_PRODUCT" SCTX_MIDDLEWARE_PORT="$MIDDLEWARE_PORT"
+  export SCTX_LOWERED="$SESSION_LOWERED" SCTX_TARGET_VERSION="$VERSION"
+  export SCTX_FOLIO_OBSERVER_BINARY="$FOLIORELAY_OBSERVER_BINARY"
   export SCTX_PASSWORD_FILE="$PASSWORD_FILE" SCTX_CONTROL_DIR="$FOUNDRY_CONTROL_DIR" SCTX_FOUNDRY_COMMIT="$FOUNDRY_COMMIT"
   export SCTX_LITELLM_PORT="$LITELLM_HOST_PORT" SCTX_GARM_PORT="$GARM_HOST_PORT"
   export SCTX_FOLIO_CONTROL="$FOLIORELAY_CONTROL_HOST_PORT" SCTX_FOLIO_IPP="$FOLIORELAY_IPP_HOST_PORT" SCTX_FOLIO_OBSERVER="$FOLIORELAY_OBSERVER_HOST_PORT"
@@ -1196,6 +1198,12 @@ provider_id={
   "foliorelay":"foliorelay-t6",
   "minecraft-paper":"minecraft-paper-t6",
 }[selector]
+lowered=json.loads(os.environ["SCTX_LOWERED"])
+if (lowered.get("schema")!="truenas-single-capsule-lowering/v1"
+    or lowered.get("provider")!=provider_id
+    or lowered.get("existing_selector")!=selector
+    or lowered.get("version")!=os.environ["SCTX_TARGET_VERSION"]):
+    raise SystemExit("lowered session context identity mismatch")
 ports={}
 if selector=="litellm": ports["service"]=int(os.environ["SCTX_LITELLM_PORT"])
 elif selector=="garm": ports["service"]=int(os.environ["SCTX_GARM_PORT"])
@@ -1208,6 +1216,7 @@ elif selector=="foliorelay":
     }
 payload={
   "schema":"truenas-capsule-context/v1",
+  "manifest_sha256":lowered["manifest_sha256"],
   "host":"127.0.0.1",
   "middleware_port":int(os.environ["SCTX_MIDDLEWARE_PORT"]),
   "password_file":os.environ["SCTX_PASSWORD_FILE"],
@@ -1219,6 +1228,9 @@ payload={
       "ports":ports,
       **({"status_oracle":os.environ["SCTX_MINECRAFT_ORACLE"],
            "expected_system_version":os.environ["SCTX_TARGET_SYSTEM"]} if selector=="minecraft-paper" else {}),
+      **({"observer_binary":os.environ["SCTX_FOLIO_OBSERVER_BINARY"],
+           "target_version":os.environ["SCTX_TARGET_VERSION"],
+           "expected_system_version":os.environ["SCTX_TARGET_SYSTEM"]} if selector=="foliorelay" else {}),
     }
   },
 }
