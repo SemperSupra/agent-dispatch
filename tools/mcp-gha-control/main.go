@@ -59,6 +59,7 @@ type Observation struct {
  SourceSHA string `json:"source_sha"`
  RunAttempt int `json:"run_attempt"`
  RunURL string `json:"run_url"`
+ ExpectedRunIdentityMatched bool `json:"expected_run_identity_matched,omitempty"`
 }
 type Receipt struct {
  Schema string `json:"schema"`
@@ -100,6 +101,7 @@ type Verification struct {
  SourceSHA string `json:"receipt_source_sha"`
  RunAttempt string `json:"run_attempt"`
  ReceiptTrust string `json:"receipt_trust"`
+ ExpectedRunIdentityMatched bool `json:"expected_run_identity_matched,omitempty"`
  Attempted int `json:"attempted"`
  Succeeded int `json:"succeeded"`
  Failed int `json:"failed"`
@@ -166,6 +168,9 @@ func verify(receiptPath, cipherPath string)(Verification,error){
  return verifyBound(receiptPath,cipherPath,"","")
 }
 func verifyBound(receiptPath, cipherPath, expectedRunID, expectedArm string)(Verification,error){
+ return verifyBoundWithPin(receiptPath,cipherPath,expectedRunID,expectedArm,runPin{})
+}
+func verifyBoundWithPin(receiptPath, cipherPath, expectedRunID, expectedArm string, pin runPin)(Verification,error){
  r,err:=loadReceipt(receiptPath);if err!=nil{return Verification{},err}
  if !hex64.MatchString(r.CiphertextSHA256)||
  r.CiphertextBytes<1||r.CiphertextBytes>maxCiphertext||
@@ -210,6 +215,9 @@ func verifyBound(receiptPath, cipherPath, expectedRunID, expectedArm string)(Ver
  if expectedRunID!="" && (!digits.MatchString(expectedRunID)||nativeRunID!=expectedRunID) {
   return Verification{},errors.New("run ID mismatches trusted expected identity")
  }
+ if err := pin.check(r.SourceSHA, nativeAttempt); err != nil {
+  return Verification{}, err
+ }
  if expectedArm!="" && r.Arm!=expectedArm {
   return Verification{},errors.New("receipt arm mismatches trusted expected identity")
  }
@@ -231,6 +239,7 @@ func verifyBound(receiptPath, cipherPath, expectedRunID, expectedArm string)(Ver
   ArtifactState:"CIPHERTEXT_DIGEST_MATCH_ONLY_NOT_DECRYPTED",
   ScienceState:scienceState,ReceiptTrust:"SELF_REPORTED_UNAUTHENTICATED_NEEDS_NATIVE_RUN_AND_PRIVATE_INGEST",
   Arm:r.Arm,SourceSHA:r.SourceSHA,RunAttempt:nativeAttempt,
+  ExpectedRunIdentityMatched:pin.enabled(),
   TerminalState:r.TerminalState,Attempted:r.Attempted,Succeeded:r.Succeeded,Failed:r.Failed,
  },nil
 }
@@ -249,6 +258,7 @@ func describe()map[string]any {
   },
   "observe":"mcp-gha-control status --run-id <native GitHub run ID>",
   "verify":"mcp-gha-control verify-receipt --receipt <receipt.json> --ciphertext <result.age>",
+  "run_pin":"Both commands accept --run-id N --source-sha SHA --run-attempt N to check the independently recorded native run identity",
   "stop_or_cancel":"GitHub Actions Cancel workflow; programmatic cancellation requires separately admitted Actions write authority",
   "artifact_contract":"mcp-gha-sealed-arm-receipt/v1",
   "outcomes":[]string{"REQUESTED","ADMITTED","QUEUED","RUNNING","SEALED","INGESTED","VALIDATED","BLOCKED","FAILED","CANCELLED","EXPIRED"},
@@ -262,10 +272,21 @@ func main(){
  case "describe":if len(os.Args)!=2{os.Exit(2)};_ = emit(describe())
  case "status":
   flags:=flag.NewFlagSet("status",flag.ExitOnError)
-  id:=flags.String("run-id","","native GitHub run ID");_=flags.Parse(os.Args[2:])
+  id := flags.String("run-id", "", "native GitHub run ID")
+  pin := addRunPinFlags(flags)
+  _ = flags.Parse(os.Args[2:])
+  if err := pin.validateFlags(flags, *id); err != nil {
+   fmt.Fprintln(os.Stderr, err)
+   os.Exit(2)
+  }
   client:=&http.Client{Timeout:10*time.Second}
   obs,err:=observe(context.Background(),client,apiBase,*id)
   if err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}
+  if err := pin.check(obs.SourceSHA, strconv.Itoa(obs.RunAttempt)); err != nil {
+   fmt.Fprintln(os.Stderr, err)
+   os.Exit(2)
+  }
+  obs.ExpectedRunIdentityMatched = pin.enabled()
   _=emit(obs)
  case "verify-receipt":
   flags:=flag.NewFlagSet("verify-receipt",flag.ExitOnError)
@@ -273,9 +294,14 @@ func main(){
   c:=flags.String("ciphertext","","sealed result.age")
   expectedRun:=flags.String("run-id","","expected trusted native Actions run ID")
   expectedArm:=flags.String("arm","","expected isolated arm: reference or cpe")
+  pin := addRunPinFlags(flags)
   _=flags.Parse(os.Args[2:])
+  if err := pin.validateFlags(flags, *expectedRun); err != nil {
+   fmt.Fprintln(os.Stderr, err)
+   os.Exit(2)
+  }
   if *r==""||*c==""{os.Exit(2)}
-  v,err:=verifyBound(*r,*c,*expectedRun,*expectedArm);if err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}
+  v,err:=verifyBoundWithPin(*r,*c,*expectedRun,*expectedArm,*pin);if err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}
   _=emit(v)
  default:fmt.Fprintln(os.Stderr,"unsupported command");os.Exit(2)
  }
