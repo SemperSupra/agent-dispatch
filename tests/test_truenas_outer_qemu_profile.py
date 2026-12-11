@@ -46,6 +46,23 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(qemu.ProfileError, "not admitted"):
                 qemu.profile("qemu-cre", path)
 
+    def test_qualified_cre_binding_requires_exact_digest(self):
+        with tempfile.TemporaryDirectory() as td:
+            fixture = pathlib.Path(td) / "fixture"
+            fixture.write_bytes(b"synthetic release identity only")
+            row = {"id": "qemu-cre", "executable": qemu.PATHS["qemu-cre"],
+                   "source": "reviewed-public-runtime-release", "accelerator": "kvm",
+                   "state": "qualified", "producer_commit": "a" * 40,
+                   "qualification_receipt": "b" * 64,
+                   "executable_sha256": qemu.sha256_file(fixture)}
+            with mock.patch.object(qemu, "profile", return_value=row), mock.patch.object(qemu, "trusted_file", return_value=fixture):
+                result = qemu.resolve("qemu-cre")
+                self.assertEqual(result["profile"], "qemu-cre")
+                self.assertFalse(result["cre_instrumentation_qualified"])
+                fixture.write_bytes(b"changed")
+                with self.assertRaisesRegex(qemu.ProfileError, "digest mismatch; no fallback"):
+                    qemu.resolve("qemu-cre")
+
     def test_missing_or_duplicate_profile_fails(self):
         data = json.loads(qemu.REGISTRY.read_text())
         data["profiles"].append(data["profiles"][0])
