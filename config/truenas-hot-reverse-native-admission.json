@@ -1,6 +1,6 @@
 {
   "schema": "truenas-hot-reverse-native-admission/v1",
-  "state": "HELD",
+  "state": "ADMITTED",
   "request_id": "tn-doe-10g-hot-reversed-20261211-candidate",
   "manifest_sha256": "de90145fe80d87d6ff6128955d5554933e026f709e702b0af7dcd2f7f7362292",
   "reference_report_sha256": "c4c3747592f32960d093b1447917f65337089822e2fccffae5a9b4f37b118e9d",
