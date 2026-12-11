@@ -1,0 +1,176 @@
+name: TrueNAS reversed 10 GiB native one-shot
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-doe-reversed-native-20261211
+    paths:
+      - .github/workflows/qualify-truenas-reversed-native-one-shot.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-doe-reversed-one-shot-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
+  native:
+    needs: contracts
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-doe-reversed-one-shot-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    concurrency:
+      group: agent-dispatch-heavyweight-rdte
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/doe
+          github-token: ${{ github.token }}
+          run-id: 48753219285
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-10g-native-result
+          path: ${{ runner.temp }}/reference
+          github-token: ${{ github.token }}
+          run-id: 48749472643
+      - name: Validate exact reference and extract only the reversed arm
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          echo "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926  $RUNNER_TEMP/doe/preparation.json" | sha256sum -c -
+          echo "c4c3747592f32960d093b1447917f65337089822e2fccffae5a9b4f37b118e9d  $RUNNER_TEMP/reference/report.json" | sha256sum -c -
+          python3 - <<'PY'
+          import json, os, pathlib
+          import truenas_session_manifest as manifest
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          prep = json.loads((temp/"doe/preparation.json").read_text())
+          matches = [r for r in prep["variant_manifests"] if r["arm"] == "hot-reversed"]
+          assert len(matches) == 1
+          arm = matches[0]
+          assert arm["manifest"]["manifest_sha256"] == manifest.REVERSE_SHA
+          assert manifest.manifest_digest(arm["manifest"]) == manifest.REVERSE_SHA
+          assert [c["provider"] for c in arm["manifest"]["capsules"]] == ["wow-sidecar-t6", "litellm-t6"]
+          assert manifest.reverse_memory_admitted(arm["manifest"])
+          assert json.loads(manifest.REVERSE_POLICY_PATH.read_text()) == manifest.REVERSE_POLICY
+          (temp/"reverse-plan.json").write_text(json.dumps(arm))
+          print("EXACT_REVERSE_ONLY")
+          PY
+          python3 scripts/truenas_session_hot_native_pair.py --check-only --reversed-doe --prepared-plan "$RUNNER_TEMP/reverse-plan.json" --litellm-control "$RUNNER_TEMP/lite" --wow-control "$RUNNER_TEMP/wow" --predecessor "$RUNNER_TEMP/reference/report.json"
+      - name: Install same stock harness prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Exercise one owned stock guest in reversed provider order
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          out="$RUNNER_TEMP/tn-hot-reversed"
+          mkdir -m 700 "$out" "$out/public-evidence"
+          started="$(date +%s)"
+          rc=0
+          if echo "774bfda7b6e41beece5b3abff3568b08b268e0df126eb3b301c1d533a25f2510  /usr/bin/qemu-system-x86_64" | sha256sum -c -; then
+            bash scripts/gha_kvm_truenas_rdte.sh --qemu-runtime stock --target-version 26.0.0-BETA.3 --rung t6 \
+              --t6-product litellm --foundry-control-dir "$RUNNER_TEMP/lite" \
+              --foundry-commit 4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba \
+              --hot-pair-plan "$RUNNER_TEMP/reverse-plan.json" --hot-pair-wow-control "$RUNNER_TEMP/wow" \
+              --hot-pair-predecessor "$RUNNER_TEMP/reference/report.json" --hot-pair-reversed --out "$out/receipt.json" || rc=$?
+          else
+            rc=2
+            printf '%s\n' 'EXACT_RUNTIME_MISMATCH_BEFORE_GUEST' > "$out/refusal.txt"
+          fi
+          python3 - "$out" "$rc" "$started" <<'PY'
+          import json, os, pathlib, sys, time
+          root = pathlib.Path(sys.argv[1])
+          report = {"schema": "truenas-hot-native-pair-direct-run/v1",
+                    "request_id": "tn-doe-10g-hot-reversed-20261211-candidate",
+                    "experiment_arm": "hot-reversed", "runtime": "stock",
+                    "reference_report_sha256": "c4c3747592f32960d093b1447917f65337089822e2fccffae5a9b4f37b118e9d",
+                    "requested_guest_memory_mib": 10240,
+                    "run_id": os.environ["GITHUB_RUN_ID"], "attempt": 1,
+                    "runner_image": os.environ.get("ImageVersion"),
+                    "runner_os": os.environ.get("ImageOS"), "runner_arch": os.environ.get("RUNNER_ARCH"),
+                    "harness_exit": int(sys.argv[2]),
+                    "campaign_elapsed_seconds": int(time.time()) - int(sys.argv[3]),
+                    "product_acceptance_inferred": False}
+          if (root/"refusal.txt").is_file():
+              report["preflight_refusal"] = (root/"refusal.txt").read_text().strip()
+          path = root/"receipt.json"
+          if path.is_file():
+              raw = json.loads(path.read_text())
+              report["harness"] = {key: raw.get(key) for key in
+                    ("target", "classification", "oracleSatisfied", "phase", "oracles",
+                     "outer_runtime_selection", "hot_native_pair_execution", "requested_shape")}
+          for name in ("installer-start", "installer-retire", "installed-start", "installed-retire"):
+              path = root/"receipt.json.hot"/(name+".json")
+              if path.is_file():
+                  try:
+                      raw = json.loads(path.read_text())
+                      report[name] = {key: raw.get(key) for key in
+                         ("ok", "operation", "peer_verified", "kvm", "status",
+                          "quit_acknowledged", "forced_retirement", "process_exited", "socket_absent")}
+                  except (ValueError, OSError):
+                      report[name] = {"ok": False}
+          dest = root/"public-evidence/report.json"
+          dest.write_text(json.dumps(report, indent=2, sort_keys=True)+"\n")
+          print(dest.read_text())
+          harness = report.get("harness") or {}
+          pair = harness.get("hot_native_pair_execution") or {}
+          assert report["harness_exit"] == 0
+          assert harness.get("oracleSatisfied") is True
+          assert harness.get("requested_shape", {}).get("ram_mib") == 10240
+          assert harness["requested_shape"]["app"]["providers"] == ["wow-sidecar-t6", "litellm-t6"]
+          assert pair.get("manifest_sha256") == "de90145fe80d87d6ff6128955d5554933e026f709e702b0af7dcd2f7f7362292"
+          assert pair.get("both_supported") is True and pair.get("classification") == "SESSION_CLEAN"
+          assert [r["provider"] for r in pair["capsules"]] == ["wow-sidecar-t6", "litellm-t6"]
+          for row in pair["capsules"]:
+              assert row.get("verdict") == "SUPPORTED" and row.get("provider_verdict") == "SUPPORTED"
+              assert all(row.get(k) is True for k in ("cleanup_satisfied", "platform_healthy", "authority_satisfied", "resource_guardrail_satisfied"))
+          for name in ("installer-retire", "installed-retire"):
+              row = report.get(name) or {}
+              assert all(row.get(k) is True for k in ("ok", "peer_verified", "quit_acknowledged", "process_exited", "socket_absent"))
+              assert not row.get("forced_retirement")
+          PY
+      - name: Retain minimized synthetic qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-hot-reversed-10g-native-result
+          path: ${{ runner.temp }}/tn-hot-reversed/public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
