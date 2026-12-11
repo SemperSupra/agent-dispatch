@@ -1,0 +1,92 @@
+name: TrueNAS provider kind convergence (held)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-doe-cold-native-20261211
+    paths:
+      - .github/workflows/qualify-truenas-provider-kind-convergence.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-provider-kind-convergence-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/doe
+          github-token: ${{ github.token }}
+          run-id: 48753219285
+      - name: Confirm exact original preparation and unchanged admission boundaries
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          from unittest.mock import patch
+          import truenas_session_manifest as mod
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          raw = (root/"doe/preparation.json").read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926"
+          prep = json.loads(raw)
+          targets = pathlib.Path("config/truenas-rdte-targets.json")
+          providers = pathlib.Path("config/truenas-capsule-providers.json")
+          assert json.loads(mod.COLD_POLICY_PATH.read_text())["state"] == "HELD"
+          assert json.loads(mod.REVERSE_POLICY_PATH.read_text())["state"] == "HELD"
+          cases = 0
+          for row in prep["variant_manifests"]:
+              arm, doc = row["arm"], row["manifest"]
+              path = root/(arm+".json")
+              path.write_text(json.dumps(doc))
+              assert mod.manifest_digest(doc) == doc["manifest_sha256"]
+              try:
+                  mod.validate_manifest(path,targets,providers)
+              except mod.SessionError as exc:
+                  assert "8-GiB guardrail" in str(exc)
+              else:
+                  raise AssertionError("held variant unexpectedly admitted")
+              cases += 1
+              # Simulate one exact reviewed policy using temporary data only.
+              policy = root/(arm+"-fixture-policy.json")
+              expected = mod.REVERSE_POLICY if arm == "hot-reversed" else mod.cold_policy(arm)
+              policy.write_text(json.dumps(expected))
+              attr = "REVERSE_POLICY_PATH" if arm == "hot-reversed" else "COLD_POLICY_PATH"
+              with patch.object(mod,attr,policy):
+                  assert mod.validate_manifest(path,targets,providers)["capsule_count"] == len(doc["capsules"])
+                  cases += 1
+                  bad_registry = json.loads(providers.read_text())
+                  for provider in bad_registry["providers"]:
+                      if provider["id"] == doc["capsules"][0]["provider"]:
+                          provider["kind"] = "vm-management-plane"
+                  bad = root/(arm+"-mismatched-provider.json")
+                  bad.write_text(json.dumps(bad_registry))
+                  try:
+                      mod.validate_manifest(path,targets,bad)
+                  except mod.SessionError as exc:
+                      assert "provider kind mismatch" in str(exc)
+                  else:
+                      raise AssertionError("provider kind drift accepted")
+                  cases += 1
+          assert cases == 9
+          print("CONVERGENCE_PASS: 3 exact held refusals, 3 simulated exact policy validations, 3 provider-kind drift refusals")
+          PY
