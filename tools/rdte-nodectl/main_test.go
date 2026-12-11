@@ -11,6 +11,8 @@ import (
  "time"
 )
 
+const testAuthorityRepo = "example/private-authority"
+
 func testPlan()Plan{
  return Plan{
   Schema:"rdte-ephemeral-node-claim/v1",State:"CLAIMED",RequestIssue:1002,
@@ -42,17 +44,17 @@ func clientFor(t *testing.T, handler func(http.ResponseWriter,*http.Request))Cli
  t.Helper()
  srv:=httptest.NewServer(http.HandlerFunc(handler))
  t.Cleanup(srv.Close)
- return Client{HTTP:&http.Client{Timeout:time.Second*3},Base:srv.URL,Token:"test-only"}
+ return Client{HTTP:&http.Client{Timeout:time.Second*3},Base:srv.URL,Token:"test-only",AuthorityRepo:testAuthorityRepo,CoordinatorLogin:"mark-e-deyoung"}
 }
 func testHandler(t *testing.T,p Plan,postCounter *int,invalidAuthor bool)func(http.ResponseWriter,*http.Request){
  t.Helper()
  return func(w http.ResponseWriter,r *http.Request){
   w.Header().Set("Content-Type","application/json")
   switch {
-  case r.URL.Path=="/repos/"+privateRepo+"/issues/comments/42":
+  case r.URL.Path=="/repos/"+testAuthorityRepo+"/issues/comments/42":
    author:="mark-e-deyoung";if invalidAuthor{author="untrusted"}
    fmt.Fprint(w,claimComment(p,author,false))
-  case r.URL.Path=="/repos/"+privateRepo+"/issues/1002":
+  case r.URL.Path=="/repos/"+testAuthorityRepo+"/issues/1002":
    fmt.Fprint(w,`{"number":1002,"state":"open"}`)
   case strings.HasPrefix(r.URL.Path,"/repos/"+publicRepo+"/branches/"):
    fmt.Fprintf(w,`{"commit":{"sha":"%s"}}`,p.HeadSHA)
