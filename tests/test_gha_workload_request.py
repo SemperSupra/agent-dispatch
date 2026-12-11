@@ -187,12 +187,40 @@ class TypedWorkRequestTests(unittest.TestCase):
         self.assertNotIn("process_create(",source)
 
     def test_original_prolog_uses_on_demand_install_not_default_cpu_matrix(self):
-        text=(ROOT/".github/workflows/gha-typed-public-cpu.yml").read_text()
-        routine=text.split("  cpu-native-proofs:",1)[1].split("\n  plan:",1)[0]
-        self.assertNotIn("requests/gha/mail-temporal-swipl-r2.json",routine)
-        admitted=text.split("\n  execute:",1)[1]
-        self.assertIn("if: inputs.request == 'requests/gha/mail-temporal-swipl-r2.json'",admitted)
-        self.assertIn("sudo apt-get install -y -qq --no-install-recommends swi-prolog-nox",admitted)
+        text = (ROOT / ".github/workflows/gha-typed-public-cpu.yml").read_text(encoding="utf-8")
+        swi_request = "requests/gha/mail-temporal-swipl-r2.json"
+        proof, on_demand = text.split("\n  plan:\n", 1)
+        plan_job, execute_and_later = on_demand.split("\n  execute:\n", 1)
+        execute_job = execute_and_later.split("\n  temporal-swi-prolog-native:\n", 1)[0]
+        self.assertNotIn(swi_request, proof)
+        self.assertIn("      request_path: ${{ steps.plan.outputs.request_path }}", plan_job)
+        self.assertIn("    needs: plan", execute_job)
+        self.assertIn(f"        if: needs.plan.outputs.request_path == '{swi_request}'", execute_job)
+        self.assertIn("sudo apt-get install -y -qq --no-install-recommends swi-prolog-nox", execute_job)
+
+    def test_legacy_plan_cli_only_exports_validated_request_paths(self):
+        import subprocess
+
+        cases = (
+            ("requests/gha/mail-temporal-swipl-r2.json", 0),
+            (X64, 0),
+            ("requests/gha/missing.json", 2),
+            ("requests/gha/missing.json\nrequest_path=other.json", 2),
+        )
+        for request, expected_exit in cases:
+            with self.subTest(request=request), tempfile.TemporaryDirectory() as td:
+                output = Path(td) / "github-output"
+                result = subprocess.run(
+                    [sys.executable, str(SRC), "--action", "plan", "--request", request,
+                     "--github-output", str(output)],
+                    cwd=ROOT, capture_output=True, timeout=15, check=False,
+                )
+                self.assertEqual(result.returncode, expected_exit, result.stderr)
+                if expected_exit:
+                    self.assertFalse(output.exists())
+                else:
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields.get("request_path"), request)
 
     def test_native_postgres18_profile_and_offline_source_guard(self):
         plan=m.plan("requests/gha/mail-temporal-postgres-r2.json")

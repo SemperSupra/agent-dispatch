@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -188,6 +190,33 @@ def check(raw, receipt, runner, **kwargs):
 
 
 class AssignmentExecutionTests(unittest.TestCase):
+    def test_typed_plan_cli_exports_only_the_admitted_profile_path(self):
+        swi_profile = "mail-temporal-swipl-r2"
+        cases = (
+            (swi_profile, "requests/gha/mail-temporal-swipl-r2.json", 0),
+            ("cpu-x64-arithmetic-v1", "requests/gha/cpu-x64-arithmetic-v1.json", 0),
+            (swi_profile, None, 2),
+        )
+        for profile_id, request_path, expected_exit in cases:
+            with self.subTest(profile_id=profile_id, expected_exit=expected_exit), \
+                    tempfile.TemporaryDirectory() as td:
+                envelope = fresh(profile_id)
+                correlation_id = envelope["assignment_id"] if request_path else "wrong-id"
+                output = Path(td) / "github-output"
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/gha_assignment_execute.py"),
+                     "--action", "plan", "--assignment", json.dumps(envelope),
+                     "--source-sha", SOURCE, "--correlation-id", correlation_id,
+                     "--github-output", str(output)],
+                    cwd=ROOT, capture_output=True, timeout=15, check=False,
+                )
+                self.assertEqual(result.returncode, expected_exit, result.stderr)
+                if expected_exit:
+                    self.assertFalse(output.exists())
+                else:
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields.get("request_path"), request_path)
+
     def test_native_two_shapes_have_independent_v2_oracle(self):
         for profile_id in contract.PROFILES:
             with self.subTest(profile=profile_id):

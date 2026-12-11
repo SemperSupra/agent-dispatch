@@ -1,0 +1,18 @@
+name: Reviewed public SWI-Prolog caller
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/gha-typed-public-swi-caller.yml'
+      - '.github/workflows/gha-typed-public-cpu.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: github.repository == 'SemperSupra/agent-dispatch' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    uses: ./.github/workflows/gha-typed-public-cpu.yml
+    with:
+      request: requests/gha/mail-temporal-swipl-r2.json

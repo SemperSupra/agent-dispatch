@@ -64,6 +64,8 @@ permissions:
 
 jobs:
   contract:
+    # A reusable workflow gets the caller's repository, checkout, token and runner billing.
+    if: github.repository == 'SemperSupra/agent-dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -82,7 +84,7 @@ jobs:
           python3 tests/test_gha_assignment_execution.py -v
 
   devproxy-mock-only:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !inputs.request
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -128,7 +130,7 @@ jobs:
           retention-days: 3
 
   azurite-blob-transport:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !inputs.request
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -174,7 +176,7 @@ jobs:
           retention-days: 3
 
   cpu-native-proofs:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !inputs.request
     needs: contract
     strategy:
       fail-fast: false
@@ -241,6 +243,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       runner: ${{ steps.plan.outputs.runner }}
+      request_path: ${{ steps.plan.outputs.request_path }}
       request_sha256: ${{ steps.plan.outputs.request_sha256 }}
       assignment_sha256: ${{ steps.plan.outputs.assignment_sha256 }}
     steps:
@@ -278,7 +281,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install original Ubuntu SWI-Prolog for explicitly admitted temporal profile
-        if: inputs.request == 'requests/gha/mail-temporal-swipl-r2.json'
+        if: needs.plan.outputs.request_path == 'requests/gha/mail-temporal-swipl-r2.json'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -336,7 +339,10 @@ jobs:
 
   temporal-swi-prolog-native:
     # Ubuntu 24.04 distro interpreter; no private/paid input.
-    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'work/mail-temporal-prolog-')
+    if: >-
+      github.repository == 'SemperSupra/agent-dispatch' && github.event_name == 'pull_request' &&
+      ((!inputs.request && startsWith(github.head_ref, 'work/mail-temporal-prolog-')) ||
+       (inputs.request == 'requests/gha/mail-temporal-swipl-r2.json' && !inputs.assignment && !inputs.assignment_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -345,6 +351,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Admit the fixed requested SWI-Prolog profile
+        if: inputs.request != ''
+        id: planned
+        shell: bash
+        env:
+          REQUEST: ${{ inputs.request }}
+        run: |
+          set -euo pipefail
+          python3 scripts/gha_workload_request.py --action plan --request "$REQUEST" --github-output "$GITHUB_OUTPUT"
+          grep -Fxq 'runner=ubuntu-24.04' "$GITHUB_OUTPUT"
+          grep -Fxq 'request_path=requests/gha/mail-temporal-swipl-r2.json' "$GITHUB_OUTPUT"
       - name: Install actual distro packaged SWI-Prolog interpreter
         shell: bash
         run: |
@@ -353,8 +370,10 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get -y -qq install --no-install-recommends swi-prolog-nox
           swipl --version
       - name: Execute fixed fictional Prolog evidence twice
+        if: '!inputs.request'
         run: python3 scripts/qualify_swi_prolog_temporal.py --out .gha-typed/temporal-prolog.json
       - name: Independently check source hash and native receipt
+        if: '!inputs.request'
         shell: bash
         run: |
           set -euo pipefail
@@ -362,6 +381,21 @@ jobs:
           python3 scripts/verify_swi_prolog_temporal.py \
             --receipt .gha-typed/temporal-prolog.json \
             --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --sha256 "$sum" --out .gha-typed/temporal-prolog-verified.json
+      - name: Execute the caller's admitted profile and verify its native receipt
+        if: inputs.request != ''
+        shell: bash
+        env:
+          REQUEST: ${{ steps.planned.outputs.request_path }}
+          DIGEST: ${{ steps.planned.outputs.request_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 scripts/gha_workload_request.py --action run --request "$REQUEST" \
+            --digest "$DIGEST" --receipt .gha-typed/temporal-prolog.json
+          sum=$(sha256sum .gha-typed/temporal-prolog.json | cut -d ' ' -f1)
+          python3 scripts/verify_gha_typed_receipt.py --request "$REQUEST" \
+            --receipt .gha-typed/temporal-prolog.json --source-sha "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --runner ubuntu-24.04 \
             --sha256 "$sum" --out .gha-typed/temporal-prolog-verified.json
       - name: Retain bounded native interpreter proof
         if: always() && hashFiles('.gha-typed/temporal-prolog.json') != ''
