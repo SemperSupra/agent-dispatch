@@ -21,7 +21,7 @@ jobs:
         with:
           ref: \${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Exact source and scope verification
         shell: bash
         run: |
@@ -38,8 +38,9 @@ jobs:
           assert j["guest"]["ram_mib"] == 8192 and j["guest"]["vcpus"] == 2
           def git(*args):
               return subprocess.check_output(["git", *args], text=True).strip()
-          assert git("rev-parse","HEAD^") == "7f2c1976f969ebb6219aba43f3c7f0156d41fbab"
-          assert git("rev-parse","HEAD^^") == j["source_base_sha"]
+          assert git("rev-parse","HEAD^") == "54edc4b4baa5c0e47951813d448150d092bee932"
+          assert git("rev-parse","HEAD^^") == "7f2c1976f969ebb6219aba43f3c7f0156d41fbab"
+          assert git("rev-parse","HEAD^^^") == j["source_base_sha"]
           assert git("hash-object","config/truenas-owner-stock-t5-20261211.json") == "19c378bbfa2200f118a65630e932993cbaf1780a"
           changed = set(git("diff","--name-only",j["source_base_sha"],"HEAD").splitlines())
           assert changed == {".github/workflows/qualify-truenas-owner-stock-t5-one-shot.yml","config/truenas-owner-stock-t5-20261211.json"}, changed
@@ -86,7 +87,7 @@ jobs:
           rc=0
           bash scripts/gha_kvm_truenas_rdte.sh --qemu-runtime stock --target-version 26.0.0-BETA.3 --rung t5 --hot-native-observe --out "$out/receipt.json" || rc=$?
           python3 - "$out" "$rc" <<'PY'
-          import json, os, pathlib, sys
+          import json, os, pathlib, subprocess, sys
           root = pathlib.Path(sys.argv[1])
           rc = int(sys.argv[2])
           raw_path = root / "receipt.json"
@@ -94,7 +95,7 @@ jobs:
           report = {
               "schema": "truenas-owner-stock-t5-public-evidence/v1",
               "request": "https://github.com/SemperSupra/agent-dispatch-private/issues/1000",
-              "source_sha": os.environ.get("GITHUB_SHA"),
+              "source_sha": subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
               "run_id": os.environ["GITHUB_RUN_ID"],
               "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "runner_image": os.environ.get("ImageVersion"),
