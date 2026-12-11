@@ -134,6 +134,12 @@ class GateTests(unittest.TestCase):
         self.assertEqual(result["capsules"][0]["verdict"], "HARNESS_FAILURE")
         self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
 
+    def test_stale_successor_pre_observation_refuses_reuse(self):
+        self.pending = iter([self.snapshot(2), self.snapshot(3), self.snapshot(2)])
+        result = self.run_pair()
+        self.assertEqual(self.events, ["observe", "litellm-t6", "observe", "observe"])
+        self.assertEqual(result["capsules"][1]["verdict"], "NOT_EXECUTED")
+
     def test_missing_post_witness_stops(self):
         self.pending = iter([self.snapshot(2)])
         result = self.run_pair()
