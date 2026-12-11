@@ -1,0 +1,30 @@
+name: TrueNAS outer process image read-only witness
+on:
+  push:
+    branches:
+      - rdte/truenas-running-image-witness-20261211
+    paths:
+      - scripts/truenas_running_image_witness.py
+      - tests/test_truenas_running_image_witness.py
+      - .github/workflows/qualify-truenas-running-image-witness.yml
+permissions:
+  contents: read
+jobs:
+  no-guest-process-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Static shape
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/truenas_running_image_witness.py tests/test_truenas_running_image_witness.py
+      - name: Actual owned Linux process fixture and negative controls
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p test_truenas_running_image_witness.py -v
+      - name: No native admission
+        run: |
+          echo 'PROCESS_IMAGE_READBACK_SOURCE_ONLY; no QEMU guest or TrueNAS launch'
