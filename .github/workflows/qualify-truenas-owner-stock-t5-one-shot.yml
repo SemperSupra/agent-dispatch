@@ -1,0 +1,131 @@
+name: TrueNAS owner-directed stock T5 disposable guest one-shot
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-doe-cold-native-20261211
+    paths:
+      - .github/workflows/qualify-truenas-owner-stock-t5-one-shot.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-owner-stock-t5-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout frozen source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: \${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Exact source and scope verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          j = json.loads(pathlib.Path("config/truenas-owner-stock-t5-20261211.json").read_text())
+          assert j["request"] == "https://github.com/SemperSupra/agent-dispatch-private/issues/1000"
+          assert j["source_base_sha"] == "6fd0d93dc8ab6e145edb5f2406dd3fecd4cbdbd3"
+          assert j["target"] == "26.0.0-BETA.3" and j["runtime"] == "stock"
+          assert j["rung"] == "t5" and j["hot_native_observe"] is True
+          assert j["products_admitted"] == [] and j["no_retry"] and j["no_auto_promotion"] and j["no_private_inputs"]
+          assert j["limits"]["heavyweight_guests"] == 1 and j["limits"]["job_timeout_minutes"] == 50
+          assert j["guest"]["ram_mib"] == 8192 and j["guest"]["vcpus"] == 2
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          assert git("rev-parse","HEAD^") == "7f2c1976f969ebb6219aba43f3c7f0156d41fbab"
+          assert git("rev-parse","HEAD^^") == j["source_base_sha"]
+          assert git("hash-object","config/truenas-owner-stock-t5-20261211.json") == "19c378bbfa2200f118a65630e932993cbaf1780a"
+          changed = set(git("diff","--name-only",j["source_base_sha"],"HEAD").splitlines())
+          assert changed == {".github/workflows/qualify-truenas-owner-stock-t5-one-shot.yml","config/truenas-owner-stock-t5-20261211.json"}, changed
+          for p, sha in j["immutable_source_blobs"].items():
+              assert git("hash-object",p) == sha, p
+          print("EXACT_OWNER_REQUEST_AND_NO_CONSUMERS_FROZEN")
+          PY
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 -m unittest discover -s tests -p test_gha_kvm_system_rdte.py -v
+
+  native:
+    name: One stock TrueNAS guest, no consumer capsules
+    needs: contracts
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-owner-stock-t5-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    concurrency:
+      group: agent-dispatch-heavyweight-rdte
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout frozen source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: \${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Qualify environment and stock QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          python3 scripts/truenas_outer_qemu_profile.py --profile stock --check-admission
+          echo "KVM_AND_STOCK_QEMU_READY"
+      - name: Run bounded synthetic T5 with owned host and guest observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/tn-owner-stock-t5"
+          mkdir -m 700 "$out" "$out/public-evidence"
+          rc=0
+          bash scripts/gha_kvm_truenas_rdte.sh --qemu-runtime stock --target-version 26.0.0-BETA.3 --rung t5 --hot-native-observe --out "$out/receipt.json" || rc=$?
+          python3 - "$out" "$rc" <<'PY'
+          import json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          rc = int(sys.argv[2])
+          raw_path = root / "receipt.json"
+          raw = json.loads(raw_path.read_text()) if raw_path.is_file() else {}
+          report = {
+              "schema": "truenas-owner-stock-t5-public-evidence/v1",
+              "request": "https://github.com/SemperSupra/agent-dispatch-private/issues/1000",
+              "source_sha": os.environ.get("GITHUB_SHA"),
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "runner_image": os.environ.get("ImageVersion"),
+              "runner_arch": os.environ.get("RUNNER_ARCH"),
+              "harness_exit": rc,
+              "target": raw.get("target"),
+              "classification": raw.get("classification", "NO_RECEIPT"),
+              "phase": raw.get("phase"),
+              "oracle_satisfied": raw.get("oracleSatisfied") is True,
+              "outer_runtime_requested": raw.get("outer_runtime_requested"),
+              "requested_shape": raw.get("requested_shape"),
+              "oracles": raw.get("oracles"),
+              "host_observation_reported": raw.get("hot_native_host_observation") is not None,
+              "guest_observation_reported": raw.get("hot_native_guest_observation") is not None,
+              "independent_retirement_verified": False,
+              "product_acceptance_inferred": False,
+              "consumer_admitted": False,
+              "limitations": ["Actual admission requires coordinator claim", "No consumer capsule admitted", "Job completion is not independently verified retirement"]
+          }
+          (root / "public-evidence" / "report.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(report,indent=2,sort_keys=True))
+          assert rc == 0 and report["classification"] == "SUPPORTED" and report["oracle_satisfied"]
+          assert report["phase"] == "hot-native-observation"
+          assert report["outer_runtime_requested"] == "stock"
+          assert report["host_observation_reported"] and report["guest_observation_reported"]
+          PY
+      - name: Retain minimized synthetic public evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-owner-stock-t5-native-result
+          path: \${{ runner.temp }}/tn-owner-stock-t5/public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
