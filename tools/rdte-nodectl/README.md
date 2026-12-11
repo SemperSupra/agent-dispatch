@@ -27,7 +27,7 @@ workflows** in `SemperSupra/agent-dispatch`:
 | `status` | Read one native Actions run and fail closed on repo/workflow/head SHA/attempt drift. |
 | `watch` | Bounded read-only status polling (at most 30 observations). Not a daemon. |
 | `stop` | Request cancellation of that exact pinned Actions run only with `--apply --ack-ambiguous-retirement`; does not claim clean guest retirement. |
-| `evidence` | Read native job/artifact metadata. Actual artifact bytes, digests and independent retirement remain a separate trusted verification gate. |
+| `evidence` | Read jobs for the exact run attempt and verify every job's run ID, attempt and source. Artifact listings are run-scoped metadata. Actual artifact bytes, attempt binding, digests and independent retirement require separate trusted verification. |
 
 The plan is a **locally held** JSON copy of the authoritative claim body.
 Add the `claim_comment_id` from the exact unedited GitHub comment.

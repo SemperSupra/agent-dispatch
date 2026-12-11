@@ -130,6 +130,64 @@ func TestRunSourceDriftRefused(t *testing.T){
  })
  if _,err:=readRun(context.Background(),c,p,123);err==nil{t.Fatal("foreign run/source accepted")}
 }
+
+func TestEvidenceBindsJobRowsToTheAttempt(t *testing.T) {
+	p := testPlan()
+	const runPath = "/repos/" + publicRepo + "/actions/runs/123"
+	for _, tc := range []struct {
+		name     string
+		run      int64
+		attempt  int
+		source   string
+		accepted bool
+	}{
+		{"exact", 123, 1, p.HeadSHA, true},
+		{"newer attempt", 123, 2, p.HeadSHA, false},
+		{"foreign run", 124, 1, p.HeadSHA, false},
+		{"different source", 123, 1, strings.Repeat("1", 40), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clientFor(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected write", http.StatusMethodNotAllowed)
+					return
+				}
+				switch r.URL.Path {
+				case runPath:
+					fmt.Fprintf(w, `{"id":123,"path":"%s","head_sha":"%s","head_branch":"%s","run_attempt":1,"status":"completed","conclusion":"success","repository":{"full_name":"%s"}}`, p.Workflow, p.HeadSHA, p.HeadBranch, publicRepo)
+				case runPath + "/jobs", runPath + "/attempts/1/jobs":
+					if r.URL.Path == runPath+"/jobs" {
+						t.Error("queried the latest job list without an attempt pin")
+					}
+					fmt.Fprintf(w, `{"jobs":[{"id":456,"run_id":%d,"run_attempt":%d,"head_sha":"%s"}]}`, tc.run, tc.attempt, tc.source)
+				case runPath + "/artifacts":
+					if !tc.accepted {
+						t.Error("mismatched job rows reached the artifact read")
+					}
+					fmt.Fprint(w, `{"artifacts":[]}`)
+				default:
+					t.Errorf("unbound job read: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			result, err := evidence(context.Background(), c, p, 123)
+			if !tc.accepted {
+				if err == nil || result != nil {
+					t.Fatalf("mismatched job evidence accepted: %v", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.(map[string]any)["artifact_attempt_binding"] != "RUN_SCOPED_UNVERIFIED" {
+				t.Fatalf("artifact attempt scope was not explicit: %v", result)
+			}
+		})
+	}
+}
 func TestClaimParseTrailingAndEditedRejected(t *testing.T){
  p:=testPlan();raw,_:=json.Marshal(p)
  if _,err:=parsePlan(strings.NewReader(string(raw)+"{}"));err==nil{t.Fatal("trailing data accepted")}

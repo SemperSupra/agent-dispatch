@@ -246,25 +246,51 @@ func stop(ctx context.Context,c Client,p Plan,id int64,apply,ack bool)(ActionRes
  if err:=c.call(ctx,"POST",fmt.Sprintf("/repos/%s/actions/runs/%d/cancel",publicRepo,id),nil,nil);err!=nil{return ActionResult{},err}
  out:=observation(p,r);out.State="CANCELLATION_REQUESTED_CLEANUP_UNVERIFIED";return out,nil
 }
-func evidence(ctx context.Context,c Client,p Plan,id int64)(any,error){
- r,err:=readRun(ctx,c,p,id);if err!=nil{return nil,err}
- var jobs struct{Jobs []struct{
-  ID int64 `json:"id"`
-  Name string `json:"name"`
-  Status string `json:"status"`
-  Conclusion *string `json:"conclusion"`
-  HTMLURL string `json:"html_url"`
- } `json:"jobs"`}
- var artifacts struct{Artifacts []struct{
-  ID int64 `json:"id"`
-  Name string `json:"name"`
-  SizeInBytes int64 `json:"size_in_bytes"`
-  Expired bool `json:"expired"`
-  ExpiresAt string `json:"expires_at"`
- } `json:"artifacts"`}
- if err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=100",publicRepo,id),nil,&jobs);err!=nil{return nil,err}
- if err=c.call(ctx,"GET",fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts?per_page=100",publicRepo,id),nil,&artifacts);err!=nil{return nil,err}
- return map[string]any{"schema":"rdte-node-evidence-index/v1","native":observation(p,r),"jobs":jobs.Jobs,"artifacts":artifacts.Artifacts,"evidence_state":"METADATA_ONLY_UNVERIFIED","retirement":"UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"},nil
+func evidence(ctx context.Context, c Client, p Plan, id int64) (any, error) {
+	r, err := readRun(ctx, c, p, id)
+	if err != nil {
+		return nil, err
+	}
+	var jobs struct {
+		Jobs []struct {
+			ID         int64   `json:"id"`
+			RunID      int64   `json:"run_id"`
+			RunAttempt int     `json:"run_attempt"`
+			HeadSHA    string  `json:"head_sha"`
+			Name       string  `json:"name"`
+			Status     string  `json:"status"`
+			Conclusion *string `json:"conclusion"`
+			HTMLURL    string  `json:"html_url"`
+		} `json:"jobs"`
+	}
+	jobsPath := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100", publicRepo, id, r.RunAttempt)
+	if err := c.call(ctx, "GET", jobsPath, nil, &jobs); err != nil {
+		return nil, err
+	}
+	for _, job := range jobs.Jobs {
+		if job.ID < 1 || job.RunID != r.ID || job.RunAttempt != r.RunAttempt || job.HeadSHA != r.HeadSHA {
+			return nil, errors.New("native job identity mismatch; evidence not emitted")
+		}
+	}
+	var artifacts struct {
+		Artifacts []struct {
+			ID          int64  `json:"id"`
+			Name        string `json:"name"`
+			SizeInBytes int64  `json:"size_in_bytes"`
+			Expired     bool   `json:"expired"`
+			ExpiresAt   string `json:"expires_at"`
+		} `json:"artifacts"`
+	}
+	artifactsPath := fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts?per_page=100", publicRepo, id)
+	if err := c.call(ctx, "GET", artifactsPath, nil, &artifacts); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"schema": "rdte-node-evidence-index/v1", "native": observation(p, r),
+		"jobs": jobs.Jobs, "artifacts": artifacts.Artifacts,
+		"evidence_state": "METADATA_ONLY_UNVERIFIED", "artifact_attempt_binding": "RUN_SCOPED_UNVERIFIED",
+		"retirement": "UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT",
+	}, nil
 }
 func emit(x any)error{e:=json.NewEncoder(os.Stdout);e.SetIndent("","  ");return e.Encode(x)}
 func main(){
