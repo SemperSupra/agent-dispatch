@@ -554,6 +554,12 @@ HOST_CPUS="$(nproc)"
 (( HOST_CPUS >= VCPUS )) || fail_evidence SKIPPED_GUARDRAIL preflight "host CPU count $HOST_CPUS below requested guest vCPU count $VCPUS"
 (( MEM_AVAIL_KIB >= MIN_HOST_MEM_KIB )) || fail_evidence SKIPPED_GUARDRAIL preflight "host memory headroom below $((MIN_HOST_MEM_KIB / 1024)) MiB required before allocating $RAM_MIB MiB guest"
 (( FREE_KIB >= MIN_HOST_FREE_KIB )) || fail_evidence SKIPPED_GUARDRAIL preflight "host disk headroom below 28 GiB"
+if [[ -n "$HOT_PAIR_PLAN" && "$RAM_MIB" == 10240 ]]; then
+  sudo -n python3 "$SCRIPT_DIR/truenas_session_hot_cgroup.py" --host-sample "$STATE_DIR" >"$OUT.hot/host-preflight.json" ||
+    fail_evidence SKIPPED_GUARDRAIL preflight "effective host memory observation unavailable"
+  python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); raise SystemExit(0 if v.get("cgroup_hierarchy_observed") is True and type(v.get("effective_available_memory_bytes")) is int and v["effective_available_memory_bytes"] >= 13*2**30 else 1)' "$OUT.hot/host-preflight.json" ||
+    fail_evidence SKIPPED_GUARDRAIL preflight "effective host memory below 13 GiB for exact 10 GiB experiment"
+fi
 
 FOLIORELAY_OBSERVER_BINARY=""
 if [[ "$RUNG" == "t6" && "$T6_PRODUCT" == "foliorelay" ]]; then
