@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -156,6 +158,28 @@ def harness_failure_receipt(
     }
 
 
+def run_executor(command, timeout_seconds):
+    if timeout_seconds is None:
+        return subprocess.run(command, text=True, capture_output=True, check=False)
+    if os.name != "posix" or timeout_seconds <= 0:
+        raise SessionError("bounded executor requires positive time and POSIX process ownership")
+    # The fixed capsule adapter invokes its provider as a child. Killing only
+    # the adapter can leave that provider running or holding output pipes.
+    # Own one new process group and retain no raw process output.
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          start_new_session=True) as proc:
+        try:
+            proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+            raise
+        return subprocess.CompletedProcess(command, proc.returncode)
+
+
 def execute_capsule(
     executor: pathlib.Path,
     capsule: dict[str, Any],
@@ -183,7 +207,7 @@ def execute_capsule(
         )
         handle.write("\n")
     try:
-        cp = subprocess.run(
+        cp = run_executor(
             [
                 *([sys.executable] if executor.suffix == ".py" else []),
                 str(executor),
@@ -194,10 +218,7 @@ def execute_capsule(
                 "--out",
                 str(receipt_path),
             ],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=timeout_seconds,
+            timeout_seconds,
         )
         if receipt_path.is_file():
             receipt = load_json(receipt_path)
