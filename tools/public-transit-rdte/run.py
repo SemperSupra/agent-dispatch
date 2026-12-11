@@ -14,7 +14,7 @@ SOURCES = {
     "feed_info": "/gtfs/feed_info",
     "nufringen_stops": "/gtfs/stops?stop_name=like.Nufringen*&limit=20",
     "herrenberg_stops": "/gtfs/stops?stop_name=like.Herrenberg*&limit=20",
-    "vaihingen_stops": "/gtfs/stops?stop_name=like.Stuttgart-Vaihingen*&limit=20",
+    "vaihingen_stops": "/gtfs/stops?stop_name=ilike.*Vaihingen*&limit=40",
     "parking_sources": "/park-api/api/public/v3/sources",
 }
 MAX_BYTES = 2_000_000
