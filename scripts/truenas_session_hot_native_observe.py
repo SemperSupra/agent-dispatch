@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 import time
@@ -17,7 +18,41 @@ from truenas_session_hot_telemetry import observe_memory
 from truenas_middleware_ddp_probe import WebSocket, ddp_call, wait_for
 
 
-def process_witness(session, selection):
+def forwarding_witness(pid, expected):
+    """Observe only the owned QEMU loopback listeners and exact guest ports."""
+    if len(expected) != 2 or len(set(expected)) != 2:
+        raise RuntimeError("expected two distinct disposable forwarding bindings")
+    proc = pathlib.Path(f"/proc/{pid}")
+    args = (proc / "cmdline").read_bytes().decode("utf-8").split("\\0")
+    netdevs = [args[i + 1] for i, value in enumerate(args[:-1]) if value == "-netdev"]
+    if len(netdevs) != 1 or not netdevs[0].startswith("user,"):
+        raise RuntimeError("owned user-mode forwarding configuration missing")
+    configured = set(netdevs[0].split(","))
+    inodes = set()
+    for fd in (proc / "fd").iterdir():
+        try:
+            link = os.readlink(fd)
+        except FileNotFoundError:
+            continue
+        if link.startswith("socket:[") and link.endswith("]"):
+            inodes.add(link[8:-1])
+    listeners = set()
+    for line in (proc / "net/tcp").read_text().splitlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 10 and cols[3] == "0A" and cols[9] in inodes:
+            listeners.add(cols[1])
+    for host_port, guest_port in expected.items():
+        if type(host_port) is not int or not 1 <= host_port <= 65535 or guest_port not in (80, 443, 30401):
+            raise RuntimeError("unexpected disposable forwarding profile")
+        if f"hostfwd=tcp:127.0.0.1:{host_port}-:{guest_port}" not in configured:
+            raise RuntimeError("owned QEMU forwarding configuration mismatch")
+        if f"0100007F:{host_port:04X}" not in listeners:
+            raise RuntimeError("owned QEMU loopback listener missing")
+    return {"forwarding_verified": True, "owned_loopback_listener_count": len(expected),
+            "guest_port_roles": sorted(expected.values()), "raw_process_args_retained": False}
+
+
+def process_witness(session, selection, expected_forwarding=None):
     identity = json.loads((session / "incarnation.json").read_text())
     pid = identity["pid"]
     with owned_process(identity) as handle:
@@ -34,6 +69,7 @@ def process_witness(session, selection):
             original = proc_cgroup.read_text()
             hierarchy = hierarchy_headroom(CGROOT, parse_cgroup_path(original))
             base = host_sample(session.parent)
+            forward = forwarding_witness(pid, expected_forwarding) if expected_forwarding else {}
             headroom = hierarchy["cgroup_headroom_bytes"]
             effective = base["host_available_memory_bytes"]
             if headroom is not None:
@@ -49,7 +85,7 @@ def process_witness(session, selection):
                     "native_guest_running_observed": True,
                     "runtime_executable_sha256": selection["executable_sha256"],
                     "qmp_peer_verified": True, "kvm_enabled": True,
-                    "resource_admission_inferred": False}
+                    "resource_admission_inferred": False, **forward}
 
 
 def discover_guest(port, tls, password_file):
@@ -110,6 +146,9 @@ def main():
     proc = sub.add_parser("process")
     proc.add_argument("--session", type=pathlib.Path, required=True)
     proc.add_argument("--selection", type=pathlib.Path, required=True)
+    proc.add_argument("--middleware-port", type=int)
+    proc.add_argument("--middleware-tls", action="store_true")
+    proc.add_argument("--lite-host-port", type=int)
     guest = sub.add_parser("guest")
     guest.add_argument("--port", type=int, required=True)
     guest.add_argument("--password-file", type=pathlib.Path, required=True)
@@ -120,7 +159,12 @@ def main():
             selection = json.loads(args.selection.read_text())
             if selection.get("profile") != "stock":
                 raise RuntimeError("native observation candidate is stock-only")
-            print(json.dumps(process_witness(args.session, selection), sort_keys=True))
+            forwarding = None
+            if args.middleware_port is not None or args.lite_host_port is not None:
+                if args.middleware_port is None or args.lite_host_port is None or args.middleware_port == args.lite_host_port:
+                    raise RuntimeError("incomplete or conflicting forwarding witness")
+                forwarding = {args.middleware_port: 443 if args.middleware_tls else 80, args.lite_host_port: 30401}
+            print(json.dumps(process_witness(args.session, selection, forwarding), sort_keys=True))
             return 0
         if not 1 <= args.port <= 65535:
             raise ValueError("invalid loopback port")
