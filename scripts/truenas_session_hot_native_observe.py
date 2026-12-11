@@ -23,7 +23,7 @@ def forwarding_witness(pid, expected):
     if len(expected) != 2 or len(set(expected)) != 2:
         raise RuntimeError("expected two distinct disposable forwarding bindings")
     proc = pathlib.Path(f"/proc/{pid}")
-    args = (proc / "cmdline").read_bytes().decode("utf-8").split("\\0")
+    args = (proc / "cmdline").read_bytes().decode("utf-8").split("\0")
     netdevs = [args[i + 1] for i, value in enumerate(args[:-1]) if value == "-netdev"]
     if len(netdevs) != 1 or not netdevs[0].startswith("user,"):
         raise RuntimeError("owned user-mode forwarding configuration missing")
