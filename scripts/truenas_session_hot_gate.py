@@ -60,6 +60,18 @@ class HotPairGate:
         self.floors = dict(floors)
         self.deadline = deadline
         self.clock = clock
+        self.last_observed_ns = baseline['observation']['captured_monotonic_ns']
+        self.consumed_capsules = set()
+
+    def capture_next(self):
+        if self.clock() >= self.deadline:
+            raise SessionError('campaign deadline exhausted')
+        snapshot = self.capture()
+        tick = snapshot['observation']['captured_monotonic_ns']
+        if not valid_integer(tick) or tick <= self.last_observed_ns or self.clock() >= self.deadline:
+            raise SessionError('observation stale or outside campaign deadline')
+        self.last_observed_ns = tick
+        return snapshot
 
     def witness(self, before, after):
         comparison = compare(self.baseline["observation"], before["observation"],
@@ -93,12 +105,13 @@ class HotPairGate:
                 or capsule["provider"] not in SPECS or capsule["id"] != expected_id
                 or provider.get("id") != capsule["provider"]
                 or provider.get("probe") != SPECS[capsule["provider"]]["probe"]
-                or capsule.get("namespace") != SPECS[capsule["provider"]]["app"]):
+                or capsule.get("namespace") != SPECS[capsule["provider"]]["app"]
+                or expected_id in self.consumed_capsules):
             return self.refusal(capsule, provider, manifest_sha256, "exact hot-pair binding refused")
         try:
             if self.deadline - self.clock() <= 30:
                 return self.refusal(capsule, provider, manifest_sha256, "campaign time reserve exhausted")
-            before = self.capture()
+            before = self.capture_next()
             pre = self.witness(self.baseline, before)
             if not self.clean(pre):
                 return self.refusal(capsule, provider, manifest_sha256, "independent pre-observation refused", pre)
@@ -111,6 +124,7 @@ class HotPairGate:
             return self.refusal(capsule, provider, manifest_sha256,
                                 "pre-observation unavailable: " + type(exc).__name__)
 
+        self.consumed_capsules.add(expected_id)
         try:
             receipt = runner.execute_capsule(executor, capsule, provider, manifest_sha256,
                                              context, receipt_path, timeout_seconds=timeout)
@@ -122,7 +136,7 @@ class HotPairGate:
         receipt["provider_verdict"] = provider_verdict
         receipt["gate_pre"] = pre
         try:
-            after = self.capture()
+            after = self.capture_next()
             post = self.witness(before, after)
         except Exception as exc:
             post = None
