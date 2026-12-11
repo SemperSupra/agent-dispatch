@@ -1,0 +1,203 @@
+name: TrueNAS reversed native integration contracts (held)
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - rdte/truenas-doe-binding-20261211
+    paths:
+      - .github/workflows/qualify-truenas-reversed-native-contracts.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  contracts:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'rdte/truenas-doe-reversed-native-20261211' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-matched-doe-preparation
+          path: ${{ runner.temp }}/doe
+          github-token: ${{ github.token }}
+          run-id: 48753219285
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: litellm-truenas-t6-control
+          path: ${{ runner.temp }}/lite
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wow-sidecar-truenas-t6-control
+          path: ${{ runner.temp }}/wow
+          github-token: ${{ github.token }}
+          run-id: 48740398032
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: truenas-hot-pair-10g-native-result
+          path: ${{ runner.temp }}/reference
+          github-token: ${{ github.token }}
+          run-id: 48749472643
+      - name: Validate exact native predecessor and fail-closed reversed integration
+        env:
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          bash -n scripts/gha_kvm_truenas_rdte.sh
+          python3 - <<'PY'
+          import copy
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import time
+          from types import SimpleNamespace
+          from unittest.mock import patch
+
+          import truenas_session_hot_native_pair as pair
+          import truenas_session_manifest as manifest
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          lite, wow = temp / "lite", temp / "wow"
+          path = temp / "reference/report.json"
+          report, sha = pair.read_object(path)
+          assert sha == manifest.REVERSE_REFERENCE_SHA
+          runtime = pair.validate_pair_reference(report)
+          raw = (temp / "doe/preparation.json").read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == "f8a4a7eb73cd5132b9f3e18da1fc8ca3fd5404a903396a15b8f1a0a77f4a2926"
+          preparation = json.loads(raw)
+          arms = {r["arm"]: r for r in preparation["variant_manifests"]}
+          candidate = arms["hot-reversed"]
+          plan_path = temp / "reverse-plan.json"
+          plan_path.write_text(json.dumps(candidate))
+          mpath = temp / "reverse-manifest.json"
+          mpath.write_text(json.dumps(candidate["manifest"]))
+          assert manifest.manifest_digest(candidate["manifest"]) == manifest.REVERSE_SHA
+          negatives = []
+
+          def refuse(label, f):
+              try:
+                  f()
+              except manifest.SessionError:
+                  negatives.append(label)
+                  print("REFUSED", label)
+                  return
+              raise AssertionError("unexpectedly admitted: " + label)
+
+          refuse("held native admission before artifact read", lambda: pair.admission_check_reverse(
+              temp/"missing", temp/"missing", temp/"missing", temp/"missing"))
+          refuse("held reverse memory exception", lambda: manifest.validate_manifest(mpath, pair.TARGETS, pair.PROVIDERS))
+          state = temp / "must-not-allocate"
+          out = temp / "must-not-create.json"
+          cp = subprocess.run(["bash", "scripts/gha_kvm_truenas_rdte.sh", "--out", str(out),
+              "--state-dir", str(state), "--target-version", pair.VERSION, "--rung", "t6",
+              "--qemu-runtime", "stock", "--t6-product", "litellm",
+              "--foundry-control-dir", str(lite),
+              "--foundry-commit", "4ba12f4a870f9af8a667056f1e2cc32f80f8e2ba",
+              "--hot-pair-plan", str(plan_path), "--hot-pair-wow-control", str(wow),
+              "--hot-pair-predecessor", str(path), "--hot-pair-reversed"],
+              capture_output=True, text=True, timeout=10)
+          assert cp.returncode == 2 and "not admitted" in cp.stderr
+          assert not state.exists() and not out.exists()
+          print("HELD_SHELL_REFUSED_BEFORE_STATE")
+
+          changes = [
+              ("wrong run", ("run_id",), "0"),
+              ("wrong attempt", ("attempt",), 2),
+              ("false oracle", ("harness", "oracleSatisfied"), False),
+              ("wrong guest allocation", ("harness", "requested_shape", "ram_mib"), 8192),
+              ("missing cleanup", ("harness", "hot_native_pair_execution", "capsules", 0, "cleanup_satisfied"), False),
+              ("wrong provider order", ("harness", "hot_native_pair_execution", "capsules", 0, "provider"), "wow-sidecar-t6"),
+              ("bad provider verdict", ("harness", "hot_native_pair_execution", "capsules", 1, "provider_verdict"), "ORACLE_FAILURE"),
+              ("bad resource witness", ("harness", "hot_native_pair_execution", "observations", 4, "guest_memory", "guest_available_memory_bytes"), 1),
+              ("residue", ("harness", "hot_native_pair_execution", "observations", 4, "observation", "app_count"), 1),
+              ("boot drift", ("harness", "hot_native_pair_execution", "observations", 4, "observation", "boot_identity_sha256"), "0"*64),
+              ("wrong runtime", ("harness", "outer_runtime_selection", "executable_sha256"), "0"*64),
+              ("forced retirement", ("installed-retire", "forced_retirement"), True),
+              ("missing retirement", ("installer-retire", "process_exited"), False),
+          ]
+          for name, keys, value in changes:
+              altered = copy.deepcopy(report)
+              node = altered
+              for key in keys[:-1]:
+                  node = node[key]
+              node[keys[-1]] = value
+              refuse(name, lambda: pair.validate_pair_reference(altered))
+
+          # The reviewed policy is simulated in a temporary fixture only.
+          # The checked-in policy must remain HELD throughout this workflow.
+          policy = temp / "simulated-policy.json"
+          policy.write_text(json.dumps(manifest.REVERSE_POLICY))
+          with patch.object(pair, "REVERSE_POLICY_PATH", policy), patch.object(manifest, "REVERSE_POLICY_PATH", policy):
+              verified, rs = pair.admission_check_reverse(path, plan_path, lite, wow)
+              assert verified == candidate and rs == runtime
+              assert manifest.validate_manifest(mpath, pair.TARGETS, pair.PROVIDERS)["capsule_count"] == 2
+              for arm in ("cold-litellm", "cold-wow"):
+                  other = temp / (arm + ".json")
+                  other.write_text(json.dumps(arms[arm]))
+                  refuse(arm + " admission", lambda: pair.admission_check_reverse(path, other, lite, wow))
+                  other.write_text(json.dumps(arms[arm]["manifest"]))
+                  refuse(arm + " memory gate", lambda: manifest.validate_manifest(other, pair.TARGETS, pair.PROVIDERS))
+              tampered = temp / "altered-reference.json"
+              tampered.write_bytes(path.read_bytes() + b"\n")
+              refuse("reference byte drift", lambda: pair.admission_check_reverse(tampered, plan_path, lite, wow))
+              wrong = copy.deepcopy(candidate)
+              wrong["manifest"]["capsules"].reverse()
+              wrong["manifest"]["manifest_sha256"] = manifest.manifest_digest(wrong["manifest"])
+              wp = temp/"wrong-order.json"
+              wp.write_text(json.dumps(wrong))
+              refuse("rehashed candidate order", lambda: pair.admission_check_reverse(path, wp, lite, wow))
+              policy.write_text(json.dumps(dict(manifest.REVERSE_POLICY, reference_report_sha256="0"*64)))
+              refuse("policy reference digest drift", lambda: pair.admission_check_reverse(path, plan_path, lite, wow))
+              policy.write_text(json.dumps(manifest.REVERSE_POLICY))
+
+              # Exercise the existing native integration with mocked observations
+              # and runner only; never invoke a real provider, QEMU or guest.
+              selection = temp / "fixture-selection.json"
+              selection.write_text(json.dumps({"profile": "stock", "executable_sha256": runtime}))
+              password = temp / "fixture-password.txt"
+              password.write_text("synthetic-not-a-credential")
+              host = {"runtime_executable_sha256": runtime, "forwarding_verified": True}
+              guest = {"classification": "NATIVE_OBSERVATION_SUPPORTED_NOT_ADMITTED",
+                       "memory": {}, "after": {"captured_monotonic_ns": 10}}
+              for n, order in enumerate((["wow-sidecar-t6", "litellm-t6"], ["litellm-t6", "wow-sidecar-t6"])):
+                  args = SimpleNamespace(selection=selection, deadline=time.monotonic()+500,
+                      state=temp/("mocked-native-"+str(n)), tls=False, port=18080, lite_host_port=18081,
+                      litellm_control=lite, wow_control=wow, qmp_session=temp/"unused", password_file=password)
+                  fixture = {"classification": "SESSION_CLEAN", "session_clean": True, "capsules": [
+                      {"capsule_id": provider+"-hot", "provider": provider, "verdict": "SUPPORTED"}
+                      for provider in order]}
+                  with patch.object(pair, "checked_json", side_effect=[host, guest]), patch.object(
+                          pair.runner, "run_session", return_value=fixture) as execute:
+                      result = pair.run_pair(args, candidate, runtime, reversed_doe=True)
+                  assert result["manifest_sha256"] == manifest.REVERSE_SHA
+                  assert result["both_supported"] is (n == 0)
+                  assert result["product_acceptance_inferred"] is False
+                  assert execute.call_args.kwargs["capsule_gate"].expected_manifest_sha256 == manifest.REVERSE_SHA
+                  assert execute.call_args.args[3] == pair.EXECUTOR
+                  assert json.loads((args.state/"manifest.json").read_text()) == candidate["manifest"]
+                  context = json.loads((args.state/"context.json").read_text())
+                  assert list(context["providers"]) == ["wow-sidecar-t6", "litellm-t6"]
+                  assert context["native_launch_authorized"] is False
+              print("MOCKED_REVERSE_ORDER_AND_WRONG_ORDER_VERDICTS_PASS")
+
+          assert not manifest.reverse_memory_admitted(candidate["manifest"])
+          assert json.loads(manifest.REVERSE_POLICY_PATH.read_text())["state"] == "HELD"
+          assert len(negatives) == 22, negatives
+          print("REVERSE_CONTRACTS_PASS", len(negatives), "explicit refusals; held shell; exact real predecessor; no native execution")
+          PY
+      - name: Existing contract regressions
+        run: |
+          python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_existing_probe_capsule_executor.py' -v
+          python3 -m unittest discover -s tests -p 'test_truenas_outer_qemu_profile.py' -v
+          python3 -m unittest discover -s tests -p 'test_gha_kvm_system_rdte.py' -v

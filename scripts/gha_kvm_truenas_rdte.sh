@@ -18,7 +18,7 @@ MIN_HOST_MEM_KIB=$((11 * 1024 * 1024))
 MIN_HOST_FREE_KIB=$((28 * 1024 * 1024))
 
 usage() {
-  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--qemu-runtime stock|qemu-cre] [--hot-native-observe] [--hot-pair-plan FILE --hot-pair-wow-control DIR --hot-pair-predecessor FILE] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
+  echo "Usage: gha_kvm_truenas_rdte.sh --out RECEIPT [--state-dir DIR] [--target-version VERSION] [--rung t0|t1|t2|t3|t4|t5|t6] [--compute-fixture none|container-c0|vm-v0|vm-v1] [--t6-product litellm|wow-sidecar|garm|garm-controller-f0f5|garm-provider-g2|garm-provider-g3|garm-provider-g4|garm-provider-g5|garm-provider-container-pre-b4|official-catalog|foliorelay|minecraft-paper|collage-native-paper|minecraft-vanilla-263] [--foundry-control-dir DIR] [--foundry-commit SHA] [--g2-fixture-dir DIR] [--g2-fixture-producer SHA] [--g3-fixture-dir DIR] [--g3-fixture-producer SHA] [--g4-fixture-dir DIR] [--g4-fixture-producer SHA] [--g5-matrix-dir DIR] [--g5-matrix-producer SHA] [--container-fixture-dir DIR] [--container-fixture-producer SHA] [--qemu-runtime stock|qemu-cre] [--hot-native-observe] [--hot-pair-plan FILE --hot-pair-wow-control DIR --hot-pair-predecessor FILE [--hot-pair-reversed]] [--session-manifest FILE] [--vanilla-collage-readback] [--vanilla-lantern-zip FILE --vanilla-lantern-manifest FILE]"
 }
 
 OUT=""
@@ -44,6 +44,8 @@ QEMU_SELECTION_JSON=""
 QEMU_EXECUTABLE=""
 HOT_NATIVE_OBSERVE=false
 HOT_PAIR_PLAN=""
+HOT_PAIR_REVERSE=false
+HOT_PAIR_ARGS=()
 HOT_PAIR_WOW=""
 HOT_PAIR_PREDECESSOR=""
 HOT_PAIR_DEADLINE=""
@@ -84,6 +86,7 @@ while [[ $# -gt 0 ]]; do
     --qemu-runtime) QEMU_RUNTIME="$2"; shift 2 ;;
     --hot-native-observe) HOT_NATIVE_OBSERVE=true; shift ;;
     --hot-pair-plan) HOT_PAIR_PLAN="$2"; shift 2 ;;
+    --hot-pair-reversed) HOT_PAIR_REVERSE=true; shift ;;
     --hot-pair-wow-control) HOT_PAIR_WOW="$2"; shift 2 ;;
     --hot-pair-predecessor) HOT_PAIR_PREDECESSOR="$2"; shift 2 ;;
     --vanilla-collage-readback) VANILLA_COLLAGE_READBACK=true; shift ;;
@@ -106,7 +109,8 @@ TARGET_ENV="$(python3 "$SCRIPT_DIR/truenas_rdte_target.py" --registry "$TARGET_R
 eval "$TARGET_ENV"
 [[ "$RUNG" == "t0" || "$RUNG" == "t1" || "$RUNG" == "t2" || "$RUNG" == "t3" || "$RUNG" == "t4" || "$RUNG" == "t5" || "$RUNG" == "t6" ]] || { echo "rung must be t0, t1, t2, t3, t4, t5, or t6" >&2; exit 2; }
 [[ "$COMPUTE_FIXTURE" == "none" || "$COMPUTE_FIXTURE" == "container-c0" || "$COMPUTE_FIXTURE" == "vm-v0" || "$COMPUTE_FIXTURE" == "vm-v1" ]] || { echo "unsupported compute fixture: $COMPUTE_FIXTURE" >&2; exit 2; }
-if [[ -n "$HOT_PAIR_PLAN" || -n "$HOT_PAIR_WOW" || -n "$HOT_PAIR_PREDECESSOR" ]]; then
+if [[ -n "$HOT_PAIR_PLAN" || -n "$HOT_PAIR_WOW" || -n "$HOT_PAIR_PREDECESSOR" || "$HOT_PAIR_REVERSE" == "true" ]]; then
+  if [[ "$HOT_PAIR_REVERSE" == "true" ]]; then HOT_PAIR_ARGS=(--reversed-doe); fi
   [[ "$VERSION" == "26.0.0-BETA.3" && "$RUNG" == "t6" && "$QEMU_RUNTIME" == "stock" &&
      "$COMPUTE_FIXTURE" == "none" && "$T6_PRODUCT" == "litellm" && -z "$SESSION_MANIFEST" &&
      -n "$HOT_PAIR_PLAN" && -n "$HOT_PAIR_WOW" && -n "$HOT_PAIR_PREDECESSOR" &&
@@ -114,7 +118,7 @@ if [[ -n "$HOT_PAIR_PLAN" || -n "$HOT_PAIR_WOW" || -n "$HOT_PAIR_PREDECESSOR" ]]
     { echo "hot pair requires exact stock T6 prepared controls and predecessor" >&2; exit 2; }
   python3 "$SCRIPT_DIR/truenas_session_hot_native_pair.py" --check-only \
     --prepared-plan "$HOT_PAIR_PLAN" --litellm-control "$FOUNDRY_CONTROL_DIR" \
-    --wow-control "$HOT_PAIR_WOW" --predecessor "$HOT_PAIR_PREDECESSOR" >/dev/null ||
+    --wow-control "$HOT_PAIR_WOW" --predecessor "$HOT_PAIR_PREDECESSOR" "${HOT_PAIR_ARGS[@]}" >/dev/null ||
     { echo "hot pair is not admitted; refusing guest allocation" >&2; exit 2; }
   # The exact admission check above binds the sole reviewed memory variant.
   RAM_MIB="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"]["budget"]["guest_memory_mib"])' "$HOT_PAIR_PLAN")"
@@ -339,7 +343,7 @@ payload = {
     "data_pool": {"name": "rdtepool", "topology": "MIRROR"} if os.environ.get("R_RUNG") in {"t3", "t4", "t5", "t6"} else None,
     "data_disk_serials": ["RDTE_DATA_0", "RDTE_DATA_1"] if os.environ.get("R_RUNG") in {"t3", "t4", "t5", "t6"} else [],
     "app": (
-      {"name": "hot-pair", "providers": ["litellm-t6", "wow-sidecar-t6"]}
+      {"name": "hot-pair", "providers": [c["provider"] for c in json.loads(pathlib.Path(os.environ["R_HOT_PAIR_PLAN"]).read_text())["manifest"]["capsules"]]}
       if os.environ.get("R_HOT_PAIR_PLAN")
       else {"name": "garm-provider-g2-fixtures", "image": "ghcr.io/actions/actions-runner:2.336.0@sha256:0cfdcc701ce933c6d243c6b0b2da767366dc9f2e99961d4c3754b0b78084cdda"}
       if os.environ.get("R_RUNG") == "t6" and os.environ.get("R_T6_PRODUCT") == "garm-provider-g2"
@@ -1150,7 +1154,7 @@ if [[ -n "$HOT_PAIR_PLAN" ]]; then
     --state "$STATE_DIR/hot-pair" --selection "$STATE_DIR/hot-selection.json" \
     --qmp-session "$HOT_QMP_SESSION" --password-file "$PASSWORD_FILE" \
     --port "$MIDDLEWARE_PORT" "${MIDDLEWARE_TLS_ARG[@]}" --lite-host-port "$LITELLM_HOST_PORT" \
-    --deadline "$HOT_PAIR_DEADLINE" >"$OUT.hot/pair.json" || pair_rc=$?
+    --deadline "$HOT_PAIR_DEADLINE" "${HOT_PAIR_ARGS[@]}" >"$OUT.hot/pair.json" || pair_rc=$?
   HOT_PAIR_JSON="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$OUT.hot/pair.json" 2>/dev/null || true)"
   [[ "$pair_rc" == 0 && -n "$HOT_PAIR_JSON" ]] ||
     fail_evidence ORACLE_FAILURE hot-native-pair "two-capsule native result not fully supported"

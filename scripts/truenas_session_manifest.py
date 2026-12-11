@@ -21,6 +21,21 @@ KINDS = {
 RETRY_POLICIES = {"none", "read-only-reconcile"}
 MAX_CAPSULES = 24
 
+# Narrow successor authorization, separate from the consumed reference request.
+REVERSE_ID = "tn-doe-10g-hot-reversed-20261211-candidate"
+REVERSE_SHA = "de90145fe80d87d6ff6128955d5554933e026f709e702b0af7dcd2f7f7362292"
+REVERSE_REFERENCE_SHA = "c4c3747592f32960d093b1447917f65337089822e2fccffae5a9b4f37b118e9d"
+REVERSE_POLICY_PATH = pathlib.Path(__file__).resolve().parents[1] / "config/truenas-hot-reverse-native-admission.json"
+REVERSE_POLICY = {
+    "schema": "truenas-hot-reverse-native-admission/v1",
+    "state": "ADMITTED",
+    "request_id": REVERSE_ID,
+    "manifest_sha256": REVERSE_SHA,
+    "reference_report_sha256": REVERSE_REFERENCE_SHA,
+    "floors": {"host_memory_bytes": 3 * 2**30, "host_storage_bytes": 8 * 2**30,
+               "guest_memory_bytes": 2 * 2**30, "guest_storage_bytes": 2**30},
+}
+
 class SessionError(RuntimeError):
     pass
 
@@ -50,6 +65,22 @@ def canonical_payload(doc: dict) -> bytes:
 
 def manifest_digest(doc: dict) -> str:
     return hashlib.sha256(canonical_payload(doc)).hexdigest()
+
+def reverse_memory_admitted(doc):
+    # This never authorizes a guest launch. The native entrypoint separately
+    # requires the same policy, exact original reference bytes and controls.
+    if (doc.get("session_id") != REVERSE_ID
+            or doc.get("manifest_sha256") != REVERSE_SHA
+            or manifest_digest(doc) != REVERSE_SHA
+            or doc.get("budget", {}).get("guest_memory_mib") != 10240):
+        return False
+    try:
+        if REVERSE_POLICY_PATH.is_symlink() or REVERSE_POLICY_PATH.stat().st_size > 8192:
+            return False
+        return _load_json(REVERSE_POLICY_PATH) == REVERSE_POLICY
+    except (SessionError, OSError):
+        return False
+
 
 def load_target_versions(path: pathlib.Path) -> set[str]:
     registry = _load_json(path)
@@ -196,7 +227,7 @@ def validate_manifest(manifest_path: pathlib.Path, target_registry_path: pathlib
         guest_memory_mib == 10240
         and session_id == "tn-hot-pair-10g-20261211-002"
         and manifest_digest(doc) == "0458fde034f240220b5e051b8c0e4ab992c9effe7fbd18300df99ef29eb2b30b"
-    ):
+    ) and not reverse_memory_admitted(doc):
         raise SessionError("budget.guest_memory_mib exceeds the current 8-GiB guardrail")
     if timeout_minutes > 50:
         raise SessionError("budget.timeout_minutes exceeds the current 50-minute guardrail")

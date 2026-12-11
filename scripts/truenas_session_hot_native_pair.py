@@ -10,10 +10,13 @@ import subprocess
 import sys
 import time
 
-from truenas_session_hot_binding import read_plan, verify_pair, bind_context
+from truenas_session_hot_binding import (read_plan, verify_pair, bind_context,
+                                         verify_doe_candidate, bind_doe_candidate)
 from truenas_session_hot_plan import ROOT, VERSION
-from truenas_session_hot_gate import HotPairGate
-from truenas_session_manifest import SessionError
+from truenas_session_hot_gate import HotPairGate, resource_witness
+from truenas_session_manifest import (SessionError, REVERSE_ID, REVERSE_SHA,
+                                       REVERSE_POLICY, REVERSE_POLICY_PATH,
+                                       REVERSE_REFERENCE_SHA, reverse_memory_admitted)
 import truenas_session_runner as runner
 
 TARGETS = ROOT / "config/truenas-rdte-targets.json"
@@ -102,6 +105,103 @@ def admission_check(predecessor_path, plan_path, lite_dir, wow_dir, *, policy_pa
     return plan, runtime_sha
 
 
+def validate_pair_reference(report):
+    """Review only the exact completed stock reference, never a generic green job."""
+    if (report.get("schema") != "truenas-hot-native-pair-direct-run/v1"
+            or report.get("request_id") != REQUEST_ID or report.get("run_id") != "48749472643"
+            or type(report.get("attempt")) is not int or report["attempt"] != 1
+            or type(report.get("harness_exit")) is not int or report["harness_exit"] != 0
+            or report.get("runtime") != "stock" or report.get("requested_guest_memory_mib") != 10240
+            or report.get("product_acceptance_inferred") is not False):
+        raise SessionError("reference pair identity mismatch")
+    harness = report["harness"]
+    result = harness["hot_native_pair_execution"]
+    if (harness.get("classification") != "SUPPORTED" or harness.get("oracleSatisfied") is not True
+            or harness.get("phase") != "hot-native-pair"
+            or harness["target"].get("version") != VERSION or harness["target"].get("rung") != "T6"
+            or harness["requested_shape"].get("ram_mib") != 10240
+            or harness["requested_shape"].get("vcpus") != 2
+            or harness["requested_shape"].get("data_disks") != ["8G", "8G"]
+            or harness["requested_shape"].get("boot_disk") != "24G"
+            or result.get("manifest_sha256") != MANIFEST_SHA
+            or result.get("classification") != "SESSION_CLEAN"
+            or result.get("both_supported") is not True
+            or result.get("product_acceptance_inferred") is not False
+            or result.get("runtime") != "stock"):
+        raise SessionError("reference pair result mismatch")
+    for name in ("vendor_iso_digest", "installed_middleware_authenticated", "data_pool_created",
+                 "apps_runtime_exercised", "app_lifecycle_exercised"):
+        if harness["oracles"].get(name) is not True:
+            raise SessionError("reference substrate witness missing")
+    rows = result["capsules"]
+    expected = ["litellm-t6", "wow-sidecar-t6"]
+    if [row.get("provider") for row in rows] != expected:
+        raise SessionError("reference provider order mismatch")
+    for row in rows:
+        if (row.get("capsule_id") != row["provider"] + "-hot"
+                or row.get("verdict") != "SUPPORTED" or row.get("provider_verdict") != "SUPPORTED"
+                or type(row.get("executor_returncode")) is not int or row["executor_returncode"] != 0
+                or row.get("timed_out")
+                or any(row.get(k) is not True for k in ("authority_satisfied", "cleanup_satisfied",
+                           "platform_healthy", "resource_guardrail_satisfied"))):
+            raise SessionError("reference capsule evidence incomplete")
+        for gate in ("gate_pre", "gate_post"):
+            witness = row.get(gate) or {}
+            if (witness.get("classification") != "OBSERVATION_CLEAN_NOT_ADMITTED"
+                    or any(witness.get(k) is not True for k in ("identity_satisfied",
+                        "inventory_residue_free", "platform_healthy", "storage_floor_satisfied",
+                        "resource_observations_satisfied"))):
+                raise SessionError("reference capsule membrane incomplete")
+    runtime = harness["outer_runtime_selection"]
+    runtime_sha = runtime.get("executable_sha256")
+    if (runtime.get("profile") != "stock" or runtime_sha !=
+            "774bfda7b6e41beece5b3abff3568b08b268e0df126eb3b301c1d533a25f2510"):
+        raise SessionError("reference runtime drift")
+    snapshots = result["observations"]
+    if len(snapshots) != 5:
+        raise SessionError("reference checkpoint count mismatch")
+    identity_keys = ("guest_identity_sha256", "boot_identity_sha256", "pool_identity_sha256",
+                     "app_inventory_sha256", "pool_dataset_inventory_sha256", "pool_root_inventory_sha256")
+    baseline = snapshots[0]["observation"]
+    for snapshot in snapshots:
+        obs = snapshot["observation"]
+        host = snapshot["host"]
+        if (not resource_witness(snapshot, FLOORS)
+                or host.get("runtime_executable_sha256") != runtime_sha
+                or any(host.get(k) is not True for k in ("qmp_peer_verified", "kvm_enabled", "forwarding_verified"))
+                or any(not baseline.get(k) or obs.get(k) != baseline[k] for k in identity_keys)
+                or obs.get("version") != "TrueNAS-" + VERSION
+                or obs.get("app_count") != 0 or obs.get("pool_root_entry_count") != 0
+                or obs.get("pool_dataset_count") != 16
+                or any(obs.get(k) is not True for k in ("pool_healthy", "apps_healthy",
+                    "owned_dataset_absent", "owned_root_entry_absent"))
+                or type(obs.get("guest_available_storage_bytes")) is not int
+                or obs["guest_available_storage_bytes"] < FLOORS["guest_storage_bytes"]):
+            raise SessionError("reference identity, residue or resource witness refused")
+    for phase in ("installer-retire", "installed-retire"):
+        row = report.get(phase) or {}
+        if any(row.get(k) is not True for k in ("ok", "peer_verified", "quit_acknowledged",
+                                                "process_exited", "socket_absent")) or row.get("forced_retirement"):
+            raise SessionError("reference retirement unverified")
+    return runtime_sha
+
+
+def admission_check_reverse(predecessor_path, plan_path, lite_dir, wow_dir):
+    # Separate fixed policy; checked before reading any plan or allocating state.
+    policy, _ = read_object(REVERSE_POLICY_PATH, limit=8192)
+    if policy != REVERSE_POLICY:
+        raise SessionError("reverse DOE remains held")
+    report, sha = read_object(predecessor_path)
+    if sha != REVERSE_REFERENCE_SHA:
+        raise SessionError("reference report digest mismatch")
+    runtime_sha = validate_pair_reference(report)
+    plan, _ = verify_doe_candidate(read_plan(plan_path), lite_dir, wow_dir, TARGETS, PROVIDERS)
+    if (plan.get("arm") != "hot-reversed" or plan["manifest"]["session_id"] != REVERSE_ID
+            or not reverse_memory_admitted(plan["manifest"])):
+        raise SessionError("exact reverse DOE manifest not admitted")
+    return plan, runtime_sha
+
+
 def checked_json(command, *, timeout):
     result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
     if result.returncode:
@@ -112,14 +212,24 @@ def checked_json(command, *, timeout):
     return obj
 
 
-def run_pair(args, plan, runtime_sha):
+def run_pair(args, plan, runtime_sha, *, reversed_doe=False):
     selection, _ = read_object(args.selection)
     if selection.get("profile") != "stock" or selection.get("executable_sha256") != runtime_sha:
         raise SessionError("running candidate runtime differs from qualified predecessor")
     if args.deadline <= time.monotonic() + 180:
         raise SessionError("insufficient campaign time")
-    context = bind_context(plan, args.litellm_control, args.wow_control,
-                           args.port, args.tls, args.lite_host_port, args.password_file)
+    manifest_sha = REVERSE_SHA if reversed_doe else MANIFEST_SHA
+    if plan["manifest"]["manifest_sha256"] != manifest_sha:
+        raise SessionError("native execution identity drift")
+    if reversed_doe:
+        if not reverse_memory_admitted(plan["manifest"]):
+            raise SessionError("reverse DOE remains held")
+        context = bind_doe_candidate(plan, args.litellm_control, args.wow_control,
+                                     TARGETS, PROVIDERS, args.port, args.tls,
+                                     args.lite_host_port, args.password_file)
+    else:
+        context = bind_context(plan, args.litellm_control, args.wow_control,
+                               args.port, args.tls, args.lite_host_port, args.password_file)
     args.state.mkdir(mode=0o700, exist_ok=False)
     manifest_path = args.state / "manifest.json"
     context_path = args.state / "context.json"
@@ -142,7 +252,12 @@ def run_pair(args, plan, runtime_sha):
         if args.deadline - time.monotonic() <= 150:
             raise SessionError("observation reserve exhausted")
         # Revalidate the exact prepared controls before every gated observation.
-        verify_pair(plan, args.litellm_control, args.wow_control, TARGETS, PROVIDERS)
+        if reversed_doe:
+            if not reverse_memory_admitted(plan["manifest"]):
+                raise SessionError("reverse DOE admission drift")
+            verify_doe_candidate(plan, args.litellm_control, args.wow_control, TARGETS, PROVIDERS)
+        else:
+            verify_pair(plan, args.litellm_control, args.wow_control, TARGETS, PROVIDERS)
         host = checked_json(host_cmd, timeout=30)
         guest = checked_json(guest_cmd, timeout=120)
         if (host.get("runtime_executable_sha256") != runtime_sha
@@ -155,7 +270,7 @@ def run_pair(args, plan, runtime_sha):
 
     started = time.monotonic()
     baseline = capture()
-    gate = HotPairGate(expected_manifest_sha256=MANIFEST_SHA, baseline=baseline, capture=capture,
+    gate = HotPairGate(expected_manifest_sha256=manifest_sha, baseline=baseline, capture=capture,
                        floors=FLOORS, deadline=args.deadline, reserve_seconds=180)
     result = runner.run_session(manifest_path, TARGETS, PROVIDERS, EXECUTOR, context_path,
                                 args.state / "receipts", capsule_gate=gate)
@@ -166,10 +281,12 @@ def run_pair(args, plan, runtime_sha):
                      "cleanup_satisfied", "platform_healthy", "authority_satisfied",
                      "resource_guardrail_satisfied", "gate_pre", "gate_post", "timed_out",
                      "executor_returncode", "capsule_elapsed_seconds")})
-    return {"schema": "truenas-hot-native-pair-result/v1", "manifest_sha256": MANIFEST_SHA,
+    return {"schema": "truenas-hot-native-pair-result/v1", "manifest_sha256": manifest_sha,
             "classification": result["classification"], "capsules": rows,
             "both_supported": len(rows) == 2 and result["session_clean"]
-                              and all(row["verdict"] == "SUPPORTED" for row in rows),
+                              and all(row["verdict"] == "SUPPORTED" for row in rows)
+                              and (not reversed_doe or [row["provider"] for row in rows] ==
+                                   ["wow-sidecar-t6", "litellm-t6"]),
             "observations": observations, "elapsed_seconds": round(time.monotonic() - started, 3),
             "product_acceptance_inferred": False, "runtime": "stock",
             "source_sample_age_proven": False}
@@ -180,6 +297,7 @@ def main():
     for name in ("prepared-plan", "litellm-control", "wow-control", "predecessor"):
         p.add_argument("--" + name, type=pathlib.Path, required=True)
     p.add_argument("--check-only", action="store_true")
+    p.add_argument("--reversed-doe", action="store_true")
     for name in ("state", "selection", "qmp-session", "password-file"):
         p.add_argument("--" + name, type=pathlib.Path)
     p.add_argument("--port", type=int)
@@ -188,15 +306,16 @@ def main():
     p.add_argument("--deadline", type=float)
     a = p.parse_args()
     try:
-        plan, runtime_sha = admission_check(a.predecessor, a.prepared_plan,
-                                          a.litellm_control, a.wow_control)
+        checker = admission_check_reverse if a.reversed_doe else admission_check
+        plan, runtime_sha = checker(a.predecessor, a.prepared_plan,
+                                    a.litellm_control, a.wow_control)
         if a.check_only:
             print("REVIEWED_PAIR_PREFLIGHT_PASS")
             return 0
         if any(getattr(a, k) is None for k in ("state", "selection", "qmp_session",
                   "password_file", "port", "lite_host_port", "deadline")):
             raise SessionError("missing owned native harness context")
-        result = run_pair(a, plan, runtime_sha)
+        result = run_pair(a, plan, runtime_sha, reversed_doe=a.reversed_doe)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["both_supported"] else 2
     except Exception as exc:
