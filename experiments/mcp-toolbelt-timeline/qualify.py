@@ -197,10 +197,32 @@ def invoke(token, session, target, args):
     return status, body
 
 
+NEGATIVE_OBSERVATIONS = []
+
+
 def denied(response):
     status, body = response
-    return status in (401, 403) or (status == 200 and (
-        "error" in body or body.get("result", {}).get("isError") is True))
+    result = body.get("result", {})
+    error = body.get("error")
+    # Keep transport rejection distinct from authenticated policy denial.
+    # A filtered tool may be absent from the caller's routing table. 400/404
+    # are explicit negative protocol responses, NOT evidence of a particular
+    # policy decision. A separate counter proves no forbidden upstream call.
+    if status in (401, 403):
+        kind = "authentication_or_policy_refusal"
+    elif status in (400, 404) and error is not None:
+        kind = "invalid_or_unavailable_request"
+    elif status == 200 and (error is not None or result.get("isError") is True):
+        kind = "rpc_or_tool_refusal"
+    else:
+        kind = "unexpected_response"
+    NEGATIVE_OBSERVATIONS.append({
+        "http_status": status, "classification": kind,
+        "rpc_error_present": error is not None,
+        "tool_error": result.get("isError") is True,
+        "result_present": "result" in body,
+    })
+    return kind != "unexpected_response"
 
 
 def page(response):
@@ -298,12 +320,19 @@ def qualify(root):
                 and all(current[k] is False for k in ("origin_attested","effects_verified","admission_inferred","retry_authorized"))
                 and "heartbeat_freshness" not in current and "event_b64" not in json.dumps(current)
                 and "grant_sha256" not in json.dumps(current))
-        calls = (alpha.calls,beta.calls)
-        require("alpha_cross_target_denied", denied(invoke(token["alpha"],sessions["alpha"],"beta",b)))
-        require("beta_cross_target_denied", denied(invoke(token["beta"],sessions["beta"],"alpha",a)))
-        require("revoked_direct_denied", denied(invoke(token["revoked"],sessions["revoked"],"alpha",a)))
-        require("revoked_existing_session_denied", denied(invoke(token["revoked"],sessions["alpha"],"alpha",a)))
-        require("cross_target_never_reaches_upstream", calls == (alpha.calls,beta.calls))
+        for name, subject, session_owner, target, args in (
+            ("alpha_cross_target_denied","alpha","alpha","beta",b),
+            ("beta_cross_target_denied","beta","beta","alpha",a),
+            ("revoked_direct_denied","revoked","revoked","alpha",a),
+            ("revoked_existing_session_denied","revoked","alpha","alpha",a),
+        ):
+            calls = (alpha.calls,beta.calls)
+            refusal = denied(invoke(token[subject],sessions[session_owner],target,args))
+            NEGATIVE_OBSERVATIONS[-1].update(
+                case=name, upstream_call_delta=[alpha.calls-calls[0],beta.calls-calls[1]])
+            require(name, refusal and calls == (alpha.calls,beta.calls))
+        require("cross_target_never_reaches_upstream", all(
+            item["upstream_call_delta"] == [0,0] for item in NEGATIVE_OBSERVATIONS))
         reads = alpha.reads
         require("foreign_operation_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",b)))
         require("caller_path_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"path":"fixture-forbidden"})))
@@ -329,7 +358,7 @@ def main():
     import foundry_operation_events as ev
     from test_foundry_operation_anchor import FixtureAuthority
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
-              "checks":CHECKS,"pass":False,
+              "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
               "limitations":["generated principals and local file authority fixture",
                              "actual gateway routing and static JWT/CEL only",
                              "no real workset, native effect, production authorization or external client tenant"]}
