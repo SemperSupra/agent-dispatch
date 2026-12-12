@@ -37,9 +37,11 @@ class LifecycleProjectionTests(unittest.TestCase):
         self.root = tempfile.TemporaryDirectory()
         self.addCleanup(self.root.cleanup)
         self.paths = []
+        self.serial = 0
 
     def store(self, role, rows):
-        path = pathlib.Path(self.root.name) / (role + str(len(self.paths)) + ".jsonl")
+        self.serial += 1
+        path = pathlib.Path(self.root.name) / (role + str(self.serial) + ".jsonl")
         with path.open("x", encoding="utf-8") as file:
             file.write("\n".join(json.dumps(x) for x in rows) + "\n")
         path.chmod(0o600)
