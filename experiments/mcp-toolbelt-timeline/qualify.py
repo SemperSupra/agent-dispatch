@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Public-safe M1 runtime qualification, not a production MCP or admission service.
 
-Reuse pinned Agentgateway, existing disposable issuer and the actual Foundry
-anchored reader. The two fixed upstreams own only generated operations. JWT/CEL
-policies are candidate-native; upstream operation scope and CAS are fixtures.
+Reuse pinned Agentgateway, the disposable issuer, and Foundry's read-only
+timeline handler. Each upstream owns one fixed generated operation. Gateway
+JWT/CEL policy is candidate-native. The owner access decision and CAS are
+fixtures.
 """
 import argparse
 import contextlib
@@ -19,14 +20,15 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mcp-jwt-authz"))
 import fixture as client
 
 IMAGE = "cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
-NETWORK = "m1-anchored-timeline-net"
-CONTAINER = "m1-anchored-timeline"
+NETWORK = "m1-foundry-handler-timeline-net"
+CONTAINER = "m1-foundry-handler-timeline"
 INIT = {"protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "generated-timeline-probe", "version": "1"}}
 CHECKS = []
@@ -43,38 +45,51 @@ class Operation:
         self.label = label
         self.context = {k: char*n for k,n in ev.IDENTITIES.items()}
         self.context.update(component="foundry", role="worker", parent_span_id=None)
-        self.operation = self.context["operation_id"]
         local, owner = root/label/"local", root/label/"owner"
         local.mkdir(parents=True, mode=0o700)
         owner.mkdir(mode=0o700)
         self.path = local/"journal.jsonl"
         self.owner = FixtureAuthority(owner/"anchor.json")
+        self.before_publish = None
         self.journal = stack.enter_context(an.AnchoredJournal.create(
-            self.path, [self.context], read=self.owner.read, publish=self.owner.publish))
+            self.path, [self.context], read=self.owner.read, publish=self.publish))
         self.rows = []
         e = ev.Emitter(self.context, {}, lambda s: self.rows.append(s.encode()))
         e.event("started", "runtime_realization")
         e.heartbeat("runtime_realization")
         e.event("progress", "runtime_realization", evidence_sha256="e"*64)
+        e.event("progress", "runtime_realization", evidence_sha256="f"*64)
         e.event("terminal", "runtime_realization", outcome="completed")
         self.calls = 0
         self.reads = 0
+        self.grant_checks = 0
+        self.observe_grant = threading.Event()
+        self.observe_grant.set()
 
     def append(self, index):
         self.journal.ingest(self.rows[index], index, delivery="live")
+
+    def append_batch(self, *indices):
+        return self.journal.ingest_batch(tuple((self.rows[index], index, "live") for index in indices))
+
+    def publish(self, expected, desired):
+        if self.before_publish is not None:
+            self.before_publish(expected, desired)
+        return self.owner.publish(expected, desired)
 
     def read(self, scope):
         self.reads += 1
         return self.owner.read(scope)
 
+    def authorized_source(self):
+        self.grant_checks += 1
+        if self.observe_grant.is_set():
+            return self.path, [self.context], self.read
+        return None
+
     def invoke(self, args):
         self.calls += 1
-        if (type(args) is not dict or set(args)-{"operation_id", "after", "through", "limit"}
-                or args.get("operation_id") != self.operation):
-            raise ev.EventError("operation_scope_refused")
-        return an.read_timeline(self.path, [self.context], read=self.read,
-                                after=args.get("after"), through=args.get("through"),
-                                limit=args.get("limit", 64))
+        return timeline.read_operation_timeline(args, authorized_source=self.authorized_source)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -113,13 +128,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "tools/list":
                 result = {"tools": [{
                     "name": "timeline", "description": "Generated committed historical events only",
-                    "inputSchema": {"type": "object", "additionalProperties": False,
-                                    "required": ["operation_id"],
-                                    "properties": {"operation_id": {"type": "string",
-                                                   "pattern": "^[0-9a-f]{32}$"},
-                                                   "limit": {"type": "integer", "minimum": 1, "maximum": 128},
-                                                   "after": {"type": "object"},
-                                                   "through": {"type": "object"}}}}]}
+                    "inputSchema": timeline.INPUT_SCHEMA}]}
             elif method == "tools/call":
                 params = q.get("params", {})
                 if params.get("name") != "timeline":
@@ -181,6 +190,24 @@ def docker(*args, capture=False, check=True):
                           stderr=subprocess.DEVNULL)
 
 
+def start_gateway(root):
+    instance = docker(
+        "run", "-d", "--pull", "never", "--name", CONTAINER, "--network", NETWORK,
+        "-p", "127.0.0.1:39200:39200",
+        "--mount", "type=bind,source="+str(root/"config.yaml")+",target=/config.yaml,readonly",
+        "--mount", "type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",
+        IMAGE, "-f", "/config.yaml", capture=True).stdout.strip()
+    for _ in range(40):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:39200/mcp", timeout=1).close()
+            return instance
+        except urllib.error.HTTPError:
+            return instance
+        except (urllib.error.URLError, OSError):
+            time.sleep(.25)
+    raise AssertionError("gateway_unavailable")
+
+
 def initialize(token):
     status, body, session = client.call("initialize", 1, token=token, params=INIT)
     return status, body, session
@@ -188,7 +215,7 @@ def initialize(token):
 
 def discover(token, session):
     status, body, _ = client.call("tools/list", 2, token, session)
-    return status, sorted(t["name"] for t in body.get("result", {}).get("tools", []))
+    return status, body.get("result", {}).get("tools", [])
 
 
 def invoke(token, session, target, args):
@@ -242,6 +269,85 @@ def digests(rows):
     return [hashlib.sha256(raw).hexdigest() for raw in rows]
 
 
+def qualify_read_failure_boundary(op, token, session, continuation, expected_page):
+    def request():
+        return invoke(token, session, op.label, continuation)
+
+    def coarse_tool_refusal(response):
+        status, body = response
+        result = body.get("result", {})
+        return (status == 200 and "error" not in body and result.get("isError") is True
+                and result.get("content") == [{"type": "text", "text": "scope_or_evidence_refused"}]
+                and not result.get("structuredContent") and "fixture_owner_detail" not in json.dumps(body))
+
+    calls, reads = op.calls, op.reads
+    with mock.patch.object(op, "authorized_source", side_effect=RuntimeError("fixture_owner_detail")) as lookup:
+        response = request()
+    refused = denied(response)
+    NEGATIVE_OBSERVATIONS[-1].update(
+        case="unexpected_owner_callback_failure",
+        upstream_call_delta=op.calls - calls, owner_callback_calls=lookup.call_count,
+        anchor_read_delta=op.reads - reads)
+    require("unexpected_owner_callback_exposes_only_coarse_refusal",
+            refused and coarse_tool_refusal(response) and op.calls == calls + 1
+            and lookup.call_count == 1 and op.reads == reads)
+
+    original = op.path.read_bytes()
+    original_anchor = op.owner.path.read_bytes()
+    original_publications = op.owner.calls
+    target = op.path.stat()
+    pread = journal.os.pread
+    read_snapshot = journal.read_snapshot
+    observed_events = []
+    initial_reads = 0
+    calls, grants, reads = op.calls, op.grant_checks, op.reads
+
+    def write_first_byte(value):
+        with op.path.open("r+b", buffering=0) as writer:
+            writer.write(value)
+            os.fsync(writer.fileno())
+
+    def rewrite_before_readback(fd, count, offset):
+        nonlocal initial_reads
+        file = os.fstat(fd)
+        if offset == 0 and (file.st_dev, file.st_ino) == (target.st_dev, target.st_ino):
+            initial_reads += 1
+            if initial_reads == 2:
+                # The first full prefix scan just verified the original bytes.
+                write_first_byte(bytes([original[0] ^ 1]))
+        return pread(fd, count, offset)
+
+    def observe_snapshot_check(*args, **kwargs):
+        try:
+            return read_snapshot(*args, **kwargs)
+        except ev.EventError as exc:
+            observed_events.append(str(exc))
+            raise
+
+    try:
+        with mock.patch.object(journal.os, "pread", side_effect=rewrite_before_readback):
+            with mock.patch.object(journal, "read_snapshot", side_effect=observe_snapshot_check):
+                response = request()
+        refused = denied(response)
+        NEGATIVE_OBSERVATIONS[-1].update(
+            case="committed_prefix_rewrite_between_reads",
+            upstream_call_delta=op.calls - calls, grant_check_delta=op.grant_checks - grants,
+            anchor_read_delta=op.reads - reads, zero_offset_reads=initial_reads,
+            snapshot_changed=observed_events == ["snapshot_changed"])
+        require("rewrite_between_prefix_reads_returns_coarse_refusal",
+                refused and coarse_tool_refusal(response) and initial_reads == 2
+                and observed_events == ["snapshot_changed"] and op.calls == calls + 1
+                and op.grant_checks == grants + 1 and op.reads == reads + 1)
+    finally:
+        if initial_reads >= 2:
+            # Only the owned scratch probe performs this exact byte restoration.
+            write_first_byte(original[:1])
+
+    require("exact_byte_restoration_reopens_same_fixed_page",
+            op.path.read_bytes() == original and page(request()) == expected_page
+            and op.owner.path.read_bytes() == original_anchor and op.owner.calls == original_publications)
+
+
 def qualify(root):
     with contextlib.ExitStack() as stack:
         alpha = Operation(root, "alpha", "a", stack)
@@ -261,22 +367,8 @@ def qualify(root):
         subprocess.run([sys.executable, str(HERE.parent/"mcp-jwt-authz"/"make_issuer.py")],
                        check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (root/"jwks.json").chmod(0o644)
-        docker("run", "-d", "--pull", "never", "--name", CONTAINER, "--network", NETWORK,
-               "-p", "127.0.0.1:39200:39200",
-               "--mount", "type=bind,source="+str(conf)+",target=/config.yaml,readonly",
-               "--mount", "type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",
-               IMAGE, "-f", "/config.yaml")
         stack.callback(docker, "rm", "-f", CONTAINER, check=False)
-        for _ in range(40):
-            try:
-                urllib.request.urlopen("http://127.0.0.1:39200/mcp", timeout=1).close()
-                break
-            except urllib.error.HTTPError:
-                break
-            except (urllib.error.URLError, OSError):
-                time.sleep(.25)
-        else:
-            raise AssertionError("gateway_unavailable")
+        original_gateway = start_gateway(root)
 
         token = {label: (root/("token-"+label+".txt")).read_text()
                  for label in ("alpha","beta","revoked","wrong-audience","wrong-issuer","expired","forged")}
@@ -290,59 +382,186 @@ def qualify(root):
             status, body, session = initialize(token[label])
             require(label+"_jwt_initialize", status == 200 and "result" in body)
             sessions[label] = session
-            status, names = discover(token[label], session)
+            status, tools = discover(token[label], session)
             expected = [] if label == "revoked" else [label+"_timeline"]
-            require(label+"_isolated_discovery", status == 200 and names == expected)
+            require(label+"_isolated_discovery",
+                    status == 200 and sorted(tool["name"] for tool in tools) == expected)
+            if tools:
+                require(label+"_advertises_exact_foundry_schema",
+                        tools[0]["inputSchema"] == timeline.INPUT_SCHEMA)
 
-        a, b = {"operation_id":alpha.operation}, {"operation_id":beta.operation}
-        first = page(invoke(token["alpha"], sessions["alpha"], "alpha", {**a,"limit":1}))
+        status, body, alpha_second_session = initialize(token["alpha"])
+        require("same_principal_independent_client_session",
+                status == 200 and "result" in body and bool(alpha_second_session)
+                and alpha_second_session != sessions["alpha"])
+        first = page(invoke(token["alpha"], sessions["alpha"], "alpha", {"limit": 1}))
         require("alpha_exact_first_page", [r["event_sha256"] for r in first["records"]] == digests(alpha.rows[:1])
                 and first["has_more"])
-        other = page(invoke(token["beta"], sessions["beta"], "beta", b))
+        other = page(invoke(token["beta"], sessions["beta"], "beta", {}))
         require("beta_exact_distinct_history", [r["event_sha256"] for r in other["records"]] == digests(beta.rows[:1]))
-        alpha.append(2)
-        rest = page(invoke(token["alpha"], sessions["alpha"], "alpha",
-                           {**a,"after":first["next_cursor"],"through":first["snapshot_cursor"]}))
+        def verify_before_publish(expected, desired):
+            staged = page(invoke(token["alpha"], alpha_second_session, "alpha", {}))
+            require("staged_batch_invisible_before_owner_cas",
+                    staged["snapshot_cursor"] == expected["cursor"]
+                    and [r["event_sha256"] for r in staged["records"]] == digests(alpha.rows[:2])
+                    and alpha.path.stat().st_size == desired["cursor"]["size_bytes"]
+                    and desired["cursor"]["records"] == expected["cursor"]["records"] + 2)
+
+        calls = alpha.owner.calls
+        alpha.before_publish = verify_before_publish
+        try:
+            batch = alpha.append_batch(2, 3)
+        finally:
+            alpha.before_publish = None
+        require("two_arrivals_publish_one_exact_owner_snapshot",
+                alpha.owner.calls == calls + 1 and len(batch["arrivals"]) == 2
+                and batch["anchor"] == alpha.owner.read(an.scope_for([alpha.context])))
+        fresh = page(invoke(token["alpha"], alpha_second_session, "alpha", {}))
+        require("fresh_snapshot_contains_full_committed_batch",
+                fresh["snapshot_cursor"] == batch["anchor"]["cursor"]
+                and [r["event_sha256"] for r in fresh["records"]] == digests(alpha.rows[:4]))
+        continuation = {"after": first["next_cursor"], "through": first["snapshot_cursor"]}
+        rest = page(invoke(token["alpha"], sessions["alpha"], "alpha", continuation))
         require("fixed_snapshot_while_writer_advances", [r["event_sha256"] for r in rest["records"]] == digests(alpha.rows[1:2])
                 and not rest["has_more"])
+        require("second_client_same_fixed_prefix",
+                page(invoke(token["alpha"], alpha_second_session, "alpha", continuation)) == rest)
         alpha.owner.mode = "before"
         try:
-            alpha.append(3)
+            alpha.append(4)
             raise AssertionError("fixture_uncommitted_suffix_missing")
         except ev.EventError:
             pass
         alpha.owner.mode = "normal"
-        before = [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)]
-        current = page(invoke(token["alpha"], sessions["alpha"], "alpha", a))
-        require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:3])
+        before = [(op.path.read_bytes(), op.owner.path.read_bytes(), op.owner.calls)
+                  for op in (alpha, beta)]
+        current = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
+        require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:4])
                 and alpha.path.stat().st_size > current["snapshot_cursor"]["size_bytes"])
         require("historical_not_authority_or_liveness", current["observation"] == "HISTORICAL_CUSTODY_ONLY"
                 and all(current[k] is False for k in ("origin_attested","effects_verified","admission_inferred","retry_authorized"))
                 and "heartbeat_freshness" not in current and "event_b64" not in json.dumps(current)
                 and "grant_sha256" not in json.dumps(current))
-        for name, subject, session_owner, target, args in (
-            ("alpha_cross_target_denied","alpha","alpha","beta",b),
-            ("beta_cross_target_denied","beta","beta","alpha",a),
-            ("revoked_direct_denied","revoked","revoked","alpha",a),
-            ("revoked_existing_session_denied","revoked","alpha","alpha",a),
+        for name, subject, session_owner, target in (
+            ("alpha_cross_target_denied", "alpha", "alpha", "beta"),
+            ("beta_cross_target_denied", "beta", "beta", "alpha"),
+            ("revoked_direct_denied", "revoked", "revoked", "alpha"),
+            ("revoked_existing_session_denied", "revoked", "alpha", "alpha"),
         ):
-            calls = (alpha.calls,beta.calls)
-            refusal = denied(invoke(token[subject],sessions[session_owner],target,args))
+            calls = (alpha.calls, beta.calls)
+            refusal = denied(invoke(token[subject], sessions[session_owner], target, {}))
             NEGATIVE_OBSERVATIONS[-1].update(
                 case=name, upstream_call_delta=[alpha.calls-calls[0],beta.calls-calls[1]])
             require(name, refusal and calls == (alpha.calls,beta.calls))
         require("cross_target_never_reaches_upstream", all(
             item["upstream_call_delta"] == [0,0] for item in NEGATIVE_OBSERVATIONS))
-        reads = alpha.reads
-        require("foreign_operation_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",b)))
-        require("caller_path_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"path":"fixture-forbidden"})))
-        require("scope_refusal_precedes_anchor_read", alpha.reads == reads)
-        bad = {**first["next_cursor"],"journal_id":"f"*32}
-        require("foreign_cursor_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"after":bad})))
-        again = page(invoke(token["alpha"],sessions["alpha"],"alpha",a))
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        for name, args in (
+            ("operation_selector_denied", {"operation_id": beta.context["operation_id"]}),
+            ("caller_path_denied", {"path": "fixture-forbidden"}),
+            ("continuation_without_snapshot_denied", {"after": first["next_cursor"]}),
+        ):
+            require(name, denied(invoke(token["alpha"], sessions["alpha"], "alpha", args)))
+        require("invalid_arguments_precede_grant_and_anchor_read",
+                (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+        bad = {**first["next_cursor"], "journal_id": "f" * 32}
+        require("foreign_cursor_denied", denied(invoke(token["alpha"], sessions["alpha"], "alpha",
+                                                       {**continuation, "after": bad})))
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        calls = alpha.calls
+        alpha.observe_grant.clear()
+        refusal = denied(invoke(token["alpha"], alpha_second_session, "alpha", continuation))
+        NEGATIVE_OBSERVATIONS[-1].update(
+            case="owner_grant_revoked_after_page", upstream_call_delta=[alpha.calls - calls, 0],
+            grant_check_delta=alpha.grant_checks - grant_checks, anchor_read_delta=alpha.reads - reads)
+        require("owner_grant_revoked_on_existing_session_without_anchor_read",
+                refusal and alpha.calls == calls + 1 and alpha.grant_checks == grant_checks + 1
+                and alpha.reads == reads
+                and NEGATIVE_OBSERVATIONS[-1]["tool_error"])
+        alpha.observe_grant.set()
+        again = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("refusal_does_not_poison_history", again == current)
-        require("read_does_not_write_journal_or_publish", before == [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)])
-        return {"upstream_calls":[alpha.calls,beta.calls],"anchor_reads":[alpha.reads,beta.reads]}
+        qualify_read_failure_boundary(alpha, token["alpha"], sessions["alpha"], continuation, rest)
+
+        calls = (alpha.calls, beta.calls)
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        docker("rm", "-f", CONTAINER)
+        require("old_gateway_container_retired", bool(original_gateway)
+                and docker("inspect", original_gateway, check=False).returncode != 0)
+        try:
+            invoke(token["alpha"], sessions["alpha"], "alpha", continuation)
+        except urllib.error.URLError as exc:
+            refused_connection = isinstance(exc.reason, ConnectionRefusedError)
+        else:
+            refused_connection = False
+        NEGATIVE_OBSERVATIONS.append({
+            "case": "old_gateway_transport_unavailable",
+            "classification": "transport_connection_refused" if refused_connection else "unexpected_response",
+            "http_status": None,
+            "upstream_call_delta": [alpha.calls - calls[0], beta.calls - calls[1]],
+            "grant_check_delta": alpha.grant_checks - grant_checks,
+            "anchor_read_delta": alpha.reads - reads,
+        })
+        require("old_transport_failure_has_no_grant_or_anchor_read",
+                refused_connection and (alpha.calls, beta.calls) == calls
+                and (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+
+        replacement_gateway = start_gateway(root)
+        require("replacement_uses_new_container", bool(replacement_gateway)
+                and replacement_gateway != original_gateway)
+        refusal = denied(invoke(None, sessions["alpha"], "alpha", continuation))
+        unauthenticated = NEGATIVE_OBSERVATIONS[-1]
+        unauthenticated.update(case="old_session_without_jwt_on_replacement",
+                               upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                               grant_check_delta=alpha.grant_checks - grant_checks,
+                               anchor_read_delta=alpha.reads - reads)
+        require("old_session_id_without_jwt_refused_before_owner_check",
+                refusal and unauthenticated["http_status"] in (401, 403)
+                and (alpha.calls, beta.calls) == calls
+                and (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+
+        # This pinned gateway can accept an old session identifier with a valid
+        # JWT. Prove the request still makes a new owner access decision.
+        reused = invoke(token["alpha"], sessions["alpha"], "alpha", continuation)
+        reuse_observation = {
+            "http_status": reused[0],
+            "upstream_call_delta": [alpha.calls - calls[0], beta.calls - calls[1]],
+            "grant_check_delta": alpha.grant_checks - grant_checks,
+            "anchor_read_delta": alpha.reads - reads,
+        }
+        require("authorized_old_session_id_reuse_checks_current_owner_grant",
+                page(reused) == rest and reuse_observation["upstream_call_delta"] == [1, 0]
+                and reuse_observation["grant_check_delta"] == 1 and reuse_observation["anchor_read_delta"] == 1)
+        status, body, reopened = initialize(token["alpha"])
+        require("fresh_session_after_replacement", status == 200 and "result" in body
+                and bool(reopened) and reopened not in (sessions["alpha"], alpha_second_session))
+        status, tools = discover(token["alpha"], reopened)
+        require("replacement_discovery_keeps_scope", status == 200 and len(tools) == 1
+                and tools[0]["name"] == "alpha_timeline" and tools[0]["inputSchema"] == timeline.INPUT_SCHEMA)
+        require("replacement_reopens_exact_committed_history",
+                page(invoke(token["alpha"], reopened, "alpha", {})) == current)
+        require("replacement_reads_previous_fixed_snapshot",
+                page(invoke(token["alpha"], reopened, "alpha", continuation)) == rest)
+
+        alpha.observe_grant.clear()
+        for label, session in (("fresh", reopened), ("reused", sessions["alpha"])):
+            reads, grant_checks = alpha.reads, alpha.grant_checks
+            calls = (alpha.calls, beta.calls)
+            refusal = denied(invoke(token["alpha"], session, "alpha", continuation))
+            denied_by_owner = NEGATIVE_OBSERVATIONS[-1]
+            denied_by_owner.update(case=label+"_session_owner_grant_revoked_after_replacement",
+                                   upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                                   grant_check_delta=alpha.grant_checks - grant_checks,
+                                   anchor_read_delta=alpha.reads - reads)
+            require(label+"_session_rechecks_revoked_owner_grant_before_anchor_read",
+                    refusal and denied_by_owner["tool_error"] and alpha.calls == calls[0] + 1
+                    and beta.calls == calls[1] and alpha.grant_checks == grant_checks + 1 and alpha.reads == reads)
+        require("read_does_not_write_journal_or_publish",
+                before == [(op.path.read_bytes(), op.owner.path.read_bytes(), op.owner.calls)
+                           for op in (alpha, beta)])
+        return {"upstream_calls": [alpha.calls, beta.calls], "anchor_reads": [alpha.reads, beta.reads],
+                "owner_grant_checks": [alpha.grant_checks, beta.grant_checks],
+                "authorized_session_id_reuse": reuse_observation}
 
 
 def main():
@@ -353,13 +572,18 @@ def main():
     out = args.out.resolve()
     foundry = args.foundry.resolve()
     sys.path[:0] = [str(foundry/"tools"),str(foundry/"tests")]
-    global an, ev, FixtureAuthority
+    global an, ev, journal, timeline, FixtureAuthority
     import foundry_operation_anchor as an
     import foundry_operation_events as ev
+    import foundry_operation_journal as journal
+    import foundry_operation_timeline_tool as timeline
     from test_foundry_operation_anchor import FixtureAuthority
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
               "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
-              "limitations":["generated principals and local file authority fixture",
+              "foundry_timeline_handler_sha256": hashlib.sha256(pathlib.Path(timeline.__file__).read_bytes()).hexdigest(),
+              "foundry_anchor_sha256": hashlib.sha256(pathlib.Path(an.__file__).read_bytes()).hexdigest(),
+              "foundry_journal_sha256": hashlib.sha256(pathlib.Path(journal.__file__).read_bytes()).hexdigest(),
+              "limitations":["generated principals, fixture owner grant and local file authority",
                              "actual gateway routing and static JWT/CEL only",
                              "no real workset, native effect, production authorization or external client tenant"]}
     previous = pathlib.Path.cwd()
