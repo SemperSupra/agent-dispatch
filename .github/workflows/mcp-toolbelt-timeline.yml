@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: SemperSupra/truenas-app-foundry
-          ref: 1e47cc2cd067faf219802c7cf97b851cb5909e54
+          ref: e1fa77ef7d0e233996a64d351b7caf0329df3d05
           path: foundry
           persist-credentials: false
       - name: Verify exact candidate, fixture and public handler source
@@ -29,10 +29,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C foundry rev-parse HEAD)" = 1e47cc2cd067faf219802c7cf97b851cb5909e54
+          test "$(git -C foundry rev-parse HEAD)" = e1fa77ef7d0e233996a64d351b7caf0329df3d05
           test "$(git hash-object foundry/tools/foundry_operation_anchor.py)" = da5ee3701ab74e2399aef997d29b8f9b8b4f7b42
-          test "$(git hash-object foundry/tools/foundry_operation_journal.py)" = a7dc0fbfca4ece84c5898b474145d97d8883f4a6
-          test "$(git hash-object foundry/tools/foundry_operation_timeline_tool.py)" = ed5c7b18bda48865ee3f9364e105000830746c10
+          test "$(git hash-object foundry/tools/foundry_operation_journal.py)" = d39785ec16f2a67cf31e17885482849b919acca6
+          test "$(git hash-object foundry/tools/foundry_operation_timeline_tool.py)" = 563687d1a885de9d7747d8c2b1f0cbd59fc1c68d
           test "$(git hash-object experiments/mcp-jwt-authz/fixture.py)" = 3e3dddfc86dd77d9b52d90df14f585090793e200
           test "$(git hash-object experiments/mcp-jwt-authz/make_issuer.py)" = e902befc818b583f336d09d0915c907678d27816
           python3 -m py_compile experiments/mcp-toolbelt-timeline/qualify.py

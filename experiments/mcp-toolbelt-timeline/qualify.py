@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mcp-jwt-authz"))
@@ -268,6 +269,85 @@ def digests(rows):
     return [hashlib.sha256(raw).hexdigest() for raw in rows]
 
 
+def qualify_read_failure_boundary(op, token, session, continuation, expected_page):
+    def request():
+        return invoke(token, session, op.label, continuation)
+
+    def coarse_tool_refusal(response):
+        status, body = response
+        result = body.get("result", {})
+        return (status == 200 and "error" not in body and result.get("isError") is True
+                and result.get("content") == [{"type": "text", "text": "scope_or_evidence_refused"}]
+                and not result.get("structuredContent") and "fixture_owner_detail" not in json.dumps(body))
+
+    calls, reads = op.calls, op.reads
+    with mock.patch.object(op, "authorized_source", side_effect=RuntimeError("fixture_owner_detail")) as lookup:
+        response = request()
+    refused = denied(response)
+    NEGATIVE_OBSERVATIONS[-1].update(
+        case="unexpected_owner_callback_failure",
+        upstream_call_delta=op.calls - calls, owner_callback_calls=lookup.call_count,
+        anchor_read_delta=op.reads - reads)
+    require("unexpected_owner_callback_exposes_only_coarse_refusal",
+            refused and coarse_tool_refusal(response) and op.calls == calls + 1
+            and lookup.call_count == 1 and op.reads == reads)
+
+    original = op.path.read_bytes()
+    original_anchor = op.owner.path.read_bytes()
+    original_publications = op.owner.calls
+    target = op.path.stat()
+    pread = journal.os.pread
+    read_snapshot = journal.read_snapshot
+    observed_events = []
+    initial_reads = 0
+    calls, grants, reads = op.calls, op.grant_checks, op.reads
+
+    def write_first_byte(value):
+        with op.path.open("r+b", buffering=0) as writer:
+            writer.write(value)
+            os.fsync(writer.fileno())
+
+    def rewrite_before_readback(fd, count, offset):
+        nonlocal initial_reads
+        file = os.fstat(fd)
+        if offset == 0 and (file.st_dev, file.st_ino) == (target.st_dev, target.st_ino):
+            initial_reads += 1
+            if initial_reads == 2:
+                # The first full prefix scan just verified the original bytes.
+                write_first_byte(bytes([original[0] ^ 1]))
+        return pread(fd, count, offset)
+
+    def observe_snapshot_check(*args, **kwargs):
+        try:
+            return read_snapshot(*args, **kwargs)
+        except ev.EventError as exc:
+            observed_events.append(str(exc))
+            raise
+
+    try:
+        with mock.patch.object(journal.os, "pread", side_effect=rewrite_before_readback):
+            with mock.patch.object(journal, "read_snapshot", side_effect=observe_snapshot_check):
+                response = request()
+        refused = denied(response)
+        NEGATIVE_OBSERVATIONS[-1].update(
+            case="committed_prefix_rewrite_between_reads",
+            upstream_call_delta=op.calls - calls, grant_check_delta=op.grant_checks - grants,
+            anchor_read_delta=op.reads - reads, zero_offset_reads=initial_reads,
+            snapshot_changed=observed_events == ["snapshot_changed"])
+        require("rewrite_between_prefix_reads_returns_coarse_refusal",
+                refused and coarse_tool_refusal(response) and initial_reads == 2
+                and observed_events == ["snapshot_changed"] and op.calls == calls + 1
+                and op.grant_checks == grants + 1 and op.reads == reads + 1)
+    finally:
+        if initial_reads >= 2:
+            # Only the owned scratch probe performs this exact byte restoration.
+            write_first_byte(original[:1])
+
+    require("exact_byte_restoration_reopens_same_fixed_page",
+            op.path.read_bytes() == original and page(request()) == expected_page
+            and op.owner.path.read_bytes() == original_anchor and op.owner.calls == original_publications)
+
+
 def qualify(root):
     with contextlib.ExitStack() as stack:
         alpha = Operation(root, "alpha", "a", stack)
@@ -401,6 +481,7 @@ def qualify(root):
         alpha.observe_grant.set()
         again = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("refusal_does_not_poison_history", again == current)
+        qualify_read_failure_boundary(alpha, token["alpha"], sessions["alpha"], continuation, rest)
 
         calls = (alpha.calls, beta.calls)
         reads, grant_checks = alpha.reads, alpha.grant_checks
@@ -491,15 +572,17 @@ def main():
     out = args.out.resolve()
     foundry = args.foundry.resolve()
     sys.path[:0] = [str(foundry/"tools"),str(foundry/"tests")]
-    global an, ev, timeline, FixtureAuthority
+    global an, ev, journal, timeline, FixtureAuthority
     import foundry_operation_anchor as an
     import foundry_operation_events as ev
+    import foundry_operation_journal as journal
     import foundry_operation_timeline_tool as timeline
     from test_foundry_operation_anchor import FixtureAuthority
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
               "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
               "foundry_timeline_handler_sha256": hashlib.sha256(pathlib.Path(timeline.__file__).read_bytes()).hexdigest(),
               "foundry_anchor_sha256": hashlib.sha256(pathlib.Path(an.__file__).read_bytes()).hexdigest(),
+              "foundry_journal_sha256": hashlib.sha256(pathlib.Path(journal.__file__).read_bytes()).hexdigest(),
               "limitations":["generated principals, fixture owner grant and local file authority",
                              "actual gateway routing and static JWT/CEL only",
                              "no real workset, native effect, production authorization or external client tenant"]}
