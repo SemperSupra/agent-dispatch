@@ -1,0 +1,61 @@
+name: Governed public TrueNAS stock T5
+run-name: TrueNAS stock T5 ${{ inputs.mode }} ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run the lightweight reservation canary
+        required: true
+        type: choice
+        options: [canary]
+      source_sha:
+        description: Reviewed commit behind the protected executor tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  reserve:
+    if: inputs.mode == 'canary' && github.repository == 'SemperSupra/agent-dispatch' && github.actor_id == '324390518' && github.ref_type == 'tag' && github.run_attempt == 1 && github.sha == inputs.source_sha && github.workflow_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the stock T5 reservation gate
+        working-directory: tools/truenas-stock-t5-gate
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: go build -trimpath -o "$RUNNER_TEMP/truenas-stock-t5-gate" .
+      - name: Verify the exact protected source and consume the one-use reservation
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          MODE: ${{ inputs.mode }}
+          # Bind from the owner-reviewed native ruleset before tagging this
+          # executor. Keep policy metadata out of workflow_dispatch inputs.
+          REVIEWED_RULESET_ID: '29359575'
+          REVIEWED_RULESET_UPDATED_AT: '2026-12-12T11:06:06.472Z'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          "$RUNNER_TEMP/truenas-stock-t5-gate" --source-sha "$SOURCE_SHA" \
+            --mode "$MODE" | tee "$RUNNER_TEMP/t5-reservation.json"
+      - name: Retain the native reservation receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-stock-t5-reservation
+          path: ${{ runner.temp }}/t5-reservation.json
+          if-no-files-found: error
+          retention-days: 7

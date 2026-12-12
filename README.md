@@ -17,6 +17,20 @@ The real repository and starting branch are supplied through secret-backed polic
 
 The public control plane does not poll long-running sessions and does not expose private result metadata.
 
+## Public reservation canary
+
+The [stock T5 reservation workflow](.github/workflows/truenas-stock-t5-governed.yml)
+exercises a one-use GitHub Actions claim on a standard public hosted runner.
+It accepts the first attempt from the admitted App on a reviewed
+`ad-rdte-stock-t5-v<major>.<minor>.<patch>` tag and checks the exact source SHA
+and active tag ruleset before creating a single immutable claim ref.
+
+Use the admitted controller to dispatch with mode `canary`. Recover the exact
+native run, its claim ref and the `truenas-stock-t5-reservation` artifact to
+verify the result. If the dispatch response is lost, read back the run and
+the claim before making another authority decision. The public workflow has
+one reservation job and does not boot a guest.
+
 ## Task contract
 
 Tasks should be bounded and independently verifiable. Prefer:
