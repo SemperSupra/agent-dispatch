@@ -40,8 +40,9 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -race -count=2 ./...
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -trimpath -o /tmp/rdte-nodectl .
 
 ./rdte-nodectl describe
+# Set COORDINATOR_SOURCE_ISSUE to the positive issue number from the operator record.
 # GET-only commands; use exact plan JSON prepared locally:
-./rdte-nodectl start --plan claim.json
+./rdte-nodectl start --plan unused-claim.json --coordinator-source-issue "$COORDINATOR_SOURCE_ISSUE"
 ./rdte-nodectl status --plan claim.json --run-id 48793815879
 ./rdte-nodectl watch --plan claim.json --run-id 48793815879 --count 6 --every-seconds 10
 ./rdte-nodectl evidence --plan claim.json --run-id 48793815879
