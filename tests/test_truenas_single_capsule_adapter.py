@@ -84,6 +84,19 @@ class SingleCapsuleEquivalenceTests(unittest.TestCase):
                     with self.assertRaisesRegex(session.SessionError,"changed after lowering validation"):
                         adapter.lower_single(path,TARGETS,PROVIDERS)
 
+    def test_validator_receives_exact_owned_snapshot(self):
+        registry=json.loads(PROVIDERS.read_text())
+        provider_copy=self.write(registry)
+        original=adapter.validate_manifest
+        def observed(manifest_path,targets_path,provider_path):
+            self.assertNotEqual(provider_path,provider_copy)
+            self.assertEqual(provider_path.read_bytes(),provider_copy.read_bytes())
+            self.assertEqual(provider_path.stat().st_mode & 0o777,0o600)
+            return original(manifest_path,targets_path,provider_path)
+        with mock.patch.object(adapter,"validate_manifest",side_effect=observed):
+            lowered=adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+        self.assertEqual(lowered["existing_selector"],"litellm")
+
     def test_provider_change_after_validation_refused(self):
         registry=json.loads(PROVIDERS.read_text())
         provider_copy=self.write(registry)
