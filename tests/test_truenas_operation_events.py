@@ -57,14 +57,16 @@ class LifecycleEventTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 EventPolicy(heartbeat_seconds=value)
         for kwargs in ({"event_verbosity":"disabled"}, {"log_level":"trace-all"},
-                       {"heartbeat_verbosity":"disabled"}):
+                       {"heartbeat_verbosity":"disabled"}, {"event_min_interval_seconds": -1},
+                       {"log_min_interval_seconds": 301}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 EventPolicy(**kwargs)
         stream, path = self.events()
         stream.update_policy(EventPolicy(event_verbosity="minimal", heartbeat_seconds=1))
         stream.emit("debug.excluded", "execution", mandatory=False)
         stream.heartbeat("c1", 3)
-        self.assertEqual(len(path.read_text().splitlines()), 1)
+        self.assertEqual(len(path.read_text().splitlines()), 2)
+        self.assertEqual(json.loads(path.read_text().splitlines()[0])["event"], "telemetry.policy_changed")
         with self.assertRaises(ValueError):
             stream.emit("provider.debug", "execution", diagnostic="token=secret/value")
         self.assertNotIn("secret", path.read_text())
@@ -84,6 +86,29 @@ class LifecycleEventTests(unittest.TestCase):
         self.assertEqual(cp.returncode, 0)
         self.assertGreaterEqual(len(seen), 2)
         self.assertGreater(seen[1], seen[0])
+
+
+    def test_event_and_log_frequency_controls_do_not_suppress_safety_events(self):
+        import contextlib
+        import io
+        stream, path = self.events(EventPolicy(event_verbosity="verbose", log_level="info",
+                  event_min_interval_seconds=300, log_min_interval_seconds=300))
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            stream.emit("debug.first", "observation", mandatory=False)
+            stream.emit("debug.throttled", "observation", mandatory=False)
+            stream.emit("dispatch.mandatory", "dispatch")
+            stream.emit("reconciliation.failed", "reconciliation", status="UNCERTAIN")
+            stream.heartbeat("capsule", 5)
+            stream.emit("reconciliation.session_classified", "reconciliation", status="FAILED")
+        events = [json.loads(v) for v in path.read_text().splitlines()]
+        self.assertEqual([x["event"] for x in events], [
+            "debug.first", "dispatch.mandatory", "reconciliation.failed",
+            "execution.heartbeat", "reconciliation.session_classified"])
+        self.assertEqual(events[-1]["optional_events_suppressed"], 1)
+        logs = diagnostics.getvalue().splitlines()
+        self.assertEqual([json.loads(v)["event"] for v in logs],
+                         ["debug.first", "reconciliation.failed", "reconciliation.session_classified"])
 
 
 if __name__ == "__main__":

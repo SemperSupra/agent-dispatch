@@ -283,6 +283,7 @@ def run_session(
     capsule_gate=None,
     event_policy: EventPolicy | None = None,
     correlation: Correlation | None = None,
+    final_receipt_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     validated = validate_manifest(manifest_path, targets_path, providers_path)
     manifest = load_json(manifest_path)
@@ -305,9 +306,11 @@ def run_session(
         stop_reason: str | None = None
         stop_classification: str | None = None
 
+        events.emit("telemetry.policy_effective", "observation")
         events.emit("execution.session_started", "execution", status="RUNNING")
         for capsule in ordered:
             events.emit("dispatch.capsule_selected", "dispatch", capsule_id=capsule["id"])
+            events.emit("dispatch.capsule_prepared", "dispatch", capsule_id=capsule["id"], mandatory=False)
             provider = providers[capsule["provider"]]
             receipt_path = out_dir / f"{capsule['id']}.json"
 
@@ -357,12 +360,19 @@ def run_session(
                     executor, capsule, provider, validated["manifest_sha256"], context, receipt_path,
                 )
             receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            events.emit("observation.receipt_recorded", "observation", capsule_id=capsule["id"])
             outcome = validate_capsule_receipt(
                 receipt, capsule, provider, validated["manifest_sha256"]
             )
             receipts.append(receipt)
             outcomes[capsule["id"]] = outcome
             events.emit("reconciliation.capsule_classified", "reconciliation", capsule_id=capsule["id"], status=outcome.verdict)
+            if outcome.cleanup_required:
+                # The receipt is provider-reported; this event is NOT independent
+                # teardown verification or release/host acceptance.
+                events.emit("retirement.cleanup_report_observed", "retirement",
+                            capsule_id=capsule["id"],
+                            status="REPORTED" if outcome.cleanup_satisfied else "NOT_PROVEN")
             decision = decide_after_capsule(outcome)
             if not decision.continue_mutation:
                 stop_reason = decision.reason
@@ -375,7 +385,7 @@ def run_session(
         ]
         classification = stop_classification or finalize_session(executed_outcomes)
         events.emit("reconciliation.session_classified", "reconciliation", status=classification)
-        return {
+        result = {
             "schema": SESSION_SCHEMA,
             "session_id": validated["session_id"],
             "version": validated["version"],
@@ -385,6 +395,16 @@ def run_session(
             "capsules": receipts,
             "product_acceptance_inferred": False,
         }
+        if final_receipt_path is not None:
+            # Distinguish an in-memory classification from a committed CLI
+            # receipt. An O&M event is not product acceptance or an effect proof.
+            with final_receipt_path.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            events.emit("reconciliation.session_receipt_committed", "reconciliation",
+                        status=classification)
+        return result
     except BaseException:
         # Preserve the first failure. Never infer completion from an event.
         try:
@@ -409,6 +429,8 @@ def main() -> int:
     p.add_argument("--log-level", choices=("quiet", "error", "info", "debug"), default="error")
     p.add_argument("--heartbeat-verbosity", choices=("minimal", "normal", "verbose"), default="normal")
     p.add_argument("--heartbeat-seconds", type=float, default=30.0)
+    p.add_argument("--event-min-interval-seconds", type=float, default=0.0)
+    p.add_argument("--log-min-interval-seconds", type=float, default=0.0)
     p.add_argument("--trace-id")
     p.add_argument("--work-id")
     p.add_argument("--delegation-id")
@@ -418,12 +440,12 @@ def main() -> int:
     try:
         if a.out.exists() or a.out.is_symlink():
             raise SessionError("session receipt already exists; refusing replay")
-        policy = EventPolicy(a.event_verbosity, a.log_level, a.heartbeat_verbosity, a.heartbeat_seconds)
+        policy = EventPolicy(a.event_verbosity, a.log_level, a.heartbeat_verbosity,
+                             a.heartbeat_seconds, a.event_min_interval_seconds,
+                             a.log_min_interval_seconds)
         correlation = Correlation(a.trace_id, a.work_id, a.delegation_id, a.assignment_id, a.attempt_id)
         result = run_session(a.manifest, a.targets, a.providers, a.executor, a.context, a.out_dir,
-                             event_policy=policy, correlation=correlation)
-        with a.out.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+                             event_policy=policy, correlation=correlation, final_receipt_path=a.out)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (SessionError, OSError, ValueError) as exc:

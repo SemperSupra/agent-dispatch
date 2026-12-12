@@ -249,10 +249,11 @@ class SessionRunnerTests(unittest.TestCase):
         events_file = root / "receipts" / "events.ndjson"
         rows = [json.loads(v) for v in events_file.read_text().splitlines()]
         self.assertEqual([x["event"] for x in rows], [
-            "execution.session_started", "dispatch.capsule_selected",
-            "execution.capsule_started", "reconciliation.capsule_classified",
-            "reconciliation.session_classified"])
-        self.assertEqual([x["sequence"] for x in rows], [1,2,3,4,5])
+            "telemetry.policy_effective", "execution.session_started",
+            "dispatch.capsule_selected", "execution.capsule_started",
+            "observation.receipt_recorded", "reconciliation.capsule_classified",
+            "retirement.cleanup_report_observed", "reconciliation.session_classified"])
+        self.assertEqual([x["sequence"] for x in rows], list(range(1,9)))
         self.assertEqual(rows[-1]["status"], "SESSION_CLEAN")
         self.assertTrue(all(x["correlation"]["trace_id"] == "r112-trace" for x in rows))
         self.assertTrue(all(x["correlation"]["assignment_id"] == "a.1" for x in rows))
@@ -275,6 +276,24 @@ class SessionRunnerTests(unittest.TestCase):
         self.assertEqual(rows[-1]["event"], "reconciliation.session_interrupted")
         self.assertEqual(rows[-1]["status"], "UNCERTAIN")
         self.assertFalse(rows[-1]["effect_proven"])
+
+
+    def test_final_receipt_commit_is_distinct_from_in_memory_classification(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        final = root / "final.json"
+        value = runner.run_session(
+            self.temp_json(doc), TARGETS, PROVIDERS, self.executor(),
+            self.temp_json({"first": {"verdict": "SUPPORTED"}}), root / "receipts",
+            final_receipt_path=final,
+        )
+        self.assertEqual(json.loads(final.read_text()), value)
+        rows = [json.loads(v) for v in (root / "receipts" / "events.ndjson").read_text().splitlines()]
+        self.assertEqual(rows[-2]["event"], "reconciliation.session_classified")
+        self.assertEqual(rows[-1]["event"], "reconciliation.session_receipt_committed")
+        self.assertFalse(rows[-1]["effect_proven"])
+        self.assertFalse(rows[-1]["admission_proven"])
 
 
 if __name__ == "__main__":

@@ -38,6 +38,8 @@ class EventPolicy:
     log_level: str = "error"
     heartbeat_verbosity: str = "normal"
     heartbeat_seconds: float = 30.0
+    event_min_interval_seconds: float = 0.0
+    log_min_interval_seconds: float = 0.0
 
     def __post_init__(self):
         if self.event_verbosity not in _DETAIL or self.log_level not in _LEVELS:
@@ -47,6 +49,10 @@ class EventPolicy:
         interval = self.heartbeat_seconds
         if isinstance(interval, bool) or not isinstance(interval, (float, int)) or not math.isfinite(interval) or not 1 <= interval <= 300:
             raise ValueError("telemetry heartbeat seconds must be within 1..300")
+        for value in (self.event_min_interval_seconds, self.log_min_interval_seconds):
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                    not math.isfinite(value) or not 0 <= value <= 300):
+                raise ValueError("telemetry sampling seconds must be within 0..300")
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,9 @@ class EventStream:
         self.correlation = (correlation or Correlation()).payload(session_id)
         self.started = time.monotonic()
         self.sequence = 0
+        self.next_optional = 0.0
+        self.next_log = 0.0
+        self.optional_suppressed = 0
         path = pathlib.Path(path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags, 0o600)
@@ -93,6 +102,7 @@ class EventStream:
         if not isinstance(policy, EventPolicy):
             raise ValueError("invalid telemetry policy")
         self.policy = policy
+        self.emit("telemetry.policy_changed", "observation")
 
     def emit(self, code: str, phase: str, *, capsule_id: str | None = None,
              status: str | None = None, mandatory: bool = True,
@@ -107,8 +117,12 @@ class EventStream:
             _identifier(status, "status")
         if diagnostic is not None:
             _identifier(diagnostic, "diagnostic")
-        if not mandatory and self.policy.event_verbosity == "minimal":
-            return
+        now = time.monotonic()
+        if not mandatory:
+            if self.policy.event_verbosity == "minimal" or now < self.next_optional:
+                self.optional_suppressed += 1
+                return
+            self.next_optional = now + self.policy.event_min_interval_seconds
         if elapsed_seconds is not None and (not isinstance(elapsed_seconds, (int, float))
                 or isinstance(elapsed_seconds, bool) or not math.isfinite(elapsed_seconds)
                 or elapsed_seconds < 0):
@@ -118,13 +132,24 @@ class EventStream:
             "schema": SCHEMA,
             "sequence": self.sequence,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-            "monotonic_elapsed_ms": int((time.monotonic() - self.started) * 1000),
+            "monotonic_elapsed_ms": int((now - self.started) * 1000),
             "event": code, "phase": phase, "kind": kind,
             "session_id": self.session_id,
             "manifest_sha256": self.manifest_sha256,
             "admission_proven": False, "effect_proven": False,
             "correlation": self.correlation,
         }
+        if code in ("telemetry.policy_effective", "telemetry.policy_changed"):
+            record["policy"] = {
+                "event_verbosity": self.policy.event_verbosity,
+                "log_level": self.policy.log_level,
+                "heartbeat_verbosity": self.policy.heartbeat_verbosity,
+                "heartbeat_seconds": self.policy.heartbeat_seconds,
+                "event_min_interval_seconds": self.policy.event_min_interval_seconds,
+                "log_min_interval_seconds": self.policy.log_min_interval_seconds,
+            }
+        if code == "reconciliation.session_classified":
+            record["optional_events_suppressed"] = self.optional_suppressed
         if capsule_id is not None:
             record["capsule_id"] = capsule_id
         if status is not None:
@@ -139,7 +164,10 @@ class EventStream:
         if mandatory and kind != "heartbeat":
             os.fsync(self.handle.fileno())
         level = "debug" if kind == "heartbeat" else ("error" if status in ("FAILED", "UNCERTAIN") else "info")
-        if _LEVELS[self.policy.log_level] >= _LEVELS[level]:
+        if _LEVELS[self.policy.log_level] >= _LEVELS[level] and (
+                level == "error" or now >= self.next_log):
+            if level != "error":
+                self.next_log = now + self.policy.log_min_interval_seconds
             print(json.dumps({"schema": SCHEMA, "sequence": self.sequence,
                               "event": code, "phase": phase,
                               "trace_id": self.correlation["trace_id"]},
