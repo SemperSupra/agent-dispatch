@@ -49,13 +49,15 @@ class Operation:
         owner.mkdir(mode=0o700)
         self.path = local/"journal.jsonl"
         self.owner = FixtureAuthority(owner/"anchor.json")
+        self.before_publish = None
         self.journal = stack.enter_context(an.AnchoredJournal.create(
-            self.path, [self.context], read=self.owner.read, publish=self.owner.publish))
+            self.path, [self.context], read=self.owner.read, publish=self.publish))
         self.rows = []
         e = ev.Emitter(self.context, {}, lambda s: self.rows.append(s.encode()))
         e.event("started", "runtime_realization")
         e.heartbeat("runtime_realization")
         e.event("progress", "runtime_realization", evidence_sha256="e"*64)
+        e.event("progress", "runtime_realization", evidence_sha256="f"*64)
         e.event("terminal", "runtime_realization", outcome="completed")
         self.calls = 0
         self.reads = 0
@@ -65,6 +67,14 @@ class Operation:
 
     def append(self, index):
         self.journal.ingest(self.rows[index], index, delivery="live")
+
+    def append_batch(self, *indices):
+        return self.journal.ingest_batch(tuple((self.rows[index], index, "live") for index in indices))
+
+    def publish(self, expected, desired):
+        if self.before_publish is not None:
+            self.before_publish(expected, desired)
+        return self.owner.publish(expected, desired)
 
     def read(self, scope):
         self.reads += 1
@@ -305,7 +315,27 @@ def qualify(root):
                 and first["has_more"])
         other = page(invoke(token["beta"], sessions["beta"], "beta", {}))
         require("beta_exact_distinct_history", [r["event_sha256"] for r in other["records"]] == digests(beta.rows[:1]))
-        alpha.append(2)
+        def verify_before_publish(expected, desired):
+            staged = page(invoke(token["alpha"], alpha_second_session, "alpha", {}))
+            require("staged_batch_invisible_before_owner_cas",
+                    staged["snapshot_cursor"] == expected["cursor"]
+                    and [r["event_sha256"] for r in staged["records"]] == digests(alpha.rows[:2])
+                    and alpha.path.stat().st_size == desired["cursor"]["size_bytes"]
+                    and desired["cursor"]["records"] == expected["cursor"]["records"] + 2)
+
+        calls = alpha.owner.calls
+        alpha.before_publish = verify_before_publish
+        try:
+            batch = alpha.append_batch(2, 3)
+        finally:
+            alpha.before_publish = None
+        require("two_arrivals_publish_one_exact_owner_snapshot",
+                alpha.owner.calls == calls + 1 and len(batch["arrivals"]) == 2
+                and batch["anchor"] == alpha.owner.read(an.scope_for([alpha.context])))
+        fresh = page(invoke(token["alpha"], alpha_second_session, "alpha", {}))
+        require("fresh_snapshot_contains_full_committed_batch",
+                fresh["snapshot_cursor"] == batch["anchor"]["cursor"]
+                and [r["event_sha256"] for r in fresh["records"]] == digests(alpha.rows[:4]))
         continuation = {"after": first["next_cursor"], "through": first["snapshot_cursor"]}
         rest = page(invoke(token["alpha"], sessions["alpha"], "alpha", continuation))
         require("fixed_snapshot_while_writer_advances", [r["event_sha256"] for r in rest["records"]] == digests(alpha.rows[1:2])
@@ -314,14 +344,14 @@ def qualify(root):
                 page(invoke(token["alpha"], alpha_second_session, "alpha", continuation)) == rest)
         alpha.owner.mode = "before"
         try:
-            alpha.append(3)
+            alpha.append(4)
             raise AssertionError("fixture_uncommitted_suffix_missing")
         except ev.EventError:
             pass
         alpha.owner.mode = "normal"
         before = [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)]
         current = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
-        require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:3])
+        require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:4])
                 and alpha.path.stat().st_size > current["snapshot_cursor"]["size_bytes"])
         require("historical_not_authority_or_liveness", current["observation"] == "HISTORICAL_CUSTODY_ONLY"
                 and all(current[k] is False for k in ("origin_attested","effects_verified","admission_inferred","retry_authorized"))
@@ -387,6 +417,7 @@ def main():
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
               "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
               "foundry_timeline_handler_sha256": hashlib.sha256(pathlib.Path(timeline.__file__).read_bytes()).hexdigest(),
+              "foundry_anchor_sha256": hashlib.sha256(pathlib.Path(an.__file__).read_bytes()).hexdigest(),
               "limitations":["generated principals, fixture owner grant and local file authority",
                              "actual gateway routing and static JWT/CEL only",
                              "no real workset, native effect, production authorization or external client tenant"]}
