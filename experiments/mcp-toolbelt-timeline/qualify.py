@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Public-safe M1 runtime qualification, not a production MCP or admission service.
 
-Reuse pinned Agentgateway, existing disposable issuer and the actual Foundry
-anchored reader. The two fixed upstreams own only generated operations. JWT/CEL
-policies are candidate-native; upstream operation scope and CAS are fixtures.
+Reuse pinned Agentgateway, the disposable issuer, and Foundry's read-only
+timeline handler. Each upstream owns one fixed generated operation. Gateway
+JWT/CEL policy is candidate-native. The owner access decision and CAS are
+fixtures.
 """
 import argparse
 import contextlib
@@ -25,8 +26,8 @@ sys.path.insert(0, str(HERE.parent / "mcp-jwt-authz"))
 import fixture as client
 
 IMAGE = "cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
-NETWORK = "m1-anchored-timeline-net"
-CONTAINER = "m1-anchored-timeline"
+NETWORK = "m1-foundry-handler-timeline-net"
+CONTAINER = "m1-foundry-handler-timeline"
 INIT = {"protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "generated-timeline-probe", "version": "1"}}
 CHECKS = []
@@ -43,7 +44,6 @@ class Operation:
         self.label = label
         self.context = {k: char*n for k,n in ev.IDENTITIES.items()}
         self.context.update(component="foundry", role="worker", parent_span_id=None)
-        self.operation = self.context["operation_id"]
         local, owner = root/label/"local", root/label/"owner"
         local.mkdir(parents=True, mode=0o700)
         owner.mkdir(mode=0o700)
@@ -59,6 +59,9 @@ class Operation:
         e.event("terminal", "runtime_realization", outcome="completed")
         self.calls = 0
         self.reads = 0
+        self.grant_checks = 0
+        self.observe_grant = threading.Event()
+        self.observe_grant.set()
 
     def append(self, index):
         self.journal.ingest(self.rows[index], index, delivery="live")
@@ -67,14 +70,15 @@ class Operation:
         self.reads += 1
         return self.owner.read(scope)
 
+    def authorized_source(self):
+        self.grant_checks += 1
+        if self.observe_grant.is_set():
+            return self.path, [self.context], self.read
+        return None
+
     def invoke(self, args):
         self.calls += 1
-        if (type(args) is not dict or set(args)-{"operation_id", "after", "through", "limit"}
-                or args.get("operation_id") != self.operation):
-            raise ev.EventError("operation_scope_refused")
-        return an.read_timeline(self.path, [self.context], read=self.read,
-                                after=args.get("after"), through=args.get("through"),
-                                limit=args.get("limit", 64))
+        return timeline.read_operation_timeline(args, authorized_source=self.authorized_source)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -113,13 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "tools/list":
                 result = {"tools": [{
                     "name": "timeline", "description": "Generated committed historical events only",
-                    "inputSchema": {"type": "object", "additionalProperties": False,
-                                    "required": ["operation_id"],
-                                    "properties": {"operation_id": {"type": "string",
-                                                   "pattern": "^[0-9a-f]{32}$"},
-                                                   "limit": {"type": "integer", "minimum": 1, "maximum": 128},
-                                                   "after": {"type": "object"},
-                                                   "through": {"type": "object"}}}}]}
+                    "inputSchema": timeline.INPUT_SCHEMA}]}
             elif method == "tools/call":
                 params = q.get("params", {})
                 if params.get("name") != "timeline":
@@ -188,7 +186,7 @@ def initialize(token):
 
 def discover(token, session):
     status, body, _ = client.call("tools/list", 2, token, session)
-    return status, sorted(t["name"] for t in body.get("result", {}).get("tools", []))
+    return status, body.get("result", {}).get("tools", [])
 
 
 def invoke(token, session, target, args):
@@ -290,21 +288,30 @@ def qualify(root):
             status, body, session = initialize(token[label])
             require(label+"_jwt_initialize", status == 200 and "result" in body)
             sessions[label] = session
-            status, names = discover(token[label], session)
+            status, tools = discover(token[label], session)
             expected = [] if label == "revoked" else [label+"_timeline"]
-            require(label+"_isolated_discovery", status == 200 and names == expected)
+            require(label+"_isolated_discovery",
+                    status == 200 and sorted(tool["name"] for tool in tools) == expected)
+            if tools:
+                require(label+"_advertises_exact_foundry_schema",
+                        tools[0]["inputSchema"] == timeline.INPUT_SCHEMA)
 
-        a, b = {"operation_id":alpha.operation}, {"operation_id":beta.operation}
-        first = page(invoke(token["alpha"], sessions["alpha"], "alpha", {**a,"limit":1}))
+        status, body, alpha_second_session = initialize(token["alpha"])
+        require("same_principal_independent_client_session",
+                status == 200 and "result" in body and bool(alpha_second_session)
+                and alpha_second_session != sessions["alpha"])
+        first = page(invoke(token["alpha"], sessions["alpha"], "alpha", {"limit": 1}))
         require("alpha_exact_first_page", [r["event_sha256"] for r in first["records"]] == digests(alpha.rows[:1])
                 and first["has_more"])
-        other = page(invoke(token["beta"], sessions["beta"], "beta", b))
+        other = page(invoke(token["beta"], sessions["beta"], "beta", {}))
         require("beta_exact_distinct_history", [r["event_sha256"] for r in other["records"]] == digests(beta.rows[:1]))
         alpha.append(2)
-        rest = page(invoke(token["alpha"], sessions["alpha"], "alpha",
-                           {**a,"after":first["next_cursor"],"through":first["snapshot_cursor"]}))
+        continuation = {"after": first["next_cursor"], "through": first["snapshot_cursor"]}
+        rest = page(invoke(token["alpha"], sessions["alpha"], "alpha", continuation))
         require("fixed_snapshot_while_writer_advances", [r["event_sha256"] for r in rest["records"]] == digests(alpha.rows[1:2])
                 and not rest["has_more"])
+        require("second_client_same_fixed_prefix",
+                page(invoke(token["alpha"], alpha_second_session, "alpha", continuation)) == rest)
         alpha.owner.mode = "before"
         try:
             alpha.append(3)
@@ -313,36 +320,55 @@ def qualify(root):
             pass
         alpha.owner.mode = "normal"
         before = [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)]
-        current = page(invoke(token["alpha"], sessions["alpha"], "alpha", a))
+        current = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:3])
                 and alpha.path.stat().st_size > current["snapshot_cursor"]["size_bytes"])
         require("historical_not_authority_or_liveness", current["observation"] == "HISTORICAL_CUSTODY_ONLY"
                 and all(current[k] is False for k in ("origin_attested","effects_verified","admission_inferred","retry_authorized"))
                 and "heartbeat_freshness" not in current and "event_b64" not in json.dumps(current)
                 and "grant_sha256" not in json.dumps(current))
-        for name, subject, session_owner, target, args in (
-            ("alpha_cross_target_denied","alpha","alpha","beta",b),
-            ("beta_cross_target_denied","beta","beta","alpha",a),
-            ("revoked_direct_denied","revoked","revoked","alpha",a),
-            ("revoked_existing_session_denied","revoked","alpha","alpha",a),
+        for name, subject, session_owner, target in (
+            ("alpha_cross_target_denied", "alpha", "alpha", "beta"),
+            ("beta_cross_target_denied", "beta", "beta", "alpha"),
+            ("revoked_direct_denied", "revoked", "revoked", "alpha"),
+            ("revoked_existing_session_denied", "revoked", "alpha", "alpha"),
         ):
-            calls = (alpha.calls,beta.calls)
-            refusal = denied(invoke(token[subject],sessions[session_owner],target,args))
+            calls = (alpha.calls, beta.calls)
+            refusal = denied(invoke(token[subject], sessions[session_owner], target, {}))
             NEGATIVE_OBSERVATIONS[-1].update(
                 case=name, upstream_call_delta=[alpha.calls-calls[0],beta.calls-calls[1]])
             require(name, refusal and calls == (alpha.calls,beta.calls))
         require("cross_target_never_reaches_upstream", all(
             item["upstream_call_delta"] == [0,0] for item in NEGATIVE_OBSERVATIONS))
-        reads = alpha.reads
-        require("foreign_operation_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",b)))
-        require("caller_path_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"path":"fixture-forbidden"})))
-        require("scope_refusal_precedes_anchor_read", alpha.reads == reads)
-        bad = {**first["next_cursor"],"journal_id":"f"*32}
-        require("foreign_cursor_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"after":bad})))
-        again = page(invoke(token["alpha"],sessions["alpha"],"alpha",a))
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        for name, args in (
+            ("operation_selector_denied", {"operation_id": beta.context["operation_id"]}),
+            ("caller_path_denied", {"path": "fixture-forbidden"}),
+            ("continuation_without_snapshot_denied", {"after": first["next_cursor"]}),
+        ):
+            require(name, denied(invoke(token["alpha"], sessions["alpha"], "alpha", args)))
+        require("invalid_arguments_precede_grant_and_anchor_read",
+                (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+        bad = {**first["next_cursor"], "journal_id": "f" * 32}
+        require("foreign_cursor_denied", denied(invoke(token["alpha"], sessions["alpha"], "alpha",
+                                                       {**continuation, "after": bad})))
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        calls = alpha.calls
+        alpha.observe_grant.clear()
+        refusal = denied(invoke(token["alpha"], alpha_second_session, "alpha", continuation))
+        NEGATIVE_OBSERVATIONS[-1].update(
+            case="owner_grant_revoked_after_page", upstream_call_delta=[alpha.calls - calls, 0],
+            grant_check_delta=alpha.grant_checks - grant_checks, anchor_read_delta=alpha.reads - reads)
+        require("owner_grant_revoked_on_existing_session_without_anchor_read",
+                refusal and alpha.calls == calls + 1 and alpha.grant_checks == grant_checks + 1
+                and alpha.reads == reads
+                and NEGATIVE_OBSERVATIONS[-1]["tool_error"])
+        alpha.observe_grant.set()
+        again = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("refusal_does_not_poison_history", again == current)
         require("read_does_not_write_journal_or_publish", before == [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)])
-        return {"upstream_calls":[alpha.calls,beta.calls],"anchor_reads":[alpha.reads,beta.reads]}
+        return {"upstream_calls": [alpha.calls, beta.calls], "anchor_reads": [alpha.reads, beta.reads],
+                "owner_grant_checks": [alpha.grant_checks, beta.grant_checks]}
 
 
 def main():
@@ -353,13 +379,15 @@ def main():
     out = args.out.resolve()
     foundry = args.foundry.resolve()
     sys.path[:0] = [str(foundry/"tools"),str(foundry/"tests")]
-    global an, ev, FixtureAuthority
+    global an, ev, timeline, FixtureAuthority
     import foundry_operation_anchor as an
     import foundry_operation_events as ev
+    import foundry_operation_timeline_tool as timeline
     from test_foundry_operation_anchor import FixtureAuthority
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
               "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
-              "limitations":["generated principals and local file authority fixture",
+              "foundry_timeline_handler_sha256": hashlib.sha256(pathlib.Path(timeline.__file__).read_bytes()).hexdigest(),
+              "limitations":["generated principals, fixture owner grant and local file authority",
                              "actual gateway routing and static JWT/CEL only",
                              "no real workset, native effect, production authorization or external client tenant"]}
     previous = pathlib.Path.cwd()

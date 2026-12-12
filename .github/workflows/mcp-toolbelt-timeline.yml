@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   timeline:
-    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/mcp-anchored-timeline-20261212'
+    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/foundry-359-gateway-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -20,18 +20,19 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: SemperSupra/truenas-app-foundry
-          ref: e8889560b0e02375f92a93a3fd2bb9fcb9719a93
+          ref: 66a0de2c6db6f380f21d846041770e83c2403935
           path: foundry
           persist-credentials: false
-      - name: Verify exact candidate, fixture and public reader source
+      - name: Verify exact candidate, fixture and public handler source
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C foundry rev-parse HEAD)" = e8889560b0e02375f92a93a3fd2bb9fcb9719a93
+          test "$(git -C foundry rev-parse HEAD)" = 66a0de2c6db6f380f21d846041770e83c2403935
           test "$(git hash-object foundry/tools/foundry_operation_anchor.py)" = effae2c5f90a06278d1ceea87137c1c1a3a04dc7
           test "$(git hash-object foundry/tools/foundry_operation_journal.py)" = a7dc0fbfca4ece84c5898b474145d97d8883f4a6
+          test "$(git hash-object foundry/tools/foundry_operation_timeline_tool.py)" = ed5c7b18bda48865ee3f9364e105000830746c10
           test "$(git hash-object experiments/mcp-jwt-authz/fixture.py)" = 3e3dddfc86dd77d9b52d90df14f585090793e200
           test "$(git hash-object experiments/mcp-jwt-authz/make_issuer.py)" = e902befc818b583f336d09d0915c907678d27816
           python3 -m py_compile experiments/mcp-toolbelt-timeline/qualify.py
@@ -42,10 +43,10 @@ jobs:
       - name: Ensure fixture runtime retired
         if: always()
         run: |
-          docker rm -f m1-anchored-timeline >/dev/null 2>&1 || true
-          docker network rm m1-anchored-timeline-net >/dev/null 2>&1 || true
-          test -z "$(docker ps -aq --filter name=^/m1-anchored-timeline$)"
-          test -z "$(docker network ls -q --filter name=^m1-anchored-timeline-net$)"
+          docker rm -f m1-foundry-handler-timeline >/dev/null 2>&1 || true
+          docker network rm m1-foundry-handler-timeline-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/m1-foundry-handler-timeline$)"
+          test -z "$(docker network ls -q --filter name=^m1-foundry-handler-timeline-net$)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
