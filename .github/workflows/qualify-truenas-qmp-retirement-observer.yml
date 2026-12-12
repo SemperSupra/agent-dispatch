@@ -1,0 +1,30 @@
+name: Scoped QMP exit and endpoint observation (no guest)
+on:
+  push:
+    branches:
+      - rdte/truenas-qmp-retirement-observer-20261212
+    paths:
+      - scripts/truenas_qmp_retirement_observer.py
+      - tests/test_truenas_qmp_retirement_observer.py
+      - .github/workflows/qualify-truenas-qmp-retirement-observer.yml
+permissions:
+  contents: read
+jobs:
+  owned-child:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged CRE donor
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/cre_qmp_witness.py)" = 4745a988349ce6d1cfebea17a17a7625be7f8437
+          python3 -m py_compile scripts/truenas_qmp_retirement_observer.py tests/test_truenas_qmp_retirement_observer.py
+      - name: Actual owned process and synthetic QMP peer controls
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p test_truenas_qmp_retirement_observer.py -v
+          python3 -O -m unittest discover -s tests -p test_truenas_qmp_retirement_observer.py -v
+          echo 'SCOPED_PROCESS_AND_ENDPOINT_OBSERVATION_ONLY; no QEMU or TrueNAS guest'
