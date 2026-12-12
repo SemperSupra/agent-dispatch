@@ -189,6 +189,24 @@ def docker(*args, capture=False, check=True):
                           stderr=subprocess.DEVNULL)
 
 
+def start_gateway(root):
+    instance = docker(
+        "run", "-d", "--pull", "never", "--name", CONTAINER, "--network", NETWORK,
+        "-p", "127.0.0.1:39200:39200",
+        "--mount", "type=bind,source="+str(root/"config.yaml")+",target=/config.yaml,readonly",
+        "--mount", "type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",
+        IMAGE, "-f", "/config.yaml", capture=True).stdout.strip()
+    for _ in range(40):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:39200/mcp", timeout=1).close()
+            return instance
+        except urllib.error.HTTPError:
+            return instance
+        except (urllib.error.URLError, OSError):
+            time.sleep(.25)
+    raise AssertionError("gateway_unavailable")
+
+
 def initialize(token):
     status, body, session = client.call("initialize", 1, token=token, params=INIT)
     return status, body, session
@@ -269,22 +287,8 @@ def qualify(root):
         subprocess.run([sys.executable, str(HERE.parent/"mcp-jwt-authz"/"make_issuer.py")],
                        check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (root/"jwks.json").chmod(0o644)
-        docker("run", "-d", "--pull", "never", "--name", CONTAINER, "--network", NETWORK,
-               "-p", "127.0.0.1:39200:39200",
-               "--mount", "type=bind,source="+str(conf)+",target=/config.yaml,readonly",
-               "--mount", "type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",
-               IMAGE, "-f", "/config.yaml")
         stack.callback(docker, "rm", "-f", CONTAINER, check=False)
-        for _ in range(40):
-            try:
-                urllib.request.urlopen("http://127.0.0.1:39200/mcp", timeout=1).close()
-                break
-            except urllib.error.HTTPError:
-                break
-            except (urllib.error.URLError, OSError):
-                time.sleep(.25)
-        else:
-            raise AssertionError("gateway_unavailable")
+        original_gateway = start_gateway(root)
 
         token = {label: (root/("token-"+label+".txt")).read_text()
                  for label in ("alpha","beta","revoked","wrong-audience","wrong-issuer","expired","forged")}
@@ -349,7 +353,8 @@ def qualify(root):
         except ev.EventError:
             pass
         alpha.owner.mode = "normal"
-        before = [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)]
+        before = [(op.path.read_bytes(), op.owner.path.read_bytes(), op.owner.calls)
+                  for op in (alpha, beta)]
         current = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:4])
                 and alpha.path.stat().st_size > current["snapshot_cursor"]["size_bytes"])
@@ -396,7 +401,69 @@ def qualify(root):
         alpha.observe_grant.set()
         again = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("refusal_does_not_poison_history", again == current)
-        require("read_does_not_write_journal_or_publish", before == [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)])
+
+        calls = (alpha.calls, beta.calls)
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        docker("rm", "-f", CONTAINER)
+        require("old_gateway_container_retired", bool(original_gateway)
+                and docker("inspect", original_gateway, check=False).returncode != 0)
+        try:
+            invoke(token["alpha"], sessions["alpha"], "alpha", continuation)
+        except urllib.error.URLError as exc:
+            refused_connection = isinstance(exc.reason, ConnectionRefusedError)
+        else:
+            refused_connection = False
+        NEGATIVE_OBSERVATIONS.append({
+            "case": "old_gateway_transport_unavailable",
+            "classification": "transport_connection_refused" if refused_connection else "unexpected_response",
+            "http_status": None,
+            "upstream_call_delta": [alpha.calls - calls[0], beta.calls - calls[1]],
+            "grant_check_delta": alpha.grant_checks - grant_checks,
+            "anchor_read_delta": alpha.reads - reads,
+        })
+        require("old_transport_failure_has_no_grant_or_anchor_read",
+                refused_connection and (alpha.calls, beta.calls) == calls
+                and (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+
+        replacement_gateway = start_gateway(root)
+        require("replacement_uses_new_container", bool(replacement_gateway)
+                and replacement_gateway != original_gateway)
+        old_session_refusal = denied(invoke(token["alpha"], sessions["alpha"], "alpha", continuation))
+        stale = NEGATIVE_OBSERVATIONS[-1]
+        stale.update(case="old_session_on_replacement",
+                     upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                     grant_check_delta=alpha.grant_checks - grant_checks,
+                     anchor_read_delta=alpha.reads - reads)
+        require("old_session_refused_before_owner_check",
+                old_session_refusal and stale["classification"] == "invalid_or_unavailable_request"
+                and (alpha.calls, beta.calls) == calls
+                and (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+        status, body, reopened = initialize(token["alpha"])
+        require("fresh_session_after_replacement", status == 200 and "result" in body
+                and bool(reopened) and reopened not in (sessions["alpha"], alpha_second_session))
+        status, tools = discover(token["alpha"], reopened)
+        require("replacement_discovery_keeps_scope", status == 200 and len(tools) == 1
+                and tools[0]["name"] == "alpha_timeline" and tools[0]["inputSchema"] == timeline.INPUT_SCHEMA)
+        require("replacement_reopens_exact_committed_history",
+                page(invoke(token["alpha"], reopened, "alpha", {})) == current)
+        require("replacement_reads_previous_fixed_snapshot",
+                page(invoke(token["alpha"], reopened, "alpha", continuation)) == rest)
+
+        reads, grant_checks = alpha.reads, alpha.grant_checks
+        calls = (alpha.calls, beta.calls)
+        alpha.observe_grant.clear()
+        refusal = denied(invoke(token["alpha"], reopened, "alpha", continuation))
+        denied_by_owner = NEGATIVE_OBSERVATIONS[-1]
+        denied_by_owner.update(case="owner_grant_revoked_after_replacement",
+                               upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                               grant_check_delta=alpha.grant_checks - grant_checks,
+                               anchor_read_delta=alpha.reads - reads)
+        require("replacement_continuation_rechecks_owner_grant_before_anchor_read",
+                refusal and denied_by_owner["tool_error"] and alpha.calls == calls[0] + 1
+                and beta.calls == calls[1] and alpha.grant_checks == grant_checks + 1 and alpha.reads == reads)
+        require("read_does_not_write_journal_or_publish",
+                before == [(op.path.read_bytes(), op.owner.path.read_bytes(), op.owner.calls)
+                           for op in (alpha, beta)])
         return {"upstream_calls": [alpha.calls, beta.calls], "anchor_reads": [alpha.reads, beta.reads],
                 "owner_grant_checks": [alpha.grant_checks, beta.grant_checks]}
 
