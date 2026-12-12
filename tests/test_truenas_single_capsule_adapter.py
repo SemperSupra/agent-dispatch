@@ -131,7 +131,7 @@ class SingleCapsuleEquivalenceTests(unittest.TestCase):
         row=next(row for row in altered["providers"] if row["id"]=="litellm-t6")
         self.assertIn("litellm",row["probe"])
         row["probe"]=row["probe"].replace("litellm","malware")
-        injected=(json.dumps(altered,indent=2,sort_keys=True)+"\\n").encode()
+        injected=(json.dumps(altered,indent=2,sort_keys=True)+"\n").encode()
         self.assertEqual(len(injected),provider_copy.stat().st_size)
         original_read=pathlib.Path.read_bytes
         calls=[]
