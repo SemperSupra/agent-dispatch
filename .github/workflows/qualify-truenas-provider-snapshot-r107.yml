@@ -1,0 +1,33 @@
+name: Offline TrueNAS capsule provider snapshot qualification
+on:
+  push:
+    branches:
+      - rdte/truenas-provider-snapshot-r107-20261212
+    paths:
+      - scripts/truenas_single_capsule_adapter.py
+      - tests/test_truenas_single_capsule_adapter.py
+      - .github/workflows/qualify-truenas-provider-snapshot-r107.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-truenas-provider-snapshot-r107-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Syntax and existing session + provider contract regressions
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/truenas_single_capsule_adapter.py tests/test_truenas_single_capsule_adapter.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_truenas_single_capsule_adapter.py' -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_truenas_session*.py' -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -O -m unittest discover -s tests -p 'test_truenas_single_capsule_adapter.py' -v
+          echo 'PUBLIC_SOURCE_ONLY: no native guest, provider registration, or release acceptance'

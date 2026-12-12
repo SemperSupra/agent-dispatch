@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -82,6 +83,72 @@ class SingleCapsuleEquivalenceTests(unittest.TestCase):
                 with mock.patch.object(adapter,"load_json",return_value=changed):
                     with self.assertRaisesRegex(session.SessionError,"changed after lowering validation"):
                         adapter.lower_single(path,TARGETS,PROVIDERS)
+
+    def test_validator_receives_exact_owned_snapshot(self):
+        registry=json.loads(PROVIDERS.read_text())
+        provider_copy=self.write(registry)
+        original=adapter.validate_manifest
+        def observed(manifest_path,targets_path,provider_path):
+            self.assertNotEqual(provider_path,provider_copy)
+            self.assertEqual(provider_path.read_bytes(),provider_copy.read_bytes())
+            self.assertEqual(provider_path.stat().st_mode & 0o777,0o600)
+            return original(manifest_path,targets_path,provider_path)
+        with mock.patch.object(adapter,"validate_manifest",side_effect=observed):
+            lowered=adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+        self.assertEqual(lowered["existing_selector"],"litellm")
+
+    def test_provider_change_after_validation_refused(self):
+        registry=json.loads(PROVIDERS.read_text())
+        provider_copy=self.write(registry)
+        original=adapter.validate_manifest
+        def tampered(*args):
+            result=original(*args)
+            changed=json.loads(provider_copy.read_text())
+            changed["providers"][0]["probe"]="scripts/unreviewed_probe.py"
+            provider_copy.write_text(json.dumps(changed))
+            return result
+        with mock.patch.object(adapter,"validate_manifest",side_effect=tampered):
+            with self.assertRaisesRegex(session.SessionError,"provider registry changed after validation"):
+                adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+
+    def test_provider_registry_replacement_after_validation_refused(self):
+        provider_copy=self.write(json.loads(PROVIDERS.read_text()))
+        original=adapter.validate_manifest
+        def replaced(*args):
+            result=original(*args)
+            replacement=provider_copy.with_suffix(".replacement")
+            replacement.write_bytes(provider_copy.read_bytes())
+            replacement.replace(provider_copy)
+            return result
+        with mock.patch.object(adapter,"validate_manifest",side_effect=replaced):
+            with self.assertRaisesRegex(session.SessionError,"provider registry changed after validation"):
+                adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+
+    def test_provider_registry_alias_refused(self):
+        original=self.write(json.loads(PROVIDERS.read_text()))
+        for kind in ("symlink","hardlink"):
+            link=original.with_name(original.name+"."+kind)
+            self.addCleanup(lambda link=link:link.unlink(missing_ok=True))
+            if kind=="symlink":
+                link.symlink_to(original)
+            else:
+                os.link(original,link)
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(session.SessionError,"unsafe capsule provider registry file"):
+                    adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,link)
+            link.unlink()
+
+    def test_provider_registry_oversize_refused(self):
+        registry=self.write(json.loads(PROVIDERS.read_text()))
+        registry.write_bytes(registry.read_bytes()+b" "*(65537-registry.stat().st_size))
+        with self.assertRaisesRegex(session.SessionError,"unsafe capsule provider registry file"):
+            adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,registry)
+
+    def test_second_reader_refuses_duplicate_provider(self):
+        doc=json.loads(PROVIDERS.read_text())
+        doc["providers"].append(dict(doc["providers"][0]))
+        with self.assertRaisesRegex(session.SessionError,"duplicate capsule provider"):
+            adapter.provider_map(PROVIDERS,snapshot=doc)
 
     def test_multi_capsule_manifest_is_rejected_by_equivalence_adapter(self):
         doc=manifest("foliorelay-t6")
