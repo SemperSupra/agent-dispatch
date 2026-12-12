@@ -20,22 +20,26 @@ m=module("gha_workload_request","gha_workload_request.py")
 v=module("verify_gha_typed_receipt","verify_gha_typed_receipt.py")
 X64="requests/gha/cpu-x64-arithmetic-v1.json"
 ARM="requests/gha/cpu-arm64-contract-v1.json"
+POSTGRES="requests/gha/mail-temporal-postgres-r2.json"
 SHA="a"*40
 RUN="38543350738"
 
 
-def built(manifest=X64):
+def built(manifest=X64, *, workload_result=None):
     data=m.plan(manifest)
     runner=data["runner"]
     arch=data["expected_machine"]
+    if workload_result is None:
+        workload_result = (
+            {"oracle_verified": True, "classification": "PASS"}
+            if manifest == ARM else m._execute("arithmetic-oracle", 30)
+        )
     with patch.object(m.platform,"system",return_value="Linux"), \
          patch.object(m.platform,"machine",return_value=arch), \
          patch.dict(m.os.environ,{"RUNNER_ARCH":"X64" if arch=="x86_64" else "ARM64",
                                   "GITHUB_RUN_ATTEMPT":"1","GITHUB_SHA":SHA,
                                   "GITHUB_RUN_ID":RUN}), \
-         patch.object(m,"_execute",return_value={
-             "oracle_verified":True,"classification":"PASS"} if manifest==ARM else
-             m._execute("arithmetic-oracle",30)):
+         patch.object(m, "_execute", return_value=workload_result):
         result=m.run(manifest,data["request_sha256"])
     raw=(json.dumps(result,sort_keys=True,indent=2)+"\n").encode()
     return result,raw
@@ -61,6 +65,34 @@ class IndependentReceiptTests(unittest.TestCase):
         d,raw=built(ARM)
         self.assertTrue(d["qualified"])
         self.assertEqual(check(raw,manifest=ARM)["classification"],"PASS")
+
+    def test_postgres_receipt_requires_the_exact_r2_fixture(self):
+        workload_result = {
+            "classification": "PASS",
+            "oracle_verified": True,
+            "native_postgres_executed": True,
+            "engine_version": "18.7 (Debian 18.7-1.pgdg13+2)",
+            "image_digest": "e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61",
+            "source_occurrences": 6,
+            "qualified_cases": 8,
+            "valid_knowledge_separate": True,
+            "same_source_overlap_denied": True,
+            "different_source_overlap_preserved": True,
+            "immutable_source_denied": True,
+            "restart_verified": True,
+            "cross_tenant_blocked": True,
+            "network_port_published": False,
+            "model_inference": False,
+            "native_pst_qualified": False,
+            "fixture_sha256": "da98edee7df6154843599023423852976aec7399d710382aaedaac155dda984e",
+            "verdict_sha256": "b" * 64,
+        }
+        receipt, raw = built(POSTGRES, workload_result=workload_result)
+        self.assertEqual(check(raw, manifest=POSTGRES)["classification"], "PASS")
+        # Recompute the outer receipt digest so this exercises fixture binding.
+        receipt["result"]["fixture_sha256"] = "a" * 64
+        with self.assertRaisesRegex(v.VerdictError, "NATIVE_POSTGRES_TEMPORAL_SCOPE_INVALID"):
+            check(json.dumps(receipt).encode(), manifest=POSTGRES)
 
     def test_reject_artifact_tampering_before_parse(self):
         d,raw=built()
