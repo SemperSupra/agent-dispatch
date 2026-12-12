@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Public-safe M1 runtime qualification, not a production MCP or admission service.
+
+Reuse pinned Agentgateway, existing disposable issuer and the actual Foundry
+anchored reader. The two fixed upstreams own only generated operations. JWT/CEL
+policies are candidate-native; upstream operation scope and CAS are fixtures.
+"""
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "mcp-jwt-authz"))
+import fixture as client
+
+IMAGE = "cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+NETWORK = "m1-anchored-timeline-net"
+CONTAINER = "m1-anchored-timeline"
+INIT = {"protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "generated-timeline-probe", "version": "1"}}
+CHECKS = []
+
+
+def require(name, condition):
+    CHECKS.append({"name": name, "pass": bool(condition)})
+    if not condition:
+        raise AssertionError(name)
+
+
+class Operation:
+    def __init__(self, root, label, char, stack):
+        self.label = label
+        self.context = {k: char*n for k,n in ev.IDENTITIES.items()}
+        self.context.update(component="foundry", role="worker", parent_span_id=None)
+        self.operation = self.context["operation_id"]
+        local, owner = root/label/"local", root/label/"owner"
+        local.mkdir(parents=True, mode=0o700)
+        owner.mkdir(mode=0o700)
+        self.path = local/"journal.jsonl"
+        self.owner = FixtureAuthority(owner/"anchor.json")
+        self.journal = stack.enter_context(an.AnchoredJournal.create(
+            self.path, [self.context], read=self.owner.read, publish=self.owner.publish))
+        self.rows = []
+        e = ev.Emitter(self.context, {}, lambda s: self.rows.append(s.encode()))
+        e.event("started", "runtime_realization")
+        e.heartbeat("runtime_realization")
+        e.event("progress", "runtime_realization", evidence_sha256="e"*64)
+        e.event("terminal", "runtime_realization", outcome="completed")
+        self.calls = 0
+        self.reads = 0
+
+    def append(self, index):
+        self.journal.ingest(self.rows[index], index, delivery="live")
+
+    def read(self, scope):
+        self.reads += 1
+        return self.owner.read(scope)
+
+    def invoke(self, args):
+        self.calls += 1
+        if (type(args) is not dict or set(args)-{"operation_id", "after", "through", "limit"}
+                or args.get("operation_id") != self.operation):
+            raise ev.EventError("operation_scope_refused")
+        return an.read_timeline(self.path, [self.context], read=self.read,
+                                after=args.get("after"), through=args.get("through"),
+                                limit=args.get("limit", 64))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send_json(self, value):
+        raw = json.dumps(value, separators=(",", ":")).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self.send_response(200 if self.path == "/health" else 405)
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path != "/mcp":
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 32768:
+                raise ValueError()
+            q = json.loads(self.rfile.read(length))
+            if type(q) is not dict:
+                raise ValueError()
+            method = q.get("method")
+            op = self.server.operation
+            if method == "initialize":
+                result = {"protocolVersion": "2025-06-18",
+                          "capabilities": {"tools": {"listChanged": False}},
+                          "serverInfo": {"name": op.label, "version": "1"}}
+            elif method == "tools/list":
+                result = {"tools": [{
+                    "name": "timeline", "description": "Generated committed historical events only",
+                    "inputSchema": {"type": "object", "additionalProperties": False,
+                                    "required": ["operation_id"],
+                                    "properties": {"operation_id": {"type": "string",
+                                                   "pattern": "^[0-9a-f]{32}$"},
+                                                   "limit": {"type": "integer", "minimum": 1, "maximum": 128},
+                                                   "after": {"type": "object"},
+                                                   "through": {"type": "object"}}}}]}
+            elif method == "tools/call":
+                params = q.get("params", {})
+                if params.get("name") != "timeline":
+                    raise ev.EventError("tool_scope_refused")
+                try:
+                    value = op.invoke(params.get("arguments"))
+                    result = {"isError": False, "content": [{"type": "text", "text": json.dumps(value)}]}
+                except ev.EventError:
+                    result = {"isError": True, "content": [{"type": "text", "text": "scope_or_evidence_refused"}]}
+            elif isinstance(method, str) and method.startswith("notifications/"):
+                self.send_response(202)
+                self.end_headers()
+                return
+            else:
+                self.send_json({"jsonrpc": "2.0", "id": q.get("id"),
+                                "error": {"code": -32601, "message": "Method not found"}})
+                return
+            self.send_json({"jsonrpc": "2.0", "id": q.get("id"), "result": result})
+        except (ValueError, KeyError, TypeError, AttributeError, ev.EventError):
+            self.send_error(400)
+
+
+def start_server(op, address, stack):
+    server = ThreadingHTTPServer((address, 0), Handler)
+    server.operation = op
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    def close():
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+    stack.callback(close)
+    return server.server_address[1]
+
+
+def config(address, ports):
+    # Reuse the previously qualified native JWT/CEL policy and MCP targets.
+    lines = ["binds:", "- port: 39200", "  listeners:", "  - routes:",
+             "    - matches:", "      - path:", "          exact: /mcp",
+             "      policies:", "        mcpAuthentication:", "          mode: strict",
+             "          issuer: https://issuer.invalid/m1",
+             "          audiences: [m1-synthetic-client]", "          jwks:",
+             "            file: /keys/jwks.json", "          resourceMetadata:",
+             "            resource: http://127.0.0.1:39200/mcp",
+             "            scopesSupported: [read:all]", "            bearerMethodsSupported: [header]",
+             "        mcpAuthorization:", "          rules:"]
+    for label in ports:
+        lines.append("          - 'jwt.sub == \"%s\" && mcp.tool.target == \"%s\" && mcp.tool.name == \"timeline\"'" % (label,label))
+    lines += ["      backends:", "      - mcp:", "          targets:"]
+    for label, port in ports.items():
+        lines += ["          - name: "+label, "            mcp:",
+                  "              host: http://%s:%d/mcp" % (address, port)]
+    return "\n".join(lines)+"\n"
+
+
+def docker(*args, capture=False, check=True):
+    return subprocess.run(["docker", *args], check=check, timeout=60,
+                          text=True, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
+
+
+def initialize(token):
+    status, body, session = client.call("initialize", 1, token=token, params=INIT)
+    return status, body, session
+
+
+def discover(token, session):
+    status, body, _ = client.call("tools/list", 2, token, session)
+    return status, sorted(t["name"] for t in body.get("result", {}).get("tools", []))
+
+
+def invoke(token, session, target, args):
+    status, body, _ = client.call("tools/call", 3, token, session,
+                                 {"name": target+"_timeline", "arguments": args})
+    return status, body
+
+
+NEGATIVE_OBSERVATIONS = []
+
+
+def denied(response):
+    status, body = response
+    result = body.get("result", {})
+    error = body.get("error")
+    # Keep transport rejection distinct from authenticated policy denial.
+    # A filtered tool may be absent from the caller's routing table. 400/404
+    # are explicit negative protocol responses, NOT evidence of a particular
+    # policy decision. A separate counter proves no forbidden upstream call.
+    if status in (401, 403):
+        kind = "authentication_or_policy_refusal"
+    elif status in (400, 404) and error is not None:
+        kind = "invalid_or_unavailable_request"
+    elif status == 200 and (error is not None or result.get("isError") is True):
+        kind = "rpc_or_tool_refusal"
+    else:
+        kind = "unexpected_response"
+    NEGATIVE_OBSERVATIONS.append({
+        "http_status": status, "classification": kind,
+        "rpc_error_present": error is not None,
+        "tool_error": result.get("isError") is True,
+        "result_present": "result" in body,
+    })
+    return kind != "unexpected_response"
+
+
+def page(response):
+    status, body = response
+    if status != 200 or "error" in body or body.get("result", {}).get("isError"):
+        raise AssertionError("expected_timeline_result")
+    contents = body["result"]["content"]
+    if len(contents) != 1 or contents[0]["type"] != "text":
+        raise AssertionError("unexpected_timeline_shape")
+    value = json.loads(contents[0]["text"])
+    if value.get("schema") != "foundry-operation-timeline/v1":
+        raise AssertionError("unexpected_timeline_schema")
+    return value
+
+
+def digests(rows):
+    return [hashlib.sha256(raw).hexdigest() for raw in rows]
+
+
+def qualify(root):
+    with contextlib.ExitStack() as stack:
+        alpha = Operation(root, "alpha", "a", stack)
+        beta = Operation(root, "beta", "b", stack)
+        alpha.append(0)
+        alpha.append(1)
+        beta.append(0)
+        docker("network", "create", NETWORK)
+        stack.callback(docker, "network", "rm", NETWORK, check=False)
+        address = docker("network", "inspect", "-f",
+                         "{{(index .IPAM.Config 0).Gateway}}", NETWORK, capture=True).stdout.strip()
+        ports = {op.label: start_server(op, address, stack) for op in (alpha,beta)}
+        conf = root/"config.yaml"
+        conf.write_text(config(address, ports))
+        conf.chmod(0o644)
+        os.chdir(root)
+        subprocess.run([sys.executable, str(HERE.parent/"mcp-jwt-authz"/"make_issuer.py")],
+                       check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (root/"jwks.json").chmod(0o644)
+        docker("run", "-d", "--pull", "never", "--name", CONTAINER, "--network", NETWORK,
+               "-p", "127.0.0.1:39200:39200",
+               "--mount", "type=bind,source="+str(conf)+",target=/config.yaml,readonly",
+               "--mount", "type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",
+               IMAGE, "-f", "/config.yaml")
+        stack.callback(docker, "rm", "-f", CONTAINER, check=False)
+        for _ in range(40):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:39200/mcp", timeout=1).close()
+                break
+            except urllib.error.HTTPError:
+                break
+            except (urllib.error.URLError, OSError):
+                time.sleep(.25)
+        else:
+            raise AssertionError("gateway_unavailable")
+
+        token = {label: (root/("token-"+label+".txt")).read_text()
+                 for label in ("alpha","beta","revoked","wrong-audience","wrong-issuer","expired","forged")}
+        status, _, _ = initialize(None)
+        require("anonymous_initialize_denied", status in (401,403))
+        for bad in ("wrong-audience","wrong-issuer","expired","forged"):
+            status, _, _ = initialize(token[bad])
+            require(bad+"_initialize_denied", status in (401,403))
+        sessions = {}
+        for label in ("alpha","beta","revoked"):
+            status, body, session = initialize(token[label])
+            require(label+"_jwt_initialize", status == 200 and "result" in body)
+            sessions[label] = session
+            status, names = discover(token[label], session)
+            expected = [] if label == "revoked" else [label+"_timeline"]
+            require(label+"_isolated_discovery", status == 200 and names == expected)
+
+        a, b = {"operation_id":alpha.operation}, {"operation_id":beta.operation}
+        first = page(invoke(token["alpha"], sessions["alpha"], "alpha", {**a,"limit":1}))
+        require("alpha_exact_first_page", [r["event_sha256"] for r in first["records"]] == digests(alpha.rows[:1])
+                and first["has_more"])
+        other = page(invoke(token["beta"], sessions["beta"], "beta", b))
+        require("beta_exact_distinct_history", [r["event_sha256"] for r in other["records"]] == digests(beta.rows[:1]))
+        alpha.append(2)
+        rest = page(invoke(token["alpha"], sessions["alpha"], "alpha",
+                           {**a,"after":first["next_cursor"],"through":first["snapshot_cursor"]}))
+        require("fixed_snapshot_while_writer_advances", [r["event_sha256"] for r in rest["records"]] == digests(alpha.rows[1:2])
+                and not rest["has_more"])
+        alpha.owner.mode = "before"
+        try:
+            alpha.append(3)
+            raise AssertionError("fixture_uncommitted_suffix_missing")
+        except ev.EventError:
+            pass
+        alpha.owner.mode = "normal"
+        before = [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)]
+        current = page(invoke(token["alpha"], sessions["alpha"], "alpha", a))
+        require("uncommitted_suffix_excluded", [r["event_sha256"] for r in current["records"]] == digests(alpha.rows[:3])
+                and alpha.path.stat().st_size > current["snapshot_cursor"]["size_bytes"])
+        require("historical_not_authority_or_liveness", current["observation"] == "HISTORICAL_CUSTODY_ONLY"
+                and all(current[k] is False for k in ("origin_attested","effects_verified","admission_inferred","retry_authorized"))
+                and "heartbeat_freshness" not in current and "event_b64" not in json.dumps(current)
+                and "grant_sha256" not in json.dumps(current))
+        for name, subject, session_owner, target, args in (
+            ("alpha_cross_target_denied","alpha","alpha","beta",b),
+            ("beta_cross_target_denied","beta","beta","alpha",a),
+            ("revoked_direct_denied","revoked","revoked","alpha",a),
+            ("revoked_existing_session_denied","revoked","alpha","alpha",a),
+        ):
+            calls = (alpha.calls,beta.calls)
+            refusal = denied(invoke(token[subject],sessions[session_owner],target,args))
+            NEGATIVE_OBSERVATIONS[-1].update(
+                case=name, upstream_call_delta=[alpha.calls-calls[0],beta.calls-calls[1]])
+            require(name, refusal and calls == (alpha.calls,beta.calls))
+        require("cross_target_never_reaches_upstream", all(
+            item["upstream_call_delta"] == [0,0] for item in NEGATIVE_OBSERVATIONS))
+        reads = alpha.reads
+        require("foreign_operation_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",b)))
+        require("caller_path_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"path":"fixture-forbidden"})))
+        require("scope_refusal_precedes_anchor_read", alpha.reads == reads)
+        bad = {**first["next_cursor"],"journal_id":"f"*32}
+        require("foreign_cursor_denied", denied(invoke(token["alpha"],sessions["alpha"],"alpha",{**a,"after":bad})))
+        again = page(invoke(token["alpha"],sessions["alpha"],"alpha",a))
+        require("refusal_does_not_poison_history", again == current)
+        require("read_does_not_write_journal_or_publish", before == [(op.path.read_bytes(), op.owner.calls) for op in (alpha,beta)])
+        return {"upstream_calls":[alpha.calls,beta.calls],"anchor_reads":[alpha.reads,beta.reads]}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--foundry", required=True, type=pathlib.Path)
+    parser.add_argument("--out", required=True, type=pathlib.Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    foundry = args.foundry.resolve()
+    sys.path[:0] = [str(foundry/"tools"),str(foundry/"tests")]
+    global an, ev, FixtureAuthority
+    import foundry_operation_anchor as an
+    import foundry_operation_events as ev
+    from test_foundry_operation_anchor import FixtureAuthority
+    result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
+              "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
+              "limitations":["generated principals and local file authority fixture",
+                             "actual gateway routing and static JWT/CEL only",
+                             "no real workset, native effect, production authorization or external client tenant"]}
+    previous = pathlib.Path.cwd()
+    old_umask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            try:
+                result.update(qualify(pathlib.Path(scratch)))
+                result["pass"] = True
+            finally:
+                os.chdir(previous)
+    except Exception as exc:
+        # Never report HTTP bodies, credentials, or arbitrary exception strings.
+        result["error_class"] = type(exc).__name__
+        if isinstance(exc, AssertionError) and exc.args and type(exc.args[0]) is str:
+            result["failed_check"] = exc.args[0]
+    finally:
+        os.umask(old_umask)
+        # Repeated cleanup is harmless and remains fixture-scoped.
+        docker("rm","-f",CONTAINER,check=False)
+        docker("network","rm",NETWORK,check=False)
+    out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+    print(json.dumps(result,sort_keys=True))
+    return 0 if result["pass"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
