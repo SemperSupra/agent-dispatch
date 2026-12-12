@@ -230,5 +230,71 @@ class SessionRunnerTests(unittest.TestCase):
             })
 
 
+    def test_session_events_are_correlated_and_secret_free(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        result = runner.run_session(
+            self.temp_json(doc), TARGETS, PROVIDERS, self.executor(),
+            self.temp_json({"first": {"verdict": "SUPPORTED",
+                                      "secret_value": "synthetic-should-never-log"}}),
+            root / "receipts",
+            event_policy=runner.EventPolicy(event_verbosity="minimal", log_level="quiet",
+                                            heartbeat_verbosity="minimal", heartbeat_seconds=1),
+            correlation=runner.Correlation(trace_id="r112-trace", work_id="hlib.3",
+                                            delegation_id="d.1", assignment_id="a.1",
+                                            attempt_id="t.1"),
+        )
+        self.assertEqual(result["classification"], "SESSION_CLEAN")
+        events_file = root / "receipts" / "events.ndjson"
+        rows = [json.loads(v) for v in events_file.read_text().splitlines()]
+        self.assertEqual([x["event_code"] for x in rows], [
+            "telemetry.policy_effective", "execution.session_started",
+            "dispatch.capsule_selected", "execution.capsule_started",
+            "observation.receipt_recorded", "reconciliation.capsule_classified",
+            "retirement.cleanup_report_observed", "reconciliation.session_classified"])
+        self.assertEqual([x["sequence"] for x in rows], list(range(1,9)))
+        self.assertEqual(rows[-1]["status"], "SESSION_CLEAN")
+        self.assertTrue(all(x["correlation"]["trace_id"] == "r112-trace" for x in rows))
+        self.assertTrue(all(x["correlation"]["assignment_id"] == "a.1" for x in rows))
+        self.assertTrue(all(x["admission_proven"] is False and x["effect_proven"] is False for x in rows))
+        self.assertNotIn("synthetic-should-never-log", events_file.read_text())
+        self.assertEqual(stat.S_IMODE(events_file.stat().st_mode), 0o600)
+
+    def test_invalid_provider_receipt_preserves_uncertain_event(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with self.assertRaisesRegex(SessionError, "receipt manifest identity mismatch"):
+            runner.run_session(
+                self.temp_json(doc), TARGETS, PROVIDERS, self.executor(),
+                self.temp_json({"first": {"verdict": "SUPPORTED",
+                                          "manifest_sha256": "0"*64}}),
+                root / "receipts",
+            )
+        rows = [json.loads(v) for v in (root / "receipts" / "events.ndjson").read_text().splitlines()]
+        self.assertEqual(rows[-1]["event_code"], "reconciliation.session_interrupted")
+        self.assertEqual(rows[-1]["status"], "UNCERTAIN")
+        self.assertFalse(rows[-1]["effect_proven"])
+
+
+    def test_final_receipt_commit_is_distinct_from_in_memory_classification(self):
+        doc = manifest([capsule("first", "official-catalog-t6", 18080)])
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        final = root / "final.json"
+        value = runner.run_session(
+            self.temp_json(doc), TARGETS, PROVIDERS, self.executor(),
+            self.temp_json({"first": {"verdict": "SUPPORTED"}}), root / "receipts",
+            final_receipt_path=final,
+        )
+        self.assertEqual(json.loads(final.read_text()), value)
+        rows = [json.loads(v) for v in (root / "receipts" / "events.ndjson").read_text().splitlines()]
+        self.assertEqual(rows[-2]["event_code"], "reconciliation.session_classified")
+        self.assertEqual(rows[-1]["event_code"], "reconciliation.session_receipt_committed")
+        self.assertFalse(rows[-1]["effect_proven"])
+        self.assertFalse(rows[-1]["admission_proven"])
+
+
 if __name__ == "__main__":
     unittest.main()

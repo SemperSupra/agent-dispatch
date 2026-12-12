@@ -1,0 +1,35 @@
+name: Public TrueNAS LRO lifecycle and heartbeat qualification
+on:
+  push:
+    branches:
+      - rdte/truenas-lro-events-r112-20261212
+    paths:
+      - scripts/truenas_operation_events.py
+      - scripts/truenas_session_runner.py
+      - tests/test_truenas_operation_events.py
+      - tests/test_truenas_session_runner.py
+      - .github/workflows/qualify-truenas-lro-events-r112.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-truenas-lro-r112-20261212
+  cancel-in-progress: false
+
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Syntax, existing runner and lifecycle event regressions
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/truenas_operation_events.py scripts/truenas_session_runner.py tests/test_truenas_operation_events.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_truenas_operation_events.py' -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_truenas_session_runner.py' -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -O -m unittest discover -s tests -p 'test_truenas_operation_events.py' -v
+          echo 'PUBLIC_SOURCE_ONLY: no admission authority, guest, credentials, or native acceptance'

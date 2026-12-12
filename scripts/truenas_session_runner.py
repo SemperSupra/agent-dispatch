@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import pathlib
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
+from truenas_operation_events import EventStream, EventPolicy, Correlation
 from truenas_session_state import (
     CAPSULE_VERDICTS,
     CapsuleOutcome,
@@ -158,26 +161,52 @@ def harness_failure_receipt(
     }
 
 
-def run_executor(command, timeout_seconds):
-    if timeout_seconds is None:
+def run_executor(command, timeout_seconds, *, on_heartbeat=None, heartbeat_seconds=30):
+    if timeout_seconds is None and on_heartbeat is None:
         return subprocess.run(command, text=True, capture_output=True, check=False)
-    if os.name != "posix" or timeout_seconds <= 0:
-        raise SessionError("bounded executor requires positive time and POSIX process ownership")
-    # The fixed capsule adapter invokes its provider as a child. Killing only
-    # the adapter can leave that provider running or holding output pipes.
-    # Own one new process group and retain no raw process output.
+    if os.name != "posix" or (timeout_seconds is not None and timeout_seconds <= 0):
+        raise SessionError("instrumented executor requires bounded POSIX process ownership")
+    if (isinstance(heartbeat_seconds, bool) or
+            not isinstance(heartbeat_seconds, (int, float)) or
+            not math.isfinite(heartbeat_seconds) or heartbeat_seconds <= 0):
+        raise SessionError("invalid executor heartbeat interval")
+    # Keep one owned process group; never capture a child's raw secret-bearing
+    # stdout/stderr. These heartbeats only prove a locally observed live child.
     with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           start_new_session=True) as proc:
+        started = time.monotonic()
+        next_heartbeat = started + heartbeat_seconds
+        deadline = (started + timeout_seconds) if timeout_seconds is not None else None
         try:
-            proc.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=5)
+            while True:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    raise subprocess.TimeoutExpired(command, timeout_seconds)
+                wait = max(0.001, next_heartbeat - now)
+                if deadline is not None:
+                    wait = max(0.001, min(wait, deadline - now))
+                try:
+                    code = proc.wait(timeout=wait)
+                    return subprocess.CompletedProcess(command, code)
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    if deadline is not None and now >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout_seconds)
+                    if proc.poll() is None and now >= next_heartbeat:
+                        if on_heartbeat is not None:
+                            on_heartbeat(now - started)
+                        next_heartbeat = now + heartbeat_seconds
+        except BaseException:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
             raise
-        return subprocess.CompletedProcess(command, proc.returncode)
 
 
 def execute_capsule(
@@ -189,6 +218,8 @@ def execute_capsule(
     receipt_path: pathlib.Path,
     *,
     timeout_seconds: float | None = None,
+    telemetry: EventStream | None = None,
+    heartbeat_seconds: float = 30.0,
 ) -> dict[str, Any]:
     if receipt_path.exists() or receipt_path.is_symlink():
         raise SessionError(f"{capsule['id']}: receipt path already exists; refusing replay")
@@ -219,6 +250,8 @@ def execute_capsule(
                 str(receipt_path),
             ],
             timeout_seconds,
+            on_heartbeat=(lambda elapsed: telemetry.heartbeat(capsule["id"], elapsed)) if telemetry else None,
+            heartbeat_seconds=heartbeat_seconds,
         )
         if receipt_path.is_file():
             receipt = load_json(receipt_path)
@@ -248,6 +281,9 @@ def run_session(
     out_dir: pathlib.Path,
     *,
     capsule_gate=None,
+    event_policy: EventPolicy | None = None,
+    correlation: Correlation | None = None,
+    final_receipt_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     validated = validate_manifest(manifest_path, targets_path, providers_path)
     manifest = load_json(manifest_path)
@@ -261,83 +297,123 @@ def run_session(
     except FileExistsError as exc:
         raise SessionError("receipt directory already exists; refusing session replay") from exc
 
-    receipts: list[dict[str, Any]] = []
-    outcomes: dict[str, CapsuleOutcome] = {}
-    stop_reason: str | None = None
-    stop_classification: str | None = None
+    events = EventStream(out_dir / "events.ndjson", session_id=validated["session_id"],
+                         manifest_sha256=validated["manifest_sha256"],
+                         policy=event_policy, correlation=correlation)
+    try:
+        receipts: list[dict[str, Any]] = []
+        outcomes: dict[str, CapsuleOutcome] = {}
+        stop_reason: str | None = None
+        stop_classification: str | None = None
 
-    for capsule in ordered:
-        provider = providers[capsule["provider"]]
-        receipt_path = out_dir / f"{capsule['id']}.json"
+        events.emit("telemetry.policy_effective", "observation")
+        events.emit("execution.session_started", "execution", status="RUNNING")
+        for capsule in ordered:
+            events.emit("dispatch.capsule_selected", "dispatch", capsule_id=capsule["id"])
+            events.emit("dispatch.capsule_prepared", "dispatch", capsule_id=capsule["id"], mandatory=False)
+            provider = providers[capsule["provider"]]
+            receipt_path = out_dir / f"{capsule['id']}.json"
 
-        if stop_reason is not None:
-            receipt = not_executed_receipt(
-                capsule,
-                provider,
-                validated["manifest_sha256"],
-                f"session stopped: {stop_classification}: {stop_reason}",
-            )
-            receipt["diagnostic_code"] = "UPSTREAM_SESSION_STOP"
+            if stop_reason is not None:
+                receipt = not_executed_receipt(
+                    capsule,
+                    provider,
+                    validated["manifest_sha256"],
+                    f"session stopped: {stop_classification}: {stop_reason}",
+                )
+                receipt["diagnostic_code"] = "UPSTREAM_SESSION_STOP"
+                receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                receipts.append(receipt)
+                events.emit("dispatch.capsule_skipped", "dispatch", capsule_id=capsule["id"], status="NOT_EXECUTED")
+                continue
+
+            failed_dependencies = [
+                dep
+                for dep in capsule.get("dependencies") or []
+                if dep not in outcomes or outcomes[dep].verdict != "SUPPORTED"
+            ]
+            if failed_dependencies:
+                receipt = not_executed_receipt(
+                    capsule,
+                    provider,
+                    validated["manifest_sha256"],
+                    "unsatisfied dependencies: " + ", ".join(failed_dependencies),
+                )
+                receipt["diagnostic_code"] = "DEPENDENCY_NOT_SUPPORTED"
+                receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                receipts.append(receipt)
+                outcomes[capsule["id"]] = validate_capsule_receipt(
+                    receipt, capsule, provider, validated["manifest_sha256"]
+                )
+                events.emit("dispatch.dependency_skipped", "dispatch", capsule_id=capsule["id"], status="NOT_EXECUTED")
+                continue
+
+            events.emit("execution.capsule_started", "execution", capsule_id=capsule["id"], status="RUNNING")
+            if capsule_gate is None:
+                receipt = execute_capsule(
+                    executor, capsule, provider, validated["manifest_sha256"],
+                    context, receipt_path, telemetry=events,
+                    heartbeat_seconds=events.policy.heartbeat_seconds,
+                )
+            else:
+                receipt = capsule_gate(
+                    executor, capsule, provider, validated["manifest_sha256"], context, receipt_path,
+                )
             receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            receipts.append(receipt)
-            continue
-
-        failed_dependencies = [
-            dep
-            for dep in capsule.get("dependencies") or []
-            if dep not in outcomes or outcomes[dep].verdict != "SUPPORTED"
-        ]
-        if failed_dependencies:
-            receipt = not_executed_receipt(
-                capsule,
-                provider,
-                validated["manifest_sha256"],
-                "unsatisfied dependencies: " + ", ".join(failed_dependencies),
-            )
-            receipt["diagnostic_code"] = "DEPENDENCY_NOT_SUPPORTED"
-            receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            receipts.append(receipt)
-            outcomes[capsule["id"]] = validate_capsule_receipt(
+            events.emit("observation.receipt_recorded", "observation", capsule_id=capsule["id"])
+            outcome = validate_capsule_receipt(
                 receipt, capsule, provider, validated["manifest_sha256"]
             )
-            continue
+            receipts.append(receipt)
+            outcomes[capsule["id"]] = outcome
+            events.emit("reconciliation.capsule_classified", "reconciliation", capsule_id=capsule["id"], status=outcome.verdict)
+            if outcome.cleanup_required:
+                # The receipt is provider-reported; this event is NOT independent
+                # teardown verification or release/host acceptance.
+                events.emit("retirement.cleanup_report_observed", "retirement",
+                            capsule_id=capsule["id"],
+                            status="REPORTED" if outcome.cleanup_satisfied else "NOT_PROVEN")
+            decision = decide_after_capsule(outcome)
+            if not decision.continue_mutation:
+                stop_reason = decision.reason
+                stop_classification = decision.session_classification
 
-        execute_one = execute_capsule if capsule_gate is None else capsule_gate
-        receipt = execute_one(
-            executor,
-            capsule,
-            provider,
-            validated["manifest_sha256"],
-            context,
-            receipt_path,
-        )
-        receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        outcome = validate_capsule_receipt(
-            receipt, capsule, provider, validated["manifest_sha256"]
-        )
-        receipts.append(receipt)
-        outcomes[capsule["id"]] = outcome
-        decision = decide_after_capsule(outcome)
-        if not decision.continue_mutation:
-            stop_reason = decision.reason
-            stop_classification = decision.session_classification
-
-    executed_outcomes = [
-        outcomes[c["id"]]
-        for c in ordered
-        if c["id"] in outcomes and outcomes[c["id"]].verdict != "NOT_EXECUTED"
-    ]
-    classification = stop_classification or finalize_session(executed_outcomes)
-    return {
-        "schema": SESSION_SCHEMA,
-        "session_id": validated["session_id"],
-        "version": validated["version"],
-        "manifest_sha256": validated["manifest_sha256"],
-        "classification": classification,
-        "session_clean": classification == "SESSION_CLEAN",
-        "capsules": receipts,
-        "product_acceptance_inferred": False,
-    }
+        executed_outcomes = [
+            outcomes[c["id"]]
+            for c in ordered
+            if c["id"] in outcomes and outcomes[c["id"]].verdict != "NOT_EXECUTED"
+        ]
+        classification = stop_classification or finalize_session(executed_outcomes)
+        events.emit("reconciliation.session_classified", "reconciliation", status=classification)
+        result = {
+            "schema": SESSION_SCHEMA,
+            "session_id": validated["session_id"],
+            "version": validated["version"],
+            "manifest_sha256": validated["manifest_sha256"],
+            "classification": classification,
+            "session_clean": classification == "SESSION_CLEAN",
+            "capsules": receipts,
+            "product_acceptance_inferred": False,
+        }
+        if final_receipt_path is not None:
+            # Distinguish an in-memory classification from a committed CLI
+            # receipt. An O&M event is not product acceptance or an effect proof.
+            with final_receipt_path.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            events.emit("reconciliation.session_receipt_committed", "reconciliation",
+                        status=classification)
+        return result
+    except BaseException:
+        # Preserve the first failure. Never infer completion from an event.
+        try:
+            events.emit("reconciliation.session_interrupted", "reconciliation", status="UNCERTAIN")
+        except (OSError, ValueError):
+            pass
+        raise
+    finally:
+        events.close()
 
 
 def main() -> int:
@@ -349,16 +425,30 @@ def main() -> int:
     p.add_argument("--context", type=pathlib.Path, required=True)
     p.add_argument("--out-dir", type=pathlib.Path, required=True)
     p.add_argument("--out", type=pathlib.Path, required=True)
+    p.add_argument("--event-verbosity", choices=("minimal", "normal", "verbose"), default="normal")
+    p.add_argument("--log-level", choices=("quiet", "error", "info", "debug"), default="error")
+    p.add_argument("--heartbeat-verbosity", choices=("minimal", "normal", "verbose"), default="normal")
+    p.add_argument("--heartbeat-seconds", type=float, default=30.0)
+    p.add_argument("--event-min-interval-seconds", type=float, default=0.0)
+    p.add_argument("--log-min-interval-seconds", type=float, default=0.0)
+    p.add_argument("--trace-id")
+    p.add_argument("--work-id")
+    p.add_argument("--delegation-id")
+    p.add_argument("--assignment-id")
+    p.add_argument("--attempt-id")
     a = p.parse_args()
     try:
         if a.out.exists() or a.out.is_symlink():
             raise SessionError("session receipt already exists; refusing replay")
-        result = run_session(a.manifest, a.targets, a.providers, a.executor, a.context, a.out_dir)
-        with a.out.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        policy = EventPolicy(a.event_verbosity, a.log_level, a.heartbeat_verbosity,
+                             a.heartbeat_seconds, a.event_min_interval_seconds,
+                             a.log_min_interval_seconds)
+        correlation = Correlation(a.trace_id, a.work_id, a.delegation_id, a.assignment_id, a.attempt_id)
+        result = run_session(a.manifest, a.targets, a.providers, a.executor, a.context, a.out_dir,
+                             event_policy=policy, correlation=correlation, final_receipt_path=a.out)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    except (SessionError, OSError) as exc:
+    except (SessionError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
