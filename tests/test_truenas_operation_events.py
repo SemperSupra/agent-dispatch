@@ -32,10 +32,15 @@ class LifecycleEventTests(unittest.TestCase):
         stream.heartbeat("c.1", 1.23)
         stream.emit("reconciliation.classified", "reconciliation", status="UNCERTAIN")
         rows = [json.loads(s) for s in path.read_text().splitlines()]
-        self.assertEqual([x["event"] for x in rows],
+        self.assertEqual([x["event_code"] for x in rows],
                          ["dispatch.assigned", "execution.heartbeat", "reconciliation.classified"])
         self.assertEqual([x["sequence"] for x in rows], [1,2,3])
         self.assertTrue(all(x["schema"] == SCHEMA for x in rows))
+        self.assertTrue(all(x["event"] in ("started", "completed", "failed", "heartbeat") for x in rows))
+        self.assertEqual(len({x["operation_id"] for x in rows}), 1)
+        self.assertTrue(all(x["component"] == "truenas-session-runner" for x in rows))
+        self.assertEqual(rows[1]["stage"], "execution")
+        self.assertEqual(rows[1]["event"], "heartbeat")
         self.assertTrue(all(x["admission_proven"] is False and x["effect_proven"] is False for x in rows))
         self.assertNotIn("observed_wait_seconds", rows[1])
         self.assertEqual(rows[1]["correlation"]["trace_scope"], "session_only")
@@ -66,7 +71,7 @@ class LifecycleEventTests(unittest.TestCase):
         stream.emit("debug.excluded", "execution", mandatory=False)
         stream.heartbeat("c1", 3)
         self.assertEqual(len(path.read_text().splitlines()), 2)
-        self.assertEqual(json.loads(path.read_text().splitlines()[0])["event"], "telemetry.policy_changed")
+        self.assertEqual(json.loads(path.read_text().splitlines()[0])["event_code"], "telemetry.policy_changed")
         with self.assertRaises(ValueError):
             stream.emit("provider.debug", "execution", diagnostic="token=secret/value")
         self.assertNotIn("secret", path.read_text())
@@ -102,12 +107,12 @@ class LifecycleEventTests(unittest.TestCase):
             stream.heartbeat("capsule", 5)
             stream.emit("reconciliation.session_classified", "reconciliation", status="FAILED")
         events = [json.loads(v) for v in path.read_text().splitlines()]
-        self.assertEqual([x["event"] for x in events], [
+        self.assertEqual([x["event_code"] for x in events], [
             "debug.first", "dispatch.mandatory", "reconciliation.failed",
             "execution.heartbeat", "reconciliation.session_classified"])
         self.assertEqual(events[-1]["optional_events_suppressed"], 1)
         logs = diagnostics.getvalue().splitlines()
-        self.assertEqual([json.loads(v)["event"] for v in logs],
+        self.assertEqual([json.loads(v)["event_code"] for v in logs],
                          ["debug.first", "reconciliation.failed", "reconciliation.session_classified"])
 
 

@@ -248,7 +248,7 @@ class SessionRunnerTests(unittest.TestCase):
         self.assertEqual(result["classification"], "SESSION_CLEAN")
         events_file = root / "receipts" / "events.ndjson"
         rows = [json.loads(v) for v in events_file.read_text().splitlines()]
-        self.assertEqual([x["event"] for x in rows], [
+        self.assertEqual([x["event_code"] for x in rows], [
             "telemetry.policy_effective", "execution.session_started",
             "dispatch.capsule_selected", "execution.capsule_started",
             "observation.receipt_recorded", "reconciliation.capsule_classified",
@@ -273,7 +273,7 @@ class SessionRunnerTests(unittest.TestCase):
                 root / "receipts",
             )
         rows = [json.loads(v) for v in (root / "receipts" / "events.ndjson").read_text().splitlines()]
-        self.assertEqual(rows[-1]["event"], "reconciliation.session_interrupted")
+        self.assertEqual(rows[-1]["event_code"], "reconciliation.session_interrupted")
         self.assertEqual(rows[-1]["status"], "UNCERTAIN")
         self.assertFalse(rows[-1]["effect_proven"])
 
@@ -290,8 +290,8 @@ class SessionRunnerTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(final.read_text()), value)
         rows = [json.loads(v) for v in (root / "receipts" / "events.ndjson").read_text().splitlines()]
-        self.assertEqual(rows[-2]["event"], "reconciliation.session_classified")
-        self.assertEqual(rows[-1]["event"], "reconciliation.session_receipt_committed")
+        self.assertEqual(rows[-2]["event_code"], "reconciliation.session_classified")
+        self.assertEqual(rows[-1]["event_code"], "reconciliation.session_receipt_committed")
         self.assertFalse(rows[-1]["effect_proven"])
         self.assertFalse(rows[-1]["admission_proven"])
 

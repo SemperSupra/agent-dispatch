@@ -16,8 +16,9 @@ import pathlib
 import re
 import sys
 import time
+from uuid import uuid4
 
-SCHEMA = "work.lifecycle-event/v1"
+SCHEMA = "agent-dispatch.lifecycle-event/v1"
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _LEVELS = {"quiet": 0, "error": 1, "info": 2, "debug": 3}
 _DETAIL = {"minimal": 0, "normal": 1, "verbose": 2}
@@ -90,6 +91,7 @@ class EventStream:
         self.correlation = (correlation or Correlation()).payload(session_id)
         self.started = time.monotonic()
         self.sequence = 0
+        self.operation_id = uuid4().hex
         self.next_optional = 0.0
         self.next_log = 0.0
         self.optional_suppressed = 0
@@ -128,12 +130,24 @@ class EventStream:
                 or elapsed_seconds < 0):
             raise ValueError("invalid telemetry elapsed")
         self.sequence += 1
+        level = "debug" if kind == "heartbeat" else (
+            "error" if status in ("FAILED", "UNCERTAIN", "NOT_PROVEN") else "info")
+        event_type = ("heartbeat" if kind == "heartbeat" else
+                      "failed" if level == "error" else
+                      "started" if code.endswith(("started", "selected", "prepared")) else "completed")
         record = {
             "schema": SCHEMA,
             "sequence": self.sequence,
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-            "monotonic_elapsed_ms": int((now - self.started) * 1000),
-            "event": code, "phase": phase, "kind": kind,
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "elapsed_ms": int((now - self.started) * 1000),
+            "component": "truenas-session-runner",
+            "operation_id": self.operation_id,
+            "event": event_type,
+            "event_code": code,
+            "stage": phase,
+            "phase": code.partition(".")[2],
+            "level": level,
+            "kind": kind,
             "session_id": self.session_id,
             "manifest_sha256": self.manifest_sha256,
             "admission_proven": False, "effect_proven": False,
@@ -154,6 +168,7 @@ class EventStream:
             record["capsule_id"] = capsule_id
         if status is not None:
             record["status"] = status
+            record["outcome"] = status.lower()
         if diagnostic is not None and self.policy.event_verbosity == "verbose":
             record["diagnostic_code"] = diagnostic
         if elapsed_seconds is not None and (kind != "heartbeat" or self.policy.heartbeat_verbosity != "minimal"):
@@ -163,13 +178,15 @@ class EventStream:
         self.handle.flush()
         if mandatory and kind != "heartbeat":
             os.fsync(self.handle.fileno())
-        level = "debug" if kind == "heartbeat" else ("error" if status in ("FAILED", "UNCERTAIN") else "info")
         if _LEVELS[self.policy.log_level] >= _LEVELS[level] and (
                 level == "error" or now >= self.next_log):
             if level != "error":
                 self.next_log = now + self.policy.log_min_interval_seconds
             print(json.dumps({"schema": SCHEMA, "sequence": self.sequence,
-                              "event": code, "phase": phase,
+                              "component": "truenas-session-runner",
+                              "operation_id": self.operation_id,
+                              "event": event_type, "event_code": code,
+                              "stage": phase, "phase": code.partition(".")[2],
                               "trace_id": self.correlation["trace_id"]},
                              sort_keys=True), file=sys.stderr)
 
