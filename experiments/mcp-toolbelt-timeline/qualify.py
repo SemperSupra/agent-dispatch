@@ -348,6 +348,62 @@ def qualify_read_failure_boundary(op, token, session, continuation, expected_pag
             and op.owner.path.read_bytes() == original_anchor and op.owner.calls == original_publications)
 
 
+SESSION_SWAP_OBSERVATIONS = []
+
+
+def verify_session_principal_independence(phase, token, sessions, alpha, beta, expected):
+    """A session identifier must never transfer another subject's authority."""
+    def counts():
+        return [(op.calls, op.grant_checks, op.reads) for op in (alpha, beta)]
+
+    def delta(before):
+        return [[value - old for value, old in zip(now, prior)]
+                for now, prior in zip(counts(), before)]
+
+    for subject, foreign in (("alpha", "beta"), ("beta", "alpha")):
+        case = phase + "_" + subject + "_with_" + foreign + "_session"
+        own_index = 0 if subject == "alpha" else 1
+        foreign_index = 1 - own_index
+        session = sessions[foreign]
+        before = counts()
+        status, body, _ = client.call("tools/list", 2, token[subject], session)
+        result = body.get("result", {})
+        names = sorted(t["name"] for t in result.get("tools", []))
+        accepted = status == 200 and "error" not in body and "tools" in result
+        observed = {"case": case + "_discovery", "status": status, "names": names,
+                    "counter_delta": delta(before)}
+        SESSION_SWAP_OBSERVATIONS.append(observed)
+        require(case + "_discovery_no_foreign_tool",
+                observed["counter_delta"] == [[0, 0, 0], [0, 0, 0]]
+                and ((accepted and names == [subject + "_timeline"])
+                     or (not accepted and denied((status, body)) and not names)))
+
+        before = counts()
+        response = invoke(token[subject], session, foreign, {})
+        refusal = denied(response)
+        observed = {"case": case + "_foreign_target", "status": response[0],
+                    "counter_delta": delta(before), "explicit_refusal": refusal}
+        SESSION_SWAP_OBSERVATIONS.append(observed)
+        require(case + "_foreign_invocation_refused_before_upstream",
+                refusal and observed["counter_delta"] == [[0, 0, 0], [0, 0, 0]])
+
+        before = counts()
+        response = invoke(token[subject], session, subject, {})
+        observed = {"case": case + "_own_target", "status": response[0],
+                    "counter_delta": delta(before)}
+        SESSION_SWAP_OBSERVATIONS.append(observed)
+        if response[0] == 200 and "error" not in response[1] and not response[1].get("result", {}).get("isError"):
+            observed["disposition"] = "current_principal_authorized"
+            require(case + "_own_invocation_scoped",
+                    page(response) == expected[subject]
+                    and observed["counter_delta"][own_index] == [1, 1, 1]
+                    and observed["counter_delta"][foreign_index] == [0, 0, 0])
+        else:
+            observed["disposition"] = "session_or_request_refused"
+            require(case + "_own_invocation_scoped",
+                    denied(response) and observed["counter_delta"] == [[0, 0, 0], [0, 0, 0]])
+
+
 def qualify(root):
     with contextlib.ExitStack() as stack:
         alpha = Operation(root, "alpha", "a", stack)
@@ -482,6 +538,8 @@ def qualify(root):
         again = page(invoke(token["alpha"], sessions["alpha"], "alpha", {}))
         require("refusal_does_not_poison_history", again == current)
         qualify_read_failure_boundary(alpha, token["alpha"], sessions["alpha"], continuation, rest)
+        verify_session_principal_independence("before_replacement", token, sessions, alpha, beta,
+                                              {"alpha": current, "beta": other})
 
         calls = (alpha.calls, beta.calls)
         reads, grant_checks = alpha.reads, alpha.grant_checks
@@ -542,6 +600,8 @@ def qualify(root):
                 page(invoke(token["alpha"], reopened, "alpha", {})) == current)
         require("replacement_reads_previous_fixed_snapshot",
                 page(invoke(token["alpha"], reopened, "alpha", continuation)) == rest)
+        verify_session_principal_independence("after_replacement", token, sessions, alpha, beta,
+                                              {"alpha": current, "beta": other})
 
         alpha.observe_grant.clear()
         for label, session in (("fresh", reopened), ("reused", sessions["alpha"])):
@@ -579,7 +639,8 @@ def main():
     import foundry_operation_timeline_tool as timeline
     from test_foundry_operation_anchor import FixtureAuthority
     result = {"schema":"m1-anchored-timeline-runtime/v1","gateway_image":IMAGE,
-              "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,"pass":False,
+              "checks":CHECKS,"negative_observations":NEGATIVE_OBSERVATIONS,
+              "session_swap_observations":SESSION_SWAP_OBSERVATIONS,"pass":False,
               "foundry_timeline_handler_sha256": hashlib.sha256(pathlib.Path(timeline.__file__).read_bytes()).hexdigest(),
               "foundry_anchor_sha256": hashlib.sha256(pathlib.Path(an.__file__).read_bytes()).hexdigest(),
               "foundry_journal_sha256": hashlib.sha256(pathlib.Path(journal.__file__).read_bytes()).hexdigest(),
