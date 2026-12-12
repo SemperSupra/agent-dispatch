@@ -124,6 +124,52 @@ class SingleCapsuleEquivalenceTests(unittest.TestCase):
             with self.assertRaisesRegex(session.SessionError,"provider registry changed after validation"):
                 adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
 
+    def test_same_size_inplace_change_on_first_read_is_refused(self):
+        registry=json.loads(PROVIDERS.read_text())
+        provider_copy=self.write(registry)
+        altered=json.loads(provider_copy.read_text())
+        row=next(row for row in altered["providers"] if row["id"]=="litellm-t6")
+        self.assertIn("litellm",row["probe"])
+        row["probe"]=row["probe"].replace("litellm","malware")
+        injected=(json.dumps(altered,indent=2,sort_keys=True)+"\\n").encode()
+        self.assertEqual(len(injected),provider_copy.stat().st_size)
+        original_read=pathlib.Path.read_bytes
+        calls=[]
+        def changed_before_read(path):
+            if path==provider_copy and not calls:
+                calls.append(True)
+                path.write_bytes(injected)
+            return original_read(path)
+        # R107 read changed content after lstat and the final check still
+        # matched that same inode/length/new bytes: executable probe drift.
+        with mock.patch.object(pathlib.Path,"read_bytes",changed_before_read):
+            with self.assertRaisesRegex(session.SessionError,"provider registry changed"):
+                adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+        self.assertEqual(calls,[True])
+
+    def test_inode_swap_between_lstat_and_open_is_refused(self):
+        provider_copy=self.write(json.loads(PROVIDERS.read_text()))
+        alternate=self.write(json.loads(PROVIDERS.read_text()))
+        native_open=os.open
+        swapped=[]
+        def replace_at_open(path,flags,*args,**kwargs):
+            if pathlib.Path(path)==provider_copy and not swapped:
+                swapped.append(True)
+                saved=provider_copy.with_suffix(".original")
+                provider_copy.replace(saved)
+                alternate.replace(provider_copy)
+                try:
+                    descriptor=native_open(path,flags,*args,**kwargs)
+                finally:
+                    provider_copy.unlink(missing_ok=True)
+                    saved.replace(provider_copy)
+                return descriptor
+            return native_open(path,flags,*args,**kwargs)
+        with mock.patch.object(adapter.os,"open",side_effect=replace_at_open):
+            with self.assertRaisesRegex(session.SessionError,"provider registry changed before opening"):
+                adapter.lower_single(self.write(manifest("litellm-t6")),TARGETS,provider_copy)
+        self.assertEqual(swapped,[True])
+
     def test_provider_registry_alias_refused(self):
         original=self.write(json.loads(PROVIDERS.read_text()))
         for kind in ("symlink","hardlink"):

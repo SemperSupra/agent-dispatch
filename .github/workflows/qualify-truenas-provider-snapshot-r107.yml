@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - rdte/truenas-provider-snapshot-r107-20261212
+      - rdte/truenas-provider-fd-snapshot-r111-20261212
     paths:
       - scripts/truenas_single_capsule_adapter.py
       - tests/test_truenas_single_capsule_adapter.py
