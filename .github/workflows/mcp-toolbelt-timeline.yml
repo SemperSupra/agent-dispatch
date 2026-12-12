@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   timeline:
-    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/foundry-359-gateway-20261212'
+    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/mcp-timeline-session-integrity-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
