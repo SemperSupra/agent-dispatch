@@ -8,7 +8,7 @@ Events are observations, not proof of admission, effect, cleanup or authorizatio
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import pathlib
@@ -131,12 +131,19 @@ def _project(row: dict, source: str) -> dict:
 
 
 def reconstruct(inputs: list[tuple[str, pathlib.Path]], trace_id: str,
-                *, as_of: datetime | None = None, max_heartbeat_age_seconds: int = 90) -> dict:
+                *, as_of: datetime | None = None, max_heartbeat_age_seconds: int = 90,
+                max_heartbeat_gap_seconds: int = 90, max_future_skew_seconds: int = 5) -> dict:
     if not isinstance(trace_id, str) or not TRACE.fullmatch(trace_id):
         raise ValueError("invalid trace selector")
     if (type(max_heartbeat_age_seconds) is not int
             or not 1 <= max_heartbeat_age_seconds <= 3600):
         raise ValueError("invalid heartbeat-age threshold")
+    if (type(max_heartbeat_gap_seconds) is not int
+            or not 1 <= max_heartbeat_gap_seconds <= 3600):
+        raise ValueError("invalid heartbeat-gap threshold")
+    if (type(max_future_skew_seconds) is not int
+            or not 0 <= max_future_skew_seconds <= 300):
+        raise ValueError("invalid future-time allowance")
     if not 1 <= len(inputs) <= MAX_SOURCES:
         raise ValueError("invalid diagnostic source count")
     source_names = [name for name, _ in inputs]
@@ -150,7 +157,11 @@ def reconstruct(inputs: list[tuple[str, pathlib.Path]], trace_id: str,
     heartbeats = {name: 0 for name in source_names}
     matches = {name: 0 for name in source_names}
     observed_stages = set()
-    live_operations: dict[tuple[str, str], tuple[dict, datetime]] = {}
+    live_operations: dict[tuple[str, str], dict] = {}
+    future_sources: set[str] = set()
+    regressed_sources: set[str] = set()
+    heartbeat_gap_sources: set[str] = set()
+    prior_source_time: dict[str, datetime] = {}
     for source, path in inputs:
         text = _read_private(pathlib.Path(path))
         prior_sequence = None
@@ -179,13 +190,44 @@ def reconstruct(inputs: list[tuple[str, pathlib.Path]], trace_id: str,
             observed_stages.add(item["stage"])
             if item["event"] in ("heartbeat", "worker_heartbeat"):
                 heartbeats[source] += 1
-            # Group by actual observation source and operation. This does not
-            # claim cross-host clock ordering or authenticated trace origin.
-            live_operations[(source, item["operation_id"])] = (item, _time(item["timestamp"]))
+            # No cross-source total order or verified event origin is inferred.
+            when = _time(item["timestamp"])
+            if when > now + timedelta(seconds=max_future_skew_seconds):
+                future_sources.add(source)
+            if (source in prior_source_time and
+                    when < prior_source_time[source] - timedelta(seconds=max_future_skew_seconds)):
+                regressed_sources.add(source)
+            prior_source_time[source] = when
+            key = (source, item["operation_id"])
+            operation = live_operations.setdefault(key, {
+                "first_start": None, "pulses": [], "last": None, "when": None,
+                "terminal": False,
+            })
+            if item["event"] == "started" and operation["first_start"] is None:
+                operation["first_start"] = when
+            if item["event"] in ("heartbeat", "worker_heartbeat"):
+                operation["pulses"].append(when)
+            # HLIB emits phase-level "completed" at debug detail with no
+            # operation outcome. It is not a terminal operation decision.
+            operation["terminal"] = (
+                item["event"] == "failed" or
+                (item["event"] == "completed" and "outcome" in item) or
+                item.get("event_code") == "reconciliation.session_receipt_committed"
+            )
+            operation["last"], operation["when"] = item, when
     stale = []
     active = []
-    for (source, operation), (last, when) in live_operations.items():
-        if last["event"] in ("completed", "failed"):
+    for (source, op_id), operation in live_operations.items():
+        last, when = operation["last"], operation["when"]
+        if operation["terminal"]:
+            first = operation["first_start"]
+            if first is not None and when >= first:
+                points = [first, *operation["pulses"], when]
+                if any((next_time - prior_time).total_seconds() > max_heartbeat_gap_seconds
+                       for prior_time, next_time in zip(points, points[1:])):
+                    heartbeat_gap_sources.add(source)
+            continue
+        if source in future_sources or source in regressed_sources:
             continue
         age = (now - when).total_seconds()
         if age > max_heartbeat_age_seconds:
@@ -194,8 +236,12 @@ def reconstruct(inputs: list[tuple[str, pathlib.Path]], trace_id: str,
             active.append(source)
     missing = [stage for stage in STAGES if stage not in observed_stages]
     no_matches = [name for name in source_names if not matches[name]]
-    if stale:
+    if future_sources or regressed_sources:
+        state = "SOURCE_TIME_UNTRUSTED"
+    elif stale:
         state = "LIVENESS_STALE_OR_LOST"
+    elif heartbeat_gap_sources:
+        state = "OBSERVABILITY_DEGRADED"
     elif missing or no_matches:
         state = "OBSERVATION_INCOMPLETE"
     else:
@@ -204,12 +250,17 @@ def reconstruct(inputs: list[tuple[str, pathlib.Path]], trace_id: str,
         "schema": OUTPUT, "trace_id": trace_id, "classification": state,
         "as_of_utc": now.isoformat().replace("+00:00", "Z"),
         "heartbeat_age_threshold_seconds": max_heartbeat_age_seconds,
+        "heartbeat_gap_threshold_seconds": max_heartbeat_gap_seconds,
+        "future_clock_skew_allowance_seconds": max_future_skew_seconds,
         "source_counts": matches, "heartbeat_counts": heartbeats,
         "stages_observed": [x for x in STAGES if x in observed_stages],
         "stages_missing": missing,
         "source_roles_missing_events": no_matches,
         "stale_operation_sources": sorted(set(stale)),
         "active_operation_sources": sorted(set(active)),
+        "heartbeat_gap_sources": sorted(heartbeat_gap_sources),
+        "future_event_sources": sorted(future_sources),
+        "source_time_regression_sources": sorted(regressed_sources),
         "timeline": timeline,
         "ordering_scope": "per_source_only_cross_host_clock_not_causal",
         "source_authenticity_proven": False, "admission_proven": False,
@@ -225,6 +276,8 @@ def main() -> int:
                    help="local mode-0600 JSONL extract; role: sidecar/product/runner/observer/coordinator; repeat")
     p.add_argument("--trace-id", required=True, help="exact lowercase 64-hex correlation trace")
     p.add_argument("--max-heartbeat-age-seconds", type=int, default=90)
+    p.add_argument("--max-heartbeat-gap-seconds", type=int, default=90)
+    p.add_argument("--max-future-skew-seconds", type=int, default=5)
     p.add_argument("--as-of", help="optional timezone-qualified ISO timestamp (for reproducible audit)")
     a = p.parse_args()
     try:
@@ -236,7 +289,9 @@ def main() -> int:
             inputs.append((role, pathlib.Path(path)))
         as_of = _time(a.as_of) if a.as_of else None
         result = reconstruct(inputs, a.trace_id, as_of=as_of,
-                             max_heartbeat_age_seconds=a.max_heartbeat_age_seconds)
+                             max_heartbeat_age_seconds=a.max_heartbeat_age_seconds,
+                             max_heartbeat_gap_seconds=a.max_heartbeat_gap_seconds,
+                             max_future_skew_seconds=a.max_future_skew_seconds)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (OSError, ValueError):

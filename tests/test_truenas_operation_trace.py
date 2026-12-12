@@ -109,7 +109,8 @@ class LifecycleProjectionTests(unittest.TestCase):
     def test_terminal_operation_is_not_stale(self):
         self.store("runner", [
             row("execution", "wait", "started", "op.1", at="2026-12-12T15:00:00Z"),
-            row("execution", "wait", "completed", "op.1", at="2026-12-12T15:00:01Z")
+            row("execution", "wait", "completed", "op.1", at="2026-12-12T15:00:01Z",
+                outcome="succeeded")
         ])
         result = self.project(threshold=1)
         self.assertEqual(result["stale_operation_sources"], [])
@@ -190,6 +191,32 @@ class LifecycleProjectionTests(unittest.TestCase):
         self.assertEqual(result["heartbeat_gap_sources"], ["runner"])
         self.assertEqual(result["stale_operation_sources"], [])
         self.assertFalse(result["reconciliation_accepted"])
+
+    def test_backwards_same_source_clock_does_not_prove_freshness(self):
+        self.store("product", [
+            row("execution", "auth_login", "started", "clock.1",
+                at="2026-12-12T15:28:00Z"),
+            row("execution", "auth_logout", "started", "clock.1",
+                at="2026-12-12T15:20:00Z"),
+        ])
+        result = self.project()
+        self.assertEqual(result["classification"], "SOURCE_TIME_UNTRUSTED")
+        self.assertEqual(result["source_time_regression_sources"], ["product"])
+        self.assertNotIn("product", result["active_operation_sources"])
+
+    def test_temporal_controls_have_explicit_bounds(self):
+        self.store("runner", [
+            row("execution", "task", "started", "op.1"),
+        ])
+        for kwargs in (
+            {"max_heartbeat_gap_seconds": 0},
+            {"max_heartbeat_gap_seconds": True},
+            {"max_heartbeat_gap_seconds": 3601},
+            {"max_future_skew_seconds": -1},
+            {"max_future_skew_seconds": 301},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                trace.reconstruct(self.paths, IDENTITY, as_of=AS_OF, **kwargs)
 
     def test_completed_operation_with_bounded_pulses_is_not_degraded(self):
         self.store("runner", [
