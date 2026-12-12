@@ -1,0 +1,73 @@
+name: RDT&E ephemeral node toolbelt hosted qualification
+on:
+  pull_request:
+    paths:
+      - tools/rdte-nodectl/**
+      - .github/workflows/qualify-rdte-nodectl.yml
+permissions:
+  contents: read
+jobs:
+  go-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact review source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualification (stdlib-only, no native guest or credentials)
+        working-directory: tools/rdte-nodectl
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          go test -race -count=2 ./...
+          go vet ./...
+          go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl" .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-windows-amd64.exe" .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-darwin-arm64" .
+          "${RUNNER_TEMP}/rdte-nodectl" describe >/dev/null
+          echo RDT_E_NODE_TOOLBELT_HOSTED_PASS
+          # A public, synthesized READ-ONLY identity fixture; NOT a coordinator claim.
+          cat > "${RUNNER_TEMP}/read-only-plan.json" <<'JSON'
+          {
+            "schema":"rdte-ephemeral-node-claim/v1","state":"CLAIMED",
+            "request_issue":1002,"source_issue":480,"claim_comment_id":42,
+            "provider":"github-actions","public_repo":"SemperSupra/agent-dispatch",
+            "head_branch":"rdte/truenas-owner-stock-t5-r2-20261211",
+            "head_sha":"0201c178cb34d6ea8902bbac548dc95d3919b648",
+            "base_branch":"rdte/truenas-doe-cold-native-20261211",
+            "workflow":".github/workflows/qualify-truenas-owner-stock-t5-r2-one-shot.yml",
+            "manifest_path":"config/truenas-owner-stock-t5-r2-20261211.json",
+            "manifest_blob":"062bf4792bf6d355ccb7e376e2848cf5d131acd3",
+            "target":"26.0.0-BETA.3","runtime":"stock",
+            "max_heavyweight_guests":1,"attempt":1,"consumer_capsules":[],"no_retry":true
+          }
+          JSON
+          "${RUNNER_TEMP}/rdte-nodectl" status --plan "${RUNNER_TEMP}/read-only-plan.json" --run-id 48793815879 > "${RUNNER_TEMP}/status.json"
+          python3 - "${RUNNER_TEMP}/status.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          assert r["state"]=="EXECUTOR_TERMINAL_EVIDENCE_UNVERIFIED"
+          assert r["run_id"]==48793815879 and r["native_status"]=="completed"
+          assert r["native_conclusion"]=="success"
+          assert r["retirement"]=="UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"
+          PY
+          "${RUNNER_TEMP}/rdte-nodectl" evidence --plan "${RUNNER_TEMP}/read-only-plan.json" --run-id 48793815879 > "${RUNNER_TEMP}/evidence.json"
+          python3 - "${RUNNER_TEMP}/evidence.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          assert r["evidence_state"]=="METADATA_ONLY_UNVERIFIED"
+          assert any(a["name"]=="truenas-owner-stock-t5-native-result" for a in r["artifacts"])
+          assert len(r["jobs"])==2
+          PY
+          "${RUNNER_TEMP}/rdte-nodectl" stop --plan "${RUNNER_TEMP}/read-only-plan.json" --run-id 48793815879 > "${RUNNER_TEMP}/stop.json"
+          python3 - "${RUNNER_TEMP}/stop.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          assert r["state"]=="ALREADY_TERMINAL_NO_NEW_EFFECT"
+          PY
+          echo RDT_E_NODE_LIVE_READONLY_PARITY_PASS
