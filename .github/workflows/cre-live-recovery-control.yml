@@ -16,7 +16,12 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [plain, detector, freeze, follower_exit, missing_trace, freeze_follower_exit, freeze_missing_trace, cleanup_identity, cleanup_identity_paused, cleanup_transport]
     env:
+      CRE_DETECTOR_MODE: ${{ matrix.mode }}
       GOTOOLCHAIN: local
       GOPROXY: 'off'
       GOSUMDB: 'off'
@@ -39,9 +44,104 @@ jobs:
           op=qualification/cre/live_recovery_control/live_control.py
           target="$RUNNER_TEMP/cre-live-recovery-r15"
           args=(--checkout "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --output "$target")
+          case "$CRE_DETECTOR_MODE" in
+            plain) ;;
+            detector) args+=(--detect-denial);;
+            freeze) args+=(--detect-denial --freeze-resume);;
+            follower_exit) args+=(--detect-denial --observer-fault follower-exit);;
+            missing_trace) args+=(--detect-denial --missing-trace);;
+            freeze_follower_exit) args+=(--detect-denial --freeze-resume --observer-fault follower-exit);;
+            freeze_missing_trace) args+=(--detect-denial --freeze-resume --observer-fault missing-trace);;
+            cleanup_identity) args+=(--cleanup-fault identity);;
+            cleanup_identity_paused) args+=(--cleanup-fault identity-paused);;
+            cleanup_transport) args+=(--cleanup-fault transport);;
+            *) exit 2;;
+          esac
           python3 "$op" describe
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0,"qualification/cre/live_recovery_control")
+          from live_control import parse_denial
+          valid='17 open("/case/input.bin",O_WRONLY) = -1 errno=30 (Read-only file system)'
+          assert parse_denial(valid)["errno"] == 30
+          assert parse_denial(valid.replace("errno=30","errno=13"))["errno"] == 13
+          assert parse_denial('17 open("/case/input.bin",O_RDONLY) = 3') is None
+          assert parse_denial(valid.replace("/case/input.bin","/case/other.bin")) is None
+          for bad in (valid+"\n"+valid,valid.replace("-1 errno=30 (Read-only file system)","3"),valid.replace("errno=30","errno=2"),"x"*65537):
+              try: parse_denial(bad)
+              except RuntimeError: pass
+              else: raise AssertionError("invalid trace accepted")
+          print("TRACE_PARSER_CONTROLS_PASS")
+          PY
           if python3 "$op" exercise "${args[@]}"; then exit 1; else test "$?" -eq 2; fi
           test ! -e "$target"
+          if [[ "$CRE_DETECTOR_MODE" == cleanup_* ]]; then
+            if python3 "$op" exercise --admitted-disposable "${args[@]}"; then exit 1; else test "$?" -eq 1; fi
+            python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"cre-live-recovery-r15"
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["outcome"]=="FAIL_OR_BLOCKED"
+          assert r["first_failure"]=="RuntimeError: injected exercise abort before gate release"
+          assert r["retirement"]=="FIXTURE_CONFIRMED_ABSENT"
+          assert r["checkout"]==os.environ["GITHUB_SHA"]
+          assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
+          mode=os.environ["CRE_DETECTOR_MODE"]
+          paused=mode=="cleanup_identity_paused"
+          transport=mode=="cleanup_transport"
+          kind="transport" if transport else ("identity-paused" if paused else "identity")
+          assert r["cleanup_fault"]=={"kind":kind,"injected":True,"both_live_before_abort":True,"gate_released":False}
+          assert r["checks"]["both_live_and_gated"] and r["checks"]["distinct_bodies"]
+          assert "release_sibling_gate" not in r["checks"] and "sibling_recovered_bytes" not in r["checks"]
+          assert "retirement_failure" not in r and "gate_close_failures" not in r
+          c=r["cleanup_observations"]
+          a=c["attempts"]
+          refusal="TRANSPORT_REFUSED_INJECTED" if transport else "REFUSED_INJECTED"
+          assert [(x["arm"],x["outcome"]) for x in a]==[("owned",refusal),("sibling","CONFIRMED_ABSENT"),("owned","CONFIRMED_ABSENT")]
+          assert a[0]["remove_ack"] is False
+          if transport:
+              import errno
+              assert a[0]["reason"]=="disconnected read-only lookup"
+              t=a[0]["transport"]
+              assert set(t)=={"socket_errno","client_exit","operation","mutation_issued","endpoint"}
+              assert t["socket_errno"]==errno.ECONNREFUSED and type(t["client_exit"]) is int and t["client_exit"]>0
+              assert t["operation"]=="read_only_inspect" and t["mutation_issued"] is False
+              assert t["endpoint"]=="isolated_non_listening_unix_socket"
+          else:
+              assert a[0]["reason"]=="fixture ownership or image mismatch" and "transport" not in a[0]
+          assert a[0]["container"]==a[2]["container"]!=a[1]["container"]
+          assert a[0]["owner"]==a[2]["owner"]!=a[1]["owner"]
+          assert a[1].get("paused_before",False)==paused and a[1].get("thawed",False)==paused
+          assert a[2].get("paused_before",False) is False
+          if paused:
+              assert r["observations"]["cleanup_pause"]["outcome"]=="PAUSE_ACK"
+          for rec in a[1:]:
+              arm=rec["arm"]
+              body=r["observations"][arm+"_live"]["body"]
+              assert rec["container"]==body["container"] and rec["owner"]==body["owner"]
+              assert rec["remove_ack"] and rec["inventory_empty"] and rec["process_cgroup_retired"]
+              assert rec["cgroup_after"] in ("EMPTY","ABSENT_AT_OBSERVED_PATH")
+              assert rec["scratch_hex"]=="ffffffff"
+              assert (p/arm/"scratch"/"result.bin").read_bytes()==bytes([255])*4
+              assert r["checks"][arm+"_inventory_empty"]
+              assert re.fullmatch(r"[a-f0-9]{32}-(owned|sibling)",rec["owner"])
+              assert not subprocess.check_output(["docker","ps","-aq","--no-trunc","--filter","label=cre.live-recovery.owner="+rec["owner"]],text=True).strip()
+              cg=pathlib.Path(body["cgroup"])
+              if cg.exists():
+                  assert "populated 0" in (cg/"cgroup.events").read_text().splitlines()
+              try:
+                  ticks=int((pathlib.Path("/proc")/str(body["pid"])/"stat").read_text().rsplit(")",1)[1].split()[19])
+              except FileNotFoundError:
+                  pass
+              else:
+                  assert ticks!=body["start_ticks"]
+          assert c["image"]=="TAG_CONFIRMED_ABSENT" and r["checks"]["owned_image_tag_retired"]
+          assert re.fullmatch(r"cre-live-recovery:[a-f0-9]{32}",c["image_tag"])
+          assert not subprocess.check_output(["docker","image","ls","-q","--filter","reference="+c["image_tag"]],text=True).strip()
+          print("INDEPENDENT_RETIREMENT_FAULT_AUDIT_PASS",mode)
+          PY
+            exit 0
+          fi
           python3 "$op" exercise --admitted-disposable "${args[@]}"
           python3 - <<'PY'
           import json, os, pathlib
@@ -51,6 +151,16 @@ jobs:
           assert r["checkout"]==os.environ["GITHUB_SHA"]
           assert r["run_id"]==os.environ["GITHUB_RUN_ID"] and r["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]
           expected={"source_pin","base_identity","fresh_image_tag","base_layers","distinct_bodies","both_live_and_gated","foreign_and_stale_stop_refused","fresh_external_observation","bounded_stop_ack","owned_terminal_non_oom","owned_process_and_cgroup_retired","stopped_before_recovery_effect","sibling_survived_stop","release_sibling_gate","sibling_recovered_bytes","sibling_process_and_cgroup_retired","owned_inventory_empty","sibling_inventory_empty","owned_image_tag_retired"}
+          mode=os.environ["CRE_DETECTOR_MODE"]
+          detector=mode!="plain"
+          freeze=mode.startswith("freeze")
+          fault=mode.endswith(("follower_exit","missing_trace"))
+          if fault:
+              expected.update(("owned_observation_unavailable_no_effect","sibling_observation_available_owned_gate_closed"))
+          elif detector:
+              expected.add("both_attempted_writes_denied_before_release")
+          if freeze:
+              expected.update(("freeze_foreign_stale_refused","sibling_frozen_observed","thaw_foreign_stale_refused","owned_unchanged_during_freeze","sibling_thawed_same_incarnation"))
           assert set(r["checks"])==expected and all(v is True for v in r["checks"].values())
           obs=r["observations"]
           assert obs["owned_live"]["body"]==obs["owned_second_live"]["body"]==obs["stop"]["body"]
@@ -59,6 +169,52 @@ jobs:
           assert r["owned_exit"] in (137,143) and r["sibling_exit"]==0 and r["sibling_output"]=="0efffaaa"
           assert (p/"owned"/"scratch"/"result.bin").read_bytes()==bytes([255])*4
           assert (p/"sibling"/"scratch"/"result.bin").read_bytes().hex()=="0efffaaa"
+          if detector:
+              import re
+              events=r["denial_observations"]
+              assert set(events)==({"sibling"} if fault else {"owned","sibling"})
+              for name,event in events.items():
+                  assert event["body"]==obs[name+"_live"]["body"]
+                  assert event["observed_monotonic_ns"]>=obs[name+"_live"]["observed_monotonic_ns"]
+                  assert event["operation"]=="open_write" and event["resource"]=="/case/input.bin"
+                  assert event["vantage"]=="qemu_user_syscall_trace" and event["errno"] in (13,30)
+                  assert event["outcome"]=="DENIED_BEFORE_WRITE_OPEN" and event["independent_scratch_hex"]=="ffffffff"
+                  assert re.fullmatch(r'\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)\s*=\s*-1\s+errno=(13|30)(?:\s+\([^)]*\))?',event["trace_line"])
+          else:
+              assert "denial_observations" not in r
+          if freeze:
+              target=obs["sibling_live"]["body"]
+              f=r["freeze_observations"]
+              assert set(f)=={"before","frozen","still_frozen","resumed"}
+              for key,want in (("before",0),("frozen",1),("still_frozen",1),("resumed",0)):
+                  assert f[key]["body"]==target and f[key]["frozen"]==want and f[key]["provider_paused"]==bool(want)
+              assert f["before"]["observed_monotonic_ns"] < f["frozen"]["observed_monotonic_ns"] < f["still_frozen"]["observed_monotonic_ns"] < f["resumed"]["observed_monotonic_ns"]
+              assert obs["pause"]["outcome"]=="PAUSE_ACK" and obs["thaw"]["outcome"]=="THAW_ACK"
+              assert all(obs[x]["body"]==target and 0<=obs[x]["elapsed_ms"]<12000 for x in ("pause","thaw"))
+              assert all(obs[x]["outcome"]=="REFUSED_OR_UNKNOWN" for x in ("foreign_pause","stale_pause","foreign_thaw","stale_thaw"))
+              assert f["resumed"]["body"]==obs["sibling_live"]["body"] and r["sibling_output"]=="0efffaaa"
+          else:
+              assert "freeze_observations" not in r
+          if fault:
+              loss=r["observer_fault"]
+              assert loss["body"]==obs["owned_live"]["body"]==obs["stop"]["body"]
+              assert loss["injected"] is True and loss["accepted_gate_observation"] is False
+              assert loss["independent_scratch_hex"]=="ffffffff"
+              if mode.endswith("follower_exit"):
+                  assert loss["outcome"]=="OBSERVER_LOST" and loss["observer_exit"]==-9
+                  assert loss["observer_pid"]>0 and loss["elapsed_ms"]>=0
+                  assert re.fullmatch(r'\d+\s+open\("/case/input\.bin",O_WRONLY(?:\|[^)]*)?\)\s*=\s*-1\s+errno=(13|30)(?:\s+\([^)]*\))?',loss["prior_trace_not_current"])
+              else:
+                  assert loss["outcome"]=="OBSERVATION_DEADLINE" and loss["deadline_ms"]==2000
+                  assert 1800<=loss["elapsed_ms"]<8000
+              print("OBSERVER_FAULT_INDEPENDENT_AUDIT_PASS",mode)
+          else:
+              assert "observer_fault" not in r
+          assert "missing_observation" not in r
+          c=r["cleanup_observations"]
+          assert [(x["arm"],x["outcome"]) for x in c["attempts"]]==[("owned","CONFIRMED_ABSENT"),("sibling","CONFIRMED_ABSENT")]
+          assert c["image"]=="TAG_CONFIRMED_ABSENT"
+          assert all(x["inventory_empty"] and x["process_cgroup_retired"] and x["remove_ack"] for x in c["attempts"])
           assert r["first_failure"] is None
           print("LIVE_RECOVERY_INDEPENDENT_AUDIT_PASS",len(expected))
           PY
@@ -66,7 +222,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cre-live-recovery-control-receipt
+          name: cre-live-recovery-control-receipt-${{ matrix.mode }}
           path: ${{ runner.temp }}/cre-live-recovery-r15/receipt.json
           if-no-files-found: warn
           retention-days: 7
