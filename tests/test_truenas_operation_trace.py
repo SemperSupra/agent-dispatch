@@ -159,5 +159,51 @@ class LifecycleProjectionTests(unittest.TestCase):
             self.project()
 
 
+    def test_phase_completion_without_operation_outcome_is_not_terminal(self):
+        self.store("product", [
+            row("execution", "truenas_login", "started", "op.1", at="2026-12-12T15:00:00Z"),
+            row("execution", "truenas_login", "completed", "op.1", at="2026-12-12T15:00:01Z"),
+        ])
+        result = self.project(threshold=30)
+        self.assertEqual(result["classification"], "LIVENESS_STALE_OR_LOST")
+        self.assertEqual(result["stale_operation_sources"], ["product"])
+        self.assertFalse(result["provider_effect_proven"])
+
+    def test_future_source_event_is_time_untrusted_not_live(self):
+        self.store("runner", [
+            row("execution", "wait", "started", "op.future", at="2026-12-12T16:00:00Z"),
+        ])
+        result = self.project(threshold=60)
+        self.assertEqual(result["classification"], "SOURCE_TIME_UNTRUSTED")
+        self.assertEqual(result["future_event_sources"], ["runner"])
+        self.assertNotIn("runner", result["active_operation_sources"])
+        self.assertFalse(result["native_execution_proven"])
+
+    def test_long_completed_operation_without_pulses_is_observability_degraded(self):
+        self.store("runner", [
+            row("execution", "task", "started", "op.1", at="2026-12-12T15:00:00Z"),
+            row("execution", "task", "completed", "op.1",
+                at="2026-12-12T15:05:00Z", outcome="succeeded"),
+        ])
+        result = self.project()
+        self.assertEqual(result["classification"], "OBSERVABILITY_DEGRADED")
+        self.assertEqual(result["heartbeat_gap_sources"], ["runner"])
+        self.assertEqual(result["stale_operation_sources"], [])
+        self.assertFalse(result["reconciliation_accepted"])
+
+    def test_completed_operation_with_bounded_pulses_is_not_degraded(self):
+        self.store("runner", [
+            row("execution", "task", "started", "op.1", at="2026-12-12T15:00:00Z"),
+            row("execution", "task", "heartbeat", "op.1", at="2026-12-12T15:01:00Z"),
+            row("execution", "task", "heartbeat", "op.1", at="2026-12-12T15:02:00Z"),
+            row("execution", "task", "heartbeat", "op.1", at="2026-12-12T15:03:00Z"),
+            row("execution", "task", "completed", "op.1",
+                at="2026-12-12T15:04:00Z", outcome="succeeded"),
+        ])
+        result = self.project()
+        self.assertEqual(result["heartbeat_gap_sources"], [])
+        self.assertEqual(result["stale_operation_sources"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
