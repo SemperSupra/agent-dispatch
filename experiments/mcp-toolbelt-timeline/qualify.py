@@ -428,16 +428,29 @@ def qualify(root):
         replacement_gateway = start_gateway(root)
         require("replacement_uses_new_container", bool(replacement_gateway)
                 and replacement_gateway != original_gateway)
-        old_session_refusal = denied(invoke(token["alpha"], sessions["alpha"], "alpha", continuation))
-        stale = NEGATIVE_OBSERVATIONS[-1]
-        stale.update(case="old_session_on_replacement",
-                     upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
-                     grant_check_delta=alpha.grant_checks - grant_checks,
-                     anchor_read_delta=alpha.reads - reads)
-        require("old_session_refused_before_owner_check",
-                old_session_refusal and stale["classification"] == "invalid_or_unavailable_request"
+        refusal = denied(invoke(None, sessions["alpha"], "alpha", continuation))
+        unauthenticated = NEGATIVE_OBSERVATIONS[-1]
+        unauthenticated.update(case="old_session_without_jwt_on_replacement",
+                               upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                               grant_check_delta=alpha.grant_checks - grant_checks,
+                               anchor_read_delta=alpha.reads - reads)
+        require("old_session_id_without_jwt_refused_before_owner_check",
+                refusal and unauthenticated["http_status"] in (401, 403)
                 and (alpha.calls, beta.calls) == calls
                 and (alpha.reads, alpha.grant_checks) == (reads, grant_checks))
+
+        # This pinned gateway can accept an old session identifier with a valid
+        # JWT. Prove the request still makes a new owner access decision.
+        reused = invoke(token["alpha"], sessions["alpha"], "alpha", continuation)
+        reuse_observation = {
+            "http_status": reused[0],
+            "upstream_call_delta": [alpha.calls - calls[0], beta.calls - calls[1]],
+            "grant_check_delta": alpha.grant_checks - grant_checks,
+            "anchor_read_delta": alpha.reads - reads,
+        }
+        require("authorized_old_session_id_reuse_checks_current_owner_grant",
+                page(reused) == rest and reuse_observation["upstream_call_delta"] == [1, 0]
+                and reuse_observation["grant_check_delta"] == 1 and reuse_observation["anchor_read_delta"] == 1)
         status, body, reopened = initialize(token["alpha"])
         require("fresh_session_after_replacement", status == 200 and "result" in body
                 and bool(reopened) and reopened not in (sessions["alpha"], alpha_second_session))
@@ -449,23 +462,25 @@ def qualify(root):
         require("replacement_reads_previous_fixed_snapshot",
                 page(invoke(token["alpha"], reopened, "alpha", continuation)) == rest)
 
-        reads, grant_checks = alpha.reads, alpha.grant_checks
-        calls = (alpha.calls, beta.calls)
         alpha.observe_grant.clear()
-        refusal = denied(invoke(token["alpha"], reopened, "alpha", continuation))
-        denied_by_owner = NEGATIVE_OBSERVATIONS[-1]
-        denied_by_owner.update(case="owner_grant_revoked_after_replacement",
-                               upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
-                               grant_check_delta=alpha.grant_checks - grant_checks,
-                               anchor_read_delta=alpha.reads - reads)
-        require("replacement_continuation_rechecks_owner_grant_before_anchor_read",
-                refusal and denied_by_owner["tool_error"] and alpha.calls == calls[0] + 1
-                and beta.calls == calls[1] and alpha.grant_checks == grant_checks + 1 and alpha.reads == reads)
+        for label, session in (("fresh", reopened), ("reused", sessions["alpha"])):
+            reads, grant_checks = alpha.reads, alpha.grant_checks
+            calls = (alpha.calls, beta.calls)
+            refusal = denied(invoke(token["alpha"], session, "alpha", continuation))
+            denied_by_owner = NEGATIVE_OBSERVATIONS[-1]
+            denied_by_owner.update(case=label+"_session_owner_grant_revoked_after_replacement",
+                                   upstream_call_delta=[alpha.calls - calls[0], beta.calls - calls[1]],
+                                   grant_check_delta=alpha.grant_checks - grant_checks,
+                                   anchor_read_delta=alpha.reads - reads)
+            require(label+"_session_rechecks_revoked_owner_grant_before_anchor_read",
+                    refusal and denied_by_owner["tool_error"] and alpha.calls == calls[0] + 1
+                    and beta.calls == calls[1] and alpha.grant_checks == grant_checks + 1 and alpha.reads == reads)
         require("read_does_not_write_journal_or_publish",
                 before == [(op.path.read_bytes(), op.owner.path.read_bytes(), op.owner.calls)
                            for op in (alpha, beta)])
         return {"upstream_calls": [alpha.calls, beta.calls], "anchor_reads": [alpha.reads, beta.reads],
-                "owner_grant_checks": [alpha.grant_checks, beta.grant_checks]}
+                "owner_grant_checks": [alpha.grant_checks, beta.grant_checks],
+                "authorized_session_id_reuse": reuse_observation}
 
 
 def main():
