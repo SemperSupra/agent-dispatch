@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import stat
 import sys
@@ -35,19 +36,50 @@ def provider_map(path: pathlib.Path, *, snapshot=None):
 
 
 def provider_snapshot(path: pathlib.Path):
-    """Read one bounded, nonaliased registry file before lowering."""
+    """Read one bounded registry from an opened inode, not a second path lookup.
+
+    lstat/open must name the same single-link regular file. The descriptor
+    stays open while reading; path, inode and mutation times are rechecked
+    before permitting executable provider lowering. This detects ordinary
+    changes, not malicious ABA on an untrusted filesystem.
+    """
     before=path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or not 0<before.st_size<=65536:
         raise SessionError("unsafe capsule provider registry file")
-    raw=path.read_bytes()
-    if len(raw)!=before.st_size:
-        raise SessionError("provider registry changed while reading")
+    flags=os.O_RDONLY | getattr(os,"O_CLOEXEC",0) | getattr(os,"O_NOFOLLOW",0)
+    fd=os.open(path,flags)
+    try:
+        opened=os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1 or
+                (opened.st_dev,opened.st_ino)!=(before.st_dev,before.st_ino) or
+                (opened.st_size,opened.st_mtime_ns,opened.st_ctime_ns)!=
+                (before.st_size,before.st_mtime_ns,before.st_ctime_ns)):
+            raise SessionError("provider registry changed before opening")
+        chunks=[]
+        remaining=65537
+        while remaining:
+            chunk=os.read(fd,remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining-=len(chunk)
+        raw=b"".join(chunks)
+        current=os.fstat(fd)
+        after=path.lstat()
+        expected=(opened.st_dev,opened.st_ino,opened.st_size,opened.st_mtime_ns,opened.st_ctime_ns)
+        if (len(raw)!=opened.st_size or
+                (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=expected or
+                (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=expected or
+                not stat.S_ISREG(after.st_mode) or after.st_nlink!=1):
+            raise SessionError("provider registry changed while reading")
+    finally:
+        os.close(fd)
     try:
         snapshot=json.loads(raw)
     except (ValueError,UnicodeDecodeError) as exc:
         raise SessionError("invalid capsule provider registry JSON") from exc
     provider_map(path,snapshot=snapshot)
-    return raw,(before.st_dev,before.st_ino),snapshot
+    return raw,(opened.st_dev,opened.st_ino),snapshot
 
 
 def unchanged_registry(path: pathlib.Path, expected_raw: bytes, identity: tuple[int,int]):
