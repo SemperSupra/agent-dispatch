@@ -6,6 +6,7 @@ import json
 import pathlib
 import stat
 import sys
+import tempfile
 
 from truenas_session_manifest import SessionError, manifest_digest, validate_manifest
 
@@ -59,7 +60,13 @@ def unchanged_registry(path: pathlib.Path, expected_raw: bytes, identity: tuple[
 
 def lower_single(manifest_path, targets_path, providers_path):
     provider_raw,provider_identity,provider_doc=provider_snapshot(providers_path)
-    validated=validate_manifest(manifest_path,targets_path,providers_path)
+    # The validator and the final provider selection must use the SAME
+    # bytes; checking the live path twice alone would permit an ABA swap.
+    with tempfile.TemporaryDirectory(prefix="tn-provider-snapshot-") as directory:
+        pinned=pathlib.Path(directory)/"providers.json"
+        pinned.write_bytes(provider_raw)
+        pinned.chmod(0o600)
+        validated=validate_manifest(manifest_path,targets_path,pinned)
     manifest=load_json(manifest_path)
     if (manifest.get("manifest_sha256") != validated["manifest_sha256"]
             or manifest_digest(manifest) != validated["manifest_sha256"]):
