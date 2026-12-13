@@ -1,0 +1,224 @@
+name: ARM accelerator witness A01
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a01.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hexagon:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        mode: [scalar, hvx]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - name: Execute synthetic Linux-user instruction witnesses
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          uname -a > out/host.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user clang-18 lld-18 llvm-18
+          dpkg-query -W qemu-user clang-18 lld-18 llvm-18 > out/packages.txt
+          qemu-hexagon --version > out/qemu-version.txt
+          qemu-hexagon -cpu help > out/cpus.txt 2>&1 || true
+          python3 - <<'PY'
+          import json, os, pathlib, random, struct, subprocess, time
+          o=pathlib.Path('out')
+          mode=os.environ['MODE']
+          pairs=[(0,0),(3,4),(17,25),(127,126)]
+          random.Random(1204).shuffle(pairs)
+          results=[]
+          for i,(a,b) in enumerate(pairs):
+              for rep in range(2):
+                  p=o/f'{mode}-{i}-{rep}'
+                  if mode=='scalar':
+                      asm=f'.text\n.globl _start\n_start:\n r1 = #{a}\n r2 = #{b}\n r0 = add(r1,r2)\n r6 = #94\n trap0(#1)\n'
+                      expected=a+b
+                  else:
+                      asm=f'.text\n.globl _start\n_start:\n r1 = #{a}\n r2 = #{b}\n v0 = vsplat(r1)\n v1 = vsplat(r2)\n v2.w = vadd(v0.w,v1.w)\n r3 = ##output\n vmem(r3) = v2\n r0 = #1\n r1 = r3\n r2 = #128\n r6 = #64\n trap0(#1)\n r0 = #0\n r6 = #94\n trap0(#1)\n.bss\n.balign 128\noutput:\n.space 128\n'
+                      expected=0
+                  s=p.with_suffix('.s');s.write_text(asm)
+                  cmd=['clang-18','--target=hexagon','-mcpu=hexagonv69']
+                  if mode=='hvx':cmd+=['-mhvx','-mhvx-length=128B']
+                  cmd+=['-c',str(s),'-o',str(p.with_suffix('.o'))]
+                  subprocess.run(cmd,check=True)
+                  subprocess.run(['ld.lld-18','-static','-e','_start','-o',str(p),str(p.with_suffix('.o'))],check=True)
+                  with p.with_suffix('.disasm').open('w') as f:
+                      subprocess.run(['llvm-objdump-18','-d',str(p)],stdout=f,check=True)
+                  t=time.monotonic_ns()
+                  proc=subprocess.run(['qemu-hexagon','-cpu','v69','-d','in_asm','-D',str(p.with_suffix('.trace')),'-strace',str(p)],capture_output=True,timeout=10)
+                  elapsed=time.monotonic_ns()-t
+                  p.with_suffix('.stdout').write_bytes(proc.stdout)
+                  p.with_suffix('.stderr').write_bytes(proc.stderr)
+                  assert proc.returncode==expected,(mode,a,b,proc.returncode,expected)
+                  if mode=='hvx':
+                      assert proc.stdout==struct.pack('<32I',*([a+b]*32))
+                      assert proc.stdout!=struct.pack('<32I',*([a+b+1]*32))
+                  else:
+                      assert proc.returncode!=(expected+1)%256
+                  assert p.with_suffix('.trace').stat().st_size>0
+                  results.append(dict(a=a,b=b,rep=rep,exit=proc.returncode,expected=expected,elapsed_ns=elapsed,wrong_oracle_rejected=True))
+                  (o/'results.json').write_text(json.dumps({'mode':mode,'scope':'synthetic Linux-user ISA only; no DSP firmware or hardware equivalence','rows':results},indent=2))
+          bad=o/'invalid.elf';bad.write_bytes(b'not an ELF')
+          p=subprocess.run(['qemu-hexagon',str(bad)],capture_output=True,timeout=10)
+          (o/'invalid.stderr').write_bytes(p.stderr)
+          assert p.returncode!=0
+          print(json.dumps(results))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: accelerator-hexagon-${{ matrix.runner }}-${{ matrix.mode }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  graphics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Run software graphics compute against independent CPU oracle
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc libegl1-mesa-dev libgles2-mesa-dev mesa-vulkan-drivers vulkan-tools glslang-tools
+          dpkg-query -W libegl1-mesa-dev libgles2-mesa-dev mesa-vulkan-drivers vulkan-tools glslang-tools > out/packages.txt
+          cat > out/compute.c <<'C'
+          #include <EGL/egl.h>
+          #include <GLES3/gl31.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"failed at line %d: %s\n",__LINE__,#x);return 1;} } while(0)
+          int main(void) {
+            EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+            REQUIRE(d!=EGL_NO_DISPLAY && eglInitialize(d,0,0));
+            REQUIRE(eglBindAPI(EGL_OPENGL_ES_API));
+            EGLint a[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_NONE};
+            EGLConfig cfg; EGLint n;
+            REQUIRE(eglChooseConfig(d,a,&cfg,1,&n)&&n==1);
+            EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+            EGLContext ctx=eglCreateContext(d,cfg,EGL_NO_CONTEXT,ca);
+            EGLint pa[]={EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE};
+            EGLSurface s=eglCreatePbufferSurface(d,cfg,pa);
+            REQUIRE(ctx!=EGL_NO_CONTEXT&&s!=EGL_NO_SURFACE&&eglMakeCurrent(d,s,s,ctx));
+            const char *renderer=(const char*)glGetString(GL_RENDERER);
+            REQUIRE(renderer && (strstr(renderer,"llvmpipe")||strstr(renderer,"softpipe")));
+            printf("renderer=%s version=%s\n",renderer,glGetString(GL_VERSION));
+            const char *src="#version 310 es\nlayout(local_size_x=16) in; layout(std430,binding=0) buffer B { uint v[]; }; void main(){ uint i=gl_GlobalInvocationID.x; v[i]=v[i]*3u+7u; }";
+            GLuint sh=glCreateShader(GL_COMPUTE_SHADER); glShaderSource(sh,1,&src,0);glCompileShader(sh);
+            GLint ok=0; glGetShaderiv(sh,GL_COMPILE_STATUS,&ok);
+            if(!ok){char msg[4096];glGetShaderInfoLog(sh,sizeof(msg),0,msg);fprintf(stderr,"%s\n",msg);return 1;}
+            GLuint prog=glCreateProgram();glAttachShader(prog,sh);glLinkProgram(prog);glGetProgramiv(prog,GL_LINK_STATUS,&ok);REQUIRE(ok);
+            glUseProgram(prog);GLuint buf;glGenBuffers(1,&buf);glBindBuffer(GL_SHADER_STORAGE_BUFFER,buf);
+            const int order[][2]={{128,19},{32,0},{128,0},{32,19}};
+            for(int r=0;r<3;r++) for(int k=0;k<4;k++){
+              int size=order[(k+r)%4][0],seed=order[(k+r)%4][1];uint32_t v[128];
+              for(int i=0;i<size;i++)v[i]=(uint32_t)i*17u+(uint32_t)seed;
+              glBufferData(GL_SHADER_STORAGE_BUFFER,size*sizeof(uint32_t),v,GL_DYNAMIC_COPY);
+              glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buf);
+              glDispatchCompute(size/16,1,1);glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);glFinish();
+              REQUIRE(glGetError()==GL_NO_ERROR);
+              uint32_t *p=glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,size*sizeof(uint32_t),GL_MAP_READ_BIT);
+              REQUIRE(p);
+              unsigned wrong=0;uint64_t sum=0;
+              for(int i=0;i<size;i++){uint32_t e=v[i]*3u+7u;REQUIRE(p[i]==e);wrong+=(p[i]!=e+1u);sum+=p[i];}
+              REQUIRE(wrong==(unsigned)size);REQUIRE(glUnmapBuffer(GL_SHADER_STORAGE_BUFFER));
+              printf("size=%d seed=%d rep=%d sum=%llu wrong_oracle_rejected=%u PASS\n",size,seed,r,(unsigned long long)sum,wrong);
+            }
+            glDeleteBuffers(1,&buf);glDeleteProgram(prog);glDeleteShader(sh);
+            eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroySurface(d,s);eglDestroyContext(d,ctx);eglTerminate(d);
+            return 0;
+          }
+          C
+          gcc -Wall -Wextra -O2 out/compute.c -o out/compute -lEGL -lGLESv2
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 timeout 30 out/compute | tee out/compute.log
+          test "$(grep -c ' PASS$' out/compute.log)" -eq 12
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          VK_DRIVER_FILES="$icd" vulkaninfo --summary > out/vulkan-summary.txt 2> out/vulkan.stderr
+          grep -q 'PHYSICAL_DEVICE_TYPE_CPU' out/vulkan-summary.txt
+          cat > out/probe.comp <<'GLSL'
+          #version 450
+          layout(local_size_x=16) in;
+          layout(set=0,binding=0) buffer B { uint v[]; };
+          void main(){uint i=gl_GlobalInvocationID.x;v[i]=v[i]*3u+7u;}
+          GLSL
+          glslangValidator -V out/probe.comp -o out/probe.spv > out/spirv.log
+          printf '%s\n' 'GLES execution only; Vulkan capability and shader compilation only; no native GPU or timing equivalence.' > out/scope.txt
+          sha256sum out/compute.c out/compute out/probe.comp out/probe.spv out/compute.log > out/sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: accelerator-software-graphics
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  qemu-interface:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Materialize public exact emulator and distribution comparator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o emu.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Paired stopped-machine interface observation and refusal control
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,pathlib,subprocess
+          o=pathlib.Path('out')
+          rows=[]
+          for name,exe in [('distribution','/usr/bin/qemu-system-aarch64'),('retained','out/qemu-system-aarch64')]:
+              base=[exe,'-machine','virt','-cpu','cortex-a57','-m','256','-nodefaults','-display','none','-serial','none','-monitor','none','-S']
+              for rep in range(2):
+                  for present in (False,True):
+                      label=f'{name}-{rep}-{int(present)}'
+                      args=base+(['-device','virtio-gpu-device'] if present else [])+['-qmp','stdio']
+                      cmds=[{'execute':'qmp_capabilities'},{'execute':'query-status'},{'execute':'human-monitor-command','arguments':{'command-line':'info qtree'}},{'execute':'query-status'},{'execute':'quit'}]
+                      inp=''.join(json.dumps(dict(c,id=i))+'\n' for i,c in enumerate(cmds))
+                      p=subprocess.run(args,input=inp,text=True,capture_output=True,timeout=20)
+                      (o/(label+'.qmp.jsonl')).write_text(p.stdout)
+                      (o/(label+'.stderr')).write_text(p.stderr)
+                      assert p.returncode==0,(label,p.returncode,p.stderr)
+                      messages=[json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+                      responses={m['id']:m for m in messages if 'id' in m}
+                      assert set(responses)==set(range(5)),responses
+                      assert all('return' in m for m in responses.values()),responses
+                      assert not responses[1]['return']['running'] and not responses[3]['return']['running']
+                      tree=responses[2]['return']
+                      assert ('dev: virtio-gpu-device' in tree)==present,(label,tree)
+                      rows.append(dict(executor=name,rep=rep,device_present=present,running=False,scope='generic virt QOM enumeration, no guest execution or hardware equivalence'))
+                      (o/'qemu-results.json').write_text(json.dumps(rows,indent=2))
+              p=subprocess.run(base+['-device','rdte-invalid-accelerator-name'],capture_output=True,text=True,timeout=10)
+              (o/(name+'-invalid.stderr')).write_text(p.stderr)
+              assert p.returncode!=0 and 'rdte-invalid-accelerator-name' in p.stderr
+          print(json.dumps(rows))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: accelerator-qemu-interface
+          path: |
+            out/*.json
+            out/*.jsonl
+            out/*.stderr
+          retention-days: 7
+          if-no-files-found: error
