@@ -1,0 +1,39 @@
+name: Quest 3 A11-C compiled guest ELF admission
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-a11c-elf-admission.yml'
+      - 'rdte/quest3/a11c_elf_admission.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compiled-elf-admission:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [arm, hexagon]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install public LLVM cross-toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 binutils
+      - name: Compile real synthetic guest and replay A10 ELF admission negatives
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/a11c_elf_admission.py
+      - name: Preserve original compiler and verifier results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-a11c-${{ matrix.side }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
