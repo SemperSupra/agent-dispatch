@@ -26,7 +26,7 @@ SHAPES = {"ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64"}
 TOOLBELT_PROFILE = "toolbelt-m1-anchored-timeline-v1"
 FOUNDRY_DIRECTORY_PROFILE = "foundry-ioc-directory-custody-v1"
 WORKLOADS = {"arithmetic-oracle", "sealed-contract-native", "microsoft-devproxy-mock", "azurite-blob-transport", "mail-synthetic-baseline", "mail-openworker-policy", "mail-ragmail-loss-witness", "mail-evidence-go-challenge", "mail-openworker-headless-mail", "mail-openworker-scripted", "mail-temporal-swipl-r2","mail-temporal-postgres-r2", "mail-temporal-xtdb-r2","mail-xtdb-frozen-oracle-r3", "mail-qwen-real-cpu"}
-WORKLOADS.update((TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE))
+WORKLOADS.update((TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE, "browserparity-chromium-fixture"))
 FIELDS = {"schema", "assignment_id", "runner", "workload", "timeout_seconds",
           "data_class", "max_attempts", "max_cost_usd"}
 MAX_BYTES = 4096
@@ -73,6 +73,14 @@ def read_request(name: str) -> tuple[dict, str]:
                 obj["runner"] != "ubuntu-24.04" or
                 type(obj["timeout_seconds"]) is not int or obj["timeout_seconds"] != 420):
             raise Denied("MODEL_FIXED_PROFILE_REQUIRED")
+    elif (name == "requests/gha/browserparity-chromium-fixture-v1.json" or
+            obj["workload"] == "browserparity-chromium-fixture"):
+        if (name != "requests/gha/browserparity-chromium-fixture-v1.json" or
+                obj["workload"] != "browserparity-chromium-fixture" or
+                obj["assignment_id"] != "browserparity-chromium-fixture-v1" or
+                obj["runner"] != "ubuntu-24.04" or
+                type(obj["timeout_seconds"]) is not int or obj["timeout_seconds"] != 240):
+            raise Denied("BROWSER_FIXED_PROFILE_REQUIRED")
     elif type(obj["timeout_seconds"]) is not int or not 1 <= obj["timeout_seconds"] <= 240:
         raise Denied("RUNTIME_BUDGET_OUT_OF_BOUNDS")
     if obj["data_class"] != "public-synthetic":
@@ -857,6 +865,8 @@ def main() -> int:
     opts = parser.parse_args()
     try:
         p = plan(opts.request)
+        if p["workload"] == "browserparity-chromium-fixture":
+            raise Denied("BROWSER_REQUIRES_TYPED_ASSIGNMENT")
         if opts.action == "plan":
             if opts.github_output:
                 with open(opts.github_output, "a", encoding="utf-8") as fh:

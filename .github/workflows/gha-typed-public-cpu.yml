@@ -350,9 +350,64 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 8
     steps:
+      - name: Record browser execute deadline
+        id: browser_execute_clock
+        if: >-
+          needs.plan.outputs.request_path == 'requests/gha/browserparity-chromium-fixture-v1.json' &&
+          github.repository == 'SemperSupra/agent-dispatch' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTOR_ID" = 324390518
+          test "$GITHUB_REPOSITORY_ID" = 1350205857
+          test -f "$GITHUB_OUTPUT"
+          test ! -L "$GITHUB_OUTPUT"
+          deadline_ns=$(/usr/bin/python3 -I -S -B -c 'from time import monotonic_ns; print(monotonic_ns() + 420 * 10**9)')
+          printf 'deadline_ns=%s\n' "$deadline_ns" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Re-admit exact browser assignment before dependency preparation
+        if: needs.plan.outputs.request_path == 'requests/gha/browserparity-chromium-fixture-v1.json'
+        timeout-minutes: 1
+        env:
+          ASSIGNMENT: ${{ inputs.assignment }}
+          ASSIGNMENT_ID: ${{ inputs.assignment_id }}
+          PROFILE_DIGEST: ${{ needs.plan.outputs.request_sha256 }}
+          ASSIGNMENT_DIGEST: ${{ needs.plan.outputs.assignment_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -S -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+
+          code = "BROWSER_RE_ADMISSION_PREFLIGHT_DENIED"
+          raw = os.environ.get("ASSIGNMENT", "")
+          if not raw.isascii() or not 10 <= len(raw) <= 8192:
+              raise SystemExit(code)
+          if hashlib.sha256(raw.encode("ascii")).hexdigest() != os.environ.get("ASSIGNMENT_DIGEST"):
+              raise SystemExit(code)
+          try:
+              assignment = json.loads(raw)
+          except (ValueError, RecursionError):
+              raise SystemExit(code)
+          if (not isinstance(assignment, dict)
+                  or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,79}", os.environ.get("ASSIGNMENT_ID", ""))
+                  or not re.fullmatch(r"[0-9a-f]{64}", os.environ.get("PROFILE_DIGEST", ""))
+                  or assignment.get("schema") != "gha-typed-assignment/v1"
+                  or assignment.get("profile_id") != "browserparity-chromium-fixture-v1"
+                  or assignment.get("assignment_id") != os.environ.get("ASSIGNMENT_ID")
+                  or assignment.get("profile_sha256") != os.environ.get("PROFILE_DIGEST")
+                  or assignment.get("source_sha") != os.environ.get("GITHUB_SHA")
+                  or os.environ.get("RUNNER_OS") != "Linux" or os.environ.get("RUNNER_ARCH") != "X64"):
+              raise SystemExit(code)
+          PY
       - name: Install original Ubuntu SWI-Prolog for explicitly admitted temporal profile
         if: needs.plan.outputs.request_path == 'requests/gha/mail-temporal-swipl-r2.json'
         run: |
@@ -361,6 +416,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends swi-prolog-nox
           swipl --version
       - name: Execute one previously admitted fixed CPU workload
+        if: needs.plan.outputs.request_path != 'requests/gha/browserparity-chromium-fixture-v1.json'
         env:
           REQUEST: ${{ inputs.request }}
           ASSIGNMENT: ${{ inputs.assignment }}
@@ -386,6 +442,7 @@ jobs:
         if: always() && needs.plan.outputs.request_path == 'requests/gha/foundry-ioc-directory-custody-v1.json'
         run: python3 scripts/foundry_directory_custody_profile.py
       - name: Independently verify provider-bound CPU receipt
+        if: needs.plan.outputs.request_path != 'requests/gha/browserparity-chromium-fixture-v1.json'
         env:
           REQUEST: ${{ inputs.request }}
           ASSIGNMENT: ${{ inputs.assignment }}
@@ -406,7 +463,7 @@ jobs:
               --sha256 "$sha" --out .gha-typed/verified.json
           fi
       - name: Retain independently checked receipt
-        if: always() && hashFiles('.gha-typed/receipt.json') != ''
+        if: always() && needs.plan.outputs.request_path != 'requests/gha/browserparity-chromium-fixture-v1.json' && hashFiles('.gha-typed/receipt.json') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: gha-typed-${{ github.run_id }}-${{ github.run_attempt }}
@@ -416,6 +473,232 @@ jobs:
             .gha-typed/toolbelt-timeline.json
             .gha-typed/foundry-directory-custody.json
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      # Private review only. The held caller requires protected runtime custody.
+      - name: Stage browser local candidate (not a native verdict)
+        id: browser_capture
+        if: >-
+          needs.plan.outputs.request_path == 'requests/gha/browserparity-chromium-fixture-v1.json' &&
+          github.repository == 'SemperSupra/agent-dispatch' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          github.run_attempt == '1'
+        env:
+          BP_ASSIGNMENT: ${{ inputs.assignment }}
+          BP_ASSIGNMENT_ID: ${{ inputs.assignment_id }}
+          BP_ASSIGNMENT_SHA256: ${{ needs.plan.outputs.assignment_sha256 }}
+          BP_PROFILE_SHA256: ${{ needs.plan.outputs.request_sha256 }}
+          BP_PLAN_RUNNER: ${{ needs.plan.outputs.runner }}
+          BP_JOB_DEADLINE_NS: ${{ steps.browser_execute_clock.outputs.deadline_ns }}
+          AD_LIFECYCLE_LEVEL: ${{ vars.AD_LIFECYCLE_LEVEL }}
+          AD_HEARTBEAT_INTERVAL_SECONDS: ${{ vars.AD_HEARTBEAT_INTERVAL_SECONDS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -S -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import selectors
+          import stat
+          import subprocess
+          import sys
+          import time
+          import types
+
+          NATIVE = {
+              "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+              "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "SemperSupra/agent-dispatch",
+              "GITHUB_REPOSITORY_ID": "1350205857", "GITHUB_REF": "refs/heads/main",
+              "GITHUB_WORKFLOW_REF": "SemperSupra/agent-dispatch/.github/workflows/gha-typed-public-cpu.yml@refs/heads/main",
+              "GITHUB_ACTOR_ID": "324390518", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_ARCH": "X64", "RUNNER_OS": "Linux",
+              "BP_PLAN_RUNNER": "ubuntu-24.04",
+          }
+          SEEDS = (
+              ("browserparity_source_snapshot", "0e95d51b87e0d28447a617220f3b6c5167bb61e0aaab7f15e63cc6d7ae803bfe"),
+              ("browserparity_hosted_bootstrap", "96a209353030c2aa0a9eb71bda51923597c017ad73f1cba9e303d70576dc9fd5"),
+          )
+          GIT_ENV = {
+              "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+              "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+              "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+          }
+
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit(reason)
+
+          def git(git_dir, *args, limit):
+              code = "BROWSER_HOSTED_ENTRY_GIT_DENIED"
+              deadline = time.monotonic() + 8
+              command = ("/usr/bin/git", "--no-replace-objects", f"--git-dir={git_dir}",
+                         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args)
+              with subprocess.Popen(command, cwd="/", env=GIT_ENV, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                  try:
+                      with selectors.DefaultSelector() as selector:
+                          selector.register(process.stdout, selectors.EVENT_READ)
+                          data = bytearray()
+                          while True:
+                              remaining = deadline - time.monotonic()
+                              require(remaining > 0 and selector.select(remaining), code)
+                              chunk = os.read(process.stdout.fileno(), min(4096, limit + 1 - len(data)))
+                              if not chunk:
+                                  break
+                              data.extend(chunk)
+                              require(len(data) <= limit, code)
+                      require(process.wait(timeout=max(0, deadline - time.monotonic())) == 0, code)
+                      return bytes(data)
+                  finally:
+                      if process.poll() is None:
+                          process.kill()
+
+          def owned_directory(path, owner):
+              info = path.lstat()
+              return (path.is_absolute() and path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+                      and info.st_uid == owner and not info.st_mode & 0o022)
+
+          def check_git_layout(git_dir, owner):
+              code = "BROWSER_HOSTED_ENTRY_GIT_LAYOUT_DENIED"
+              require(owned_directory(git_dir, owner), code)
+              device = git_dir.lstat().st_dev
+              pending = [git_dir]
+              seen = 0
+              while pending:
+                  path = pending.pop()
+                  info = path.lstat()
+                  require(info.st_uid == owner and info.st_dev == device and not info.st_mode & 0o022, code)
+                  if stat.S_ISDIR(info.st_mode):
+                      with os.scandir(path) as children:
+                          for child in children:
+                              seen += 1
+                              require(seen <= 65536, code)
+                              pending.append(Path(child.path))
+                  else:
+                      require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, code)
+              require(not any((git_dir / path).exists() for path in (
+                  "commondir", "objects/info/alternates", "objects/info/http-alternates",
+              )), code)
+              require(git(git_dir, "for-each-ref", "--format=%(refname)", "refs/replace", limit=1024) == b"", code)
+
+          def read_seed(git_dir, source, name, pin):
+              code = "BROWSER_HOSTED_ENTRY_SEED_DENIED"
+              path = f"scripts/{name}.py"
+              entry = git(git_dir, "ls-tree", "-z", source, "--", path, limit=256)
+              pattern = rb"100644 blob ([0-9a-f]{40})\t" + re.escape(path.encode("ascii")) + rb"\x00"
+              match = re.fullmatch(pattern, entry)
+              require(match is not None, code)
+              oid = match[1].decode("ascii")
+              data = git(git_dir, "cat-file", "blob", oid, limit=16384)
+              git_oid = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False).hexdigest()
+              require(git_oid == oid and hashlib.sha256(data).hexdigest() == pin, code)
+              return name, data
+
+          def main(env):
+              code = "BROWSER_HOSTED_ENTRY_NATIVE_DENIED"
+              source, workflow, run_id = (env.get(key, "") for key in ("GITHUB_SHA", "GITHUB_WORKFLOW_SHA", "GITHUB_RUN_ID"))
+              owner = os.getuid() if sys.platform == "linux" else 0
+              require(owner > 0 and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+                      and all(env.get(key) == value for key, value in NATIVE.items())
+                      and re.fullmatch(r"[0-9a-f]{40}", source) and workflow == source
+                      and re.fullmatch(r"[1-9][0-9]{0,19}", run_id), code)
+              deadline = env.get("BP_JOB_DEADLINE_NS", "")
+              now_ns = time.monotonic_ns()
+              require(re.fullmatch(r"[1-9][0-9]{0,20}", deadline)
+                      and 0 < int(deadline) - now_ns <= 420 * 10**9, "BROWSER_HOSTED_WORK_CUTOFF_DENIED")
+              raw, assignment_id, digest, profile_digest = (env.get(key, "") for key in (
+                  "BP_ASSIGNMENT", "BP_ASSIGNMENT_ID", "BP_ASSIGNMENT_SHA256", "BP_PROFILE_SHA256",
+              ))
+              code = "BROWSER_HOSTED_ENTRY_ASSIGNMENT_DENIED"
+              require(raw.isascii() and 10 <= len(raw) <= 8192
+                      and re.fullmatch(r"[a-z0-9][a-z0-9-]{2,79}", assignment_id)
+                      and re.fullmatch(r"[0-9a-f]{64}", profile_digest)
+                      and hashlib.sha256(raw.encode("ascii")).hexdigest() == digest, code)
+              try:
+                  assignment = json.loads(raw)
+              except (ValueError, RecursionError):
+                  raise SystemExit(code) from None
+              require(type(assignment) is dict and raw == json.dumps(assignment, ensure_ascii=True,
+                          allow_nan=False, sort_keys=True, separators=(",", ":"))
+                      and assignment.get("schema") == "gha-typed-assignment/v1"
+                      and assignment.get("assignment_id") == assignment_id
+                      and assignment.get("source_sha") == source
+                      and assignment.get("profile_id") == "browserparity-chromium-fixture-v1"
+                      and assignment.get("profile_sha256") == profile_digest, code)
+              code = "BROWSER_HOSTED_ENTRY_PATH_DENIED"
+              workspace, temp, output = (Path(env.get(key, "")) for key in ("GITHUB_WORKSPACE", "RUNNER_TEMP", "GITHUB_OUTPUT"))
+              require(owned_directory(workspace, owner) and owned_directory(temp, owner)
+                      and not workspace.is_relative_to(temp) and not temp.is_relative_to(workspace)
+                      and output.parent == temp / "_runner_file_commands" and owned_directory(output.parent, owner)
+                      and re.fullmatch(r"set_output_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", output.name), code)
+              info = output.lstat()
+              require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_nlink == 1
+                      and info.st_size == 0 and not info.st_mode & 0o022, code)
+              git_dir = workspace / ".git"
+              check_git_layout(git_dir, owner)
+              require(git(git_dir, "rev-parse", "--verify", "HEAD", limit=41) == (source + "\n").encode("ascii"),
+                      "BROWSER_HOSTED_ENTRY_HEAD_DENIED")
+              verified = [read_seed(git_dir, source, name, pin) for name, pin in SEEDS]
+              require(not any(name in sys.modules for name, _ in verified), "BROWSER_HOSTED_ENTRY_IMPORT_DENIED")
+              for name, data in verified:
+                  module = types.ModuleType(name)
+                  sys.modules[name] = module
+                  exec(compile(data, f"<reviewed git:{source}:scripts/{name}.py>", "exec"), module.__dict__)
+              bootstrap = sys.modules["browserparity_hosted_bootstrap"]
+              bootstrap.run_protected_bootstrap(
+                  env, reviewed_source_sha=source, admitted_assignment_id=assignment_id,
+                  admitted_assignment_sha256=digest, admitted_run_id=run_id, permit_mcr_pull=True,
+                  job_deadline_ns=int(deadline),
+              )
+
+          try:
+              main(os.environ)
+          except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+              raise SystemExit("BROWSER_HOSTED_ENTRY_FAILED") from None
+          PY
+      - name: Retain browser capture for external verification
+        id: browser_capture_upload
+        if: >-
+          success() &&
+          steps.browser_capture.outcome == 'success' &&
+          needs.plan.outputs.request_path == 'requests/gha/browserparity-chromium-fixture-v1.json' &&
+          github.repository == 'SemperSupra/agent-dispatch' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          github.run_attempt == '1' &&
+          steps.browser_capture.outputs.capture_name == format('browser-capture-{0}-1', github.run_id) &&
+          steps.browser_capture.outputs.capture_path == format('{0}/browserparity-managed-{1}-1/browser-success-evidence/capture', runner.temp, github.run_id) &&
+          steps.browser_capture.outputs.receipt_name == format('browser-receipt-{0}-1', github.run_id) &&
+          steps.browser_capture.outputs.receipt_path == format('{0}/browserparity-managed-{1}-1/browser-success-evidence/managed-receipt', runner.temp, github.run_id)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: browser-capture-${{ github.run_id }}-${{ github.run_attempt }}
+          # Single directory root: archive members must be stream.jsonl, stderr.txt, raw/*.
+          path: ${{ steps.browser_capture.outputs.capture_path }}/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain browser local receipt separately (not independently verified)
+        if: >-
+          success() &&
+          steps.browser_capture.outcome == 'success' &&
+          needs.plan.outputs.request_path == 'requests/gha/browserparity-chromium-fixture-v1.json' &&
+          github.repository == 'SemperSupra/agent-dispatch' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          github.run_attempt == '1' &&
+          steps.browser_capture.outputs.capture_name == format('browser-capture-{0}-1', github.run_id) &&
+          steps.browser_capture.outputs.capture_path == format('{0}/browserparity-managed-{1}-1/browser-success-evidence/capture', runner.temp, github.run_id) &&
+          steps.browser_capture.outputs.receipt_name == format('browser-receipt-{0}-1', github.run_id) &&
+          steps.browser_capture.outputs.receipt_path == format('{0}/browserparity-managed-{1}-1/browser-success-evidence/managed-receipt', runner.temp, github.run_id) &&
+          steps.browser_capture_upload.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: browser-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.browser_capture.outputs.receipt_path }}/
           if-no-files-found: error
           retention-days: 7
 

@@ -297,11 +297,25 @@ class TypedWorkRequestTests(unittest.TestCase):
         checkout="actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
         upload="actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
         self.assertEqual(workflow.count(checkout),8)
-        self.assertEqual(workflow.count(upload),6)
         self.assertNotIn("11d5960a326750d5838078e36cf38b85af677262",workflow)
         self.assertNotIn("ea165f8d65b6e75b540449e92b4886f43607fa02",workflow)
         self.assertEqual(workflow.count("actions/checkout@"),8)
-        self.assertEqual(workflow.count("actions/upload-artifact@"),6)
+        self.assertEqual(workflow.count("actions/upload-artifact@"),workflow.count(upload))
+
+        execution = workflow.split("\n  execute:\n", 1)[1].split("\n  temporal-swi-prolog-native:\n", 1)[0]
+        browser_uploads = [step for step in execution.split("\n      - name: ")[1:]
+                           if step.startswith("Retain browser ")]
+        self.assertEqual([step.splitlines()[0] for step in browser_uploads], [
+            "Retain browser capture for external verification",
+            "Retain browser local receipt separately (not independently verified)",
+        ])
+        for role, step in zip(("capture", "receipt"), browser_uploads):
+            self.assertEqual(step.count(upload),1)
+            self.assertIn(f"name: browser-{role}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", step)
+            self.assertIn(f"path: ${{{{ steps.browser_capture.outputs.{role}_path }}}}/", step)
+            self.assertIn("steps.browser_capture.outcome == 'success'", step)
+        self.assertIn("steps.browser_capture_upload.outcome == 'success'", browser_uploads[1])
+        self.assertEqual(workflow.count(upload) - len(browser_uploads),6)
         self.assertIn("persist-credentials: false",workflow)
         self.assertIn("gha-typed/receipt.json",workflow)
         self.assertIn("verify_gha_typed_receipt.py",workflow)
