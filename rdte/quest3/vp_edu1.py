@@ -248,7 +248,7 @@ def run(out):
     with tempfile.TemporaryDirectory(prefix="quest3-vp-edu1-") as work:
         scratch = Path(work)
         qtest_socket, qmp_socket = scratch / "qtest.sock", scratch / "qmp.sock"
-        argv = [str(exe), "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
+        argv = [str(exe), "-machine", "virt,highmem-ecam=off", "-cpu", "cortex-a57", "-m", "256M",
                 "-accel", "tcg", "-nodefaults", "-display", "none", "-monitor", "none",
                 "-serial", "none", "-nic", "none", "-S",
                 "-device", "edu,id=edu0,addr=0x1,dma_mask=0xffffffffffffffff",
