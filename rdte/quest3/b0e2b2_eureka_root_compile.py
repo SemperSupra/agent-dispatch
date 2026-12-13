@@ -157,7 +157,7 @@ def native(out):
                 "original_target_path":dma_target,
                 "target_git_blob":dma_target_sha,
                 "target_sha256":digest(target_bytes),
-                "source":"unmodified immutable Meta checkout"},sort_keys=True,indent=2)+"\\n")
+                "source":"unmodified immutable Meta checkout"},sort_keys=True,indent=2)+"\n")
             (out/"original-lock.json").write_text(json.dumps({
                 "official_source_commit":COMMIT,
                 "original_git_blob_sha1":LOCK,
