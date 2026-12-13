@@ -1,0 +1,150 @@
+name: ARM64 exact captured IRQ topology replay R23
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-timer-irq-topology-replay-r23.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  timer-topology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify and reuse exact captured native and original trees
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15740066250/zip" -o captured.zip
+          echo '7c2fb5bbb8b79b63d47b4d708a27718eadf50046f01563e0715edc957512fc6a  captured.zip' | sha256sum -c
+          unzip -q captured.zip eureka.dtb generated.dtb generated.dts topology.py -d out
+          mv out/topology.py out/topology-first.py
+          echo '326e9862afd9af50de35da2c7c484340375b7b88a7ccf2530950be2ce107f530  out/generated.dtb' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  out/eureka.dtb' | sha256sum -c
+      - name: Resolve original timer and actual generated PCI interrupt ownership
+        run: |
+          set -euo pipefail
+          cat > out/topology.py <<'PY'
+          import json,pathlib,struct
+          o=pathlib.Path('out')
+          def parse(path):
+              b=path.read_bytes()
+              magic,total,p,s,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              end=p+sz;stack=[];nodes={}
+              while p<end:
+                  tok,=struct.unpack_from('>I',b,p);p+=4
+                  if tok==1:
+                      e=b.index(b'\0',p,end);stack.append(b[p:e].decode());p=(e+4)&~3;nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,p);p+=8;e=b.index(b'\0',s+k,s+ns)
+                      nodes['/'.join(stack) or '/'][b[s+k:e].decode()]=b[p:p+n];p=(p+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          def cells(b):
+              assert len(b)%4==0
+              return list(struct.unpack('>'+str(len(b)//4)+'I',b))
+          
+          def census(n):
+              ph={}
+              for p,d in n.items():
+                  for k in ('phandle','linux,phandle'):
+                      if k in d:
+                          h,=cells(d[k]);assert h not in ph or ph[h]==p;ph[h]=p
+              gics={p for p,d in n.items() if b'arm,gic-v3\0' in d.get('compatible',b'')}
+              assert len(gics)==1,gics
+              gic=next(iter(gics));occupied={};unresolved=[];maps=[]
+              def add(p,irq,kind):
+                  occupied.setdefault(irq,[]).append({'node':p,'via':kind})
+              def parent(p):
+                  seen=set()
+                  while p in n and p not in seen:
+                      seen.add(p)
+                      if 'interrupt-parent' in n[p]:
+                          h,=cells(n[p]['interrupt-parent']);p=ph.get(h)
+                      elif p=='/':return None
+                      else:p=p.rsplit('/',1)[0] or '/'
+                      if p not in n:return None
+                      if '#interrupt-cells' in n[p]:return p
+                  return None
+              for p,d in n.items():
+                  # Include disabled nodes conservatively; do not treat absent declarations as free hardware.
+                  if 'interrupts' in d and parent(p)==gic:
+                      v=cells(d['interrupts']);assert len(v)%3==0,(p,v)
+                      for i in range(0,len(v),3):
+                          if v[i]==0:add(p,v[i+1],'interrupts')
+                  if 'interrupts-extended' in d:
+                      v=cells(d['interrupts-extended']);i=0
+                      while i<len(v):
+                          h=v[i];i+=1
+                          pn=ph.get(h)
+                          if pn is None or '#interrupt-cells' not in n[pn]:
+                              unresolved.append({'node':p,'property':'interrupts-extended','phandle':h});break
+                          k,=cells(n[pn]['#interrupt-cells']);assert i+k<=len(v)
+                          spec=v[i:i+k];i+=k
+                          if pn==gic and k==3 and spec[0]==0:add(p,spec[1],'interrupts-extended')
+                  if 'qcom,pdc-ranges' in d and parent(p)==gic:
+                      v=cells(d['qcom,pdc-ranges']);assert len(v)%3==0
+                      for i in range(0,len(v),3):
+                          for irq in range(v[i+1],v[i+1]+v[i+2]):add(p,irq,'pdc-range')
+                  if 'interrupt-map' in d:
+                      v=cells(d['interrupt-map']);i=0
+                      try:
+                          ca,=cells(d['#address-cells']);ci,=cells(d['#interrupt-cells'])
+                          while i<len(v):
+                              assert i+ca+ci+1<=len(v)
+                              child=v[i:i+ca+ci];i+=ca+ci
+                              pn=ph[v[i]];i+=1
+                              pa,=cells(n[pn].get('#address-cells',b'\0'*4));pi,=cells(n[pn]['#interrupt-cells'])
+                              assert i+pa+pi<=len(v)
+                              addr=v[i:i+pa];spec=v[i+pa:i+pa+pi];i+=pa+pi
+                              maps.append({'node':p,'child':child,'parent':pn,'parent_address':addr,'spec':spec})
+                              if pn==gic and pi==3 and spec[0]==0:add(p,spec[1],'interrupt-map')
+                      except (AssertionError,KeyError,ValueError) as e:
+                          unresolved.append({'node':p,'property':'interrupt-map','reason':repr(e)})
+              return {'gic':gic,'phandles':ph,'occupied':occupied,'unresolved':unresolved,'maps':maps}
+          original=parse(o/'eureka.dtb');generated=parse(o/'generated.dtb')
+          a,b=census(original),census(generated)
+          assert not a['unresolved'] and not b['unresolved'],(a['unresolved'],b['unresolved'])
+          assert sorted(x['spec'][1] for x in a['maps'] if x['parent']==a['gic'])==[140,149,150,151,152]
+          assert len(b['maps'])==16
+          pci=[]
+          for p,d in generated.items():
+              if b'pci-host-ecam-generic\0' not in d.get('compatible',b''):continue
+              v=cells(d['interrupt-map']);assert len(v)==160
+              for i in range(0,len(v),10):
+                  row=v[i:i+10]
+                  assert b['phandles'][row[4]]==b['gic'] and row[7]==0
+                  pci.append({'node':p,'devfn':row[0],'pin':row[3],'spi':row[8],'flags':row[9]})
+          assert len(pci)==16
+          pcis=sorted({x['spi'] for x in pci});assert pcis==[3,4,5,6],pcis
+          frame='/soc/timer@17420000/frame@17421000'
+          assert cells(original[frame]['interrupts'])==[0,8,4,0,6,4]
+          assert 6 in pcis and 6 in a['occupied']
+          used=set(a['occupied'])|set(b['occupied'])|set(pcis)
+          # GIC architectural SPI max 987 (INTID 1019); QEMU RDTE model's configured capacity must be checked separately.
+          # These are only candidates for isolated diagnostic remapping, never real hardware free-line assertions.
+          windows=[start for start in range(256,985) if all(i not in used for i in range(start,start+4))]
+          result={'original_direct_and_pdc_spi_count':len(a['occupied']),'generated_direct_spi_count':len(b['occupied']),'original_timer_physical_spi':8,'original_timer_virtual_spi':6,'generated_pci_spis':pcis,'generated_pci_map':pci,'collision':6,'candidate_windows_first_spi':windows,'original':a,'generated':b,'scope':'Actual compiled original and actual native generated DTBs. Candidate windows exclude enumerated direct and PDC routes, not exhaustive hardware ownership or runtime PCI qualification. No virtual timer implementation.'}
+          (o/'irq-topology.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k not in ('original','generated','generated_pci_map')},indent=2))
+          assert windows
+          PY
+          python3 -m py_compile out/topology.py
+          python3 out/topology.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-timer-irq-topology-replay-r23
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/*.kernel
+          retention-days: 7
+          if-no-files-found: error
