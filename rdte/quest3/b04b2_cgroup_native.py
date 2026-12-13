@@ -318,14 +318,33 @@ def run(root):
         deadline = time.monotonic() + 150
         while not sockpath.exists() and p.poll() is None and time.monotonic() < deadline:
             time.sleep(.1)
-        if sockpath.exists():
-            with socket.socket(socket.AF_UNIX) as s:
-                s.connect(str(sockpath))
-                greeting = read_qmp_line(s)
-                qmp_request(s, "qmp_capabilities")
-                running = qmp_request(s, "query-status")
-                qmp_ok = "QMP" in greeting and running.get("return", {}).get("running") is True
-                qmp_receipt = {"greeting": bool(greeting.get("QMP")), "status": running.get("return")}
+        if not sockpath.exists():
+            raise RuntimeError("QMP socket not created; see qemu stderr")
+        # AF_UNIX pathname publication can precede listening (observed #1547).
+        # Retry only bounded listener-readiness errors; never mask QMP protocol errors.
+        s = None
+        for _ in range(60):
+            candidate = socket.socket(socket.AF_UNIX)
+            try:
+                candidate.connect(str(sockpath))
+                s = candidate
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                candidate.close()
+                if p.poll() is not None:
+                    raise RuntimeError("QEMU exited before QMP listener accepted")
+                time.sleep(.05)
+            except Exception:
+                candidate.close()
+                raise
+        if s is None:
+            raise RuntimeError("QMP listener did not become ready")
+        with s:
+            greeting = read_qmp_line(s)
+            qmp_request(s, "qmp_capabilities")
+            running = qmp_request(s, "query-status")
+            qmp_ok = "QMP" in greeting and running.get("return", {}).get("running") is True
+            qmp_receipt = {"greeting": bool(greeting.get("QMP")), "status": running.get("return")}
         remaining = max(1, deadline - time.monotonic())
         stdout, stderr = p.communicate(timeout=remaining)
     except Exception:
