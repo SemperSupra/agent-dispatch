@@ -194,7 +194,10 @@ def generate_policy(root):
         "#define CONFIG_SYSFS 1\n#define CONFIG_TMPFS 1\n"
         "#define CONFIG_DEVTMPFS 1\n"
     )
+    # Preserve upstream v6.12 mdp.c byte-for-byte; its known signedness
+    # loop diagnostic is a host compiler warning, not a policy correctness gate.
     subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-error=sign-compare",
                     "-I", str(src), str(src / "mdp.c"), "-o", str(root / "mdp")],
                    check=True)
     policy_txt = root / "policy.conf"
