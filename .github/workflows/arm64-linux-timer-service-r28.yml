@@ -1,0 +1,197 @@
+name: ARM64 actual Linux timer interrupt service R28
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-linux-timer-service-r28.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux-timer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Materialize exact diagnostic Linux and timer candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15785309033 timer.zip
+          fetch 15786673072 provider.zip
+          fetch 15570267106 vendor.zip
+          fetch 15781006781 init.zip
+          echo '17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b  timer.zip' | sha256sum -c
+          echo '2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35  provider.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          echo '253fd3c5b0267548f23bd9b030508ac7c47c86741a7ff79ad605342720487532  init.zip' | sha256sum -c
+          unzip -q init.zip probe-init.c -d out
+          echo '6a17e150e0c27b02f2cf3ae41495cc14c1c2c1b40e895a918a80d90cc5e18e3d  out/probe-init.c' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '0316942605931c5cdd758a2aca9d065096911497c2ce0be706e0211af50db7d3  out/probe-initramfs.cpio.gz' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Add read-only timer observer and bounded timed sleep workload
+        run: |
+          set -euo pipefail
+          cat > out/timer-observe.inc <<'EOF'
+          /* Original synthetic guest observer: read-only clockevent/IRQ evidence. */
+          static void timer_irq_snapshot(const char *stage) {
+            FILE *f=fopen("/proc/interrupts","r");
+            if(!f){report("RDTE_R28_IRQ_UNAVAILABLE stage=%s errno=%d\n",stage,errno);return;}
+            char line[768];
+            if(fgets(line,sizeof line,f)){
+              line[strcspn(line,"\n")]=0;
+              report("RDTE_R28_IRQ_HEADER stage=%s row=%s\n",stage,line);
+            }
+            unsigned rows=0;
+            while(fgets(line,sizeof line,f)&&rows<32){
+              if(!strstr(line,"arch_mem_timer")&&!strstr(line,"arch_timer"))continue;
+              line[strcspn(line,"\n")]=0;
+              report("RDTE_R28_IRQ stage=%s row=%s\n",stage,line);
+              rows++;
+            }
+            fclose(f);
+            report("RDTE_R28_IRQ_END stage=%s rows=%u\n",stage,rows);
+          }
+          static void timer_observe(void) {
+            const char *paths[]={
+              "/sys/devices/system/clockevents/clockevent0/current_device",
+              "/sys/devices/system/clockevents/broadcast/current_device",
+              "/sys/devices/system/clocksource/clocksource0/current_clocksource"
+            };
+            char v[256];
+            for(unsigned i=0;i<sizeof paths/sizeof paths[0];i++){
+              int rc=readval(paths[i],v,sizeof v);
+              report("RDTE_R28_CLOCK path=%s available=%d value=%s\n",paths[i],rc==0,rc==0?v:"unavailable");
+            }
+            timer_irq_snapshot("before");
+            struct timespec begin={0},end={0},delay={.tv_sec=0,.tv_nsec=25000000};
+            int brc=clock_gettime(CLOCK_MONOTONIC,&begin);
+            unsigned success=0;
+            for(unsigned i=0;i<24;i++)if(nanosleep(&delay,NULL)==0)success++;
+            int erc=clock_gettime(CLOCK_MONOTONIC,&end);
+            long long elapsed=(long long)(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+            report("RDTE_R28_SLEEP success=%u requested_ns=600000000 elapsed_ns=%lld clock_rc=%d,%d\n",success,elapsed,brc,erc);
+            timer_irq_snapshot("after");
+            report("RDTE_R28_OBSERVE_DONE\n");
+          }
+          EOF
+          python3 - <<'PY'
+          import hashlib,pathlib,json
+          o=pathlib.Path('out')
+          p=o/'probe-init.c';s=p.read_text()
+          a='#include <termios.h>'
+          b='int main(void){'
+          c='  r24_probe();'
+          inc=(o/'timer-observe.inc').read_text()+'\n'
+          assert s.count(a)==s.count(b)==s.count(c)==1
+          t=s.replace(a,a+'\n#include <time.h>').replace(b,inc+b).replace(c,c+'\n  timer_observe();')
+          assert t.replace(c+'\n  timer_observe();',c).replace(inc+b,b).replace(a+'\n#include <time.h>',a)==s
+          (o/'timer-init.c').write_text(t)
+          (o/'fixture-source.json').write_text(json.dumps({'base_sha256':hashlib.sha256(s.encode()).hexdigest(),'candidate_sha256':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True},indent=2)+'\n')
+          PY
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -o rootfs/init out/timer-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/timer-initramfs.cpio.gz
+          sha256sum rootfs/init out/timer-initramfs.cpio.gz > out/fixture.sha256
+      - name: Replay exact physical and virtual profiles and classify actual service
+        run: |
+          set -euo pipefail
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          b="cases=[('physical-control','vendor.kernel','console-only.dtb','on'),('virtual','vendor.kernel','console-only.dtb','on'),('virtual-repeat','vendor.kernel','console-only.dtb','on')]"
+          anchor="    sock=pathlib.Path(name+'.sock')"
+          extra="    env['RDTE_EUREKA_PCI_REMAP']='1'\n    env.pop('RDTE_EUREKA_MTIMER_VIRTUAL',None)\n    if name.startswith('virtual'):env['RDTE_EUREKA_MTIMER_VIRTUAL']='1'\n"
+          i="str(o/'probe-initramfs.cpio.gz')";j="str(o/'timer-initramfs.cpio.gz')"
+          assert s.count(a)==s.count(anchor)==s.count(i)==1
+          t=s.replace(a,b).replace(anchor,extra+anchor).replace(i,j)
+          assert t.replace(j,i).replace(extra+anchor,anchor).replace(b,a)==s
+          p.write_text(t)
+          PY
+          python3 -m py_compile out/vendor-probe.py
+          python3 out/vendor-probe.py
+          cat > out/classify.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          def snapshot(log,stage):
+              headers=re.findall(r'RDTE_R28_IRQ_HEADER stage='+stage+r' row=([^\r\n]+)',log)
+              assert len(headers)==1,(stage,headers)
+              cpus=re.findall(r'\bCPU\d+\b',headers[0]);assert cpus
+              rows=re.findall(r'RDTE_R28_IRQ stage='+stage+r' row=([^\r\n]+)',log)
+              out=[]
+              for row in rows:
+                  match=re.fullmatch(r'\s*(\d+):\s*(.*?)\s*',row)
+                  assert match,row
+                  irq=int(match[1]);parts=match[2].split()
+                  n=len(cpus);counts=list(map(int,parts[:n]))
+                  assert len(parts)>=n+3,row
+                  chip=parts[n];hwirq=int(parts[n+1])
+                  actions=' '.join(parts[n+2:])
+                  out.append({'irq':irq,'chip':chip,'hwirq':hwirq,'counts':counts,'actions':actions,'raw':row})
+              return {'cpus':cpus,'rows':out}
+          def mmio(s):
+              r=[x for x in s['rows'] if re.search(r'\barch_mem_timer\b',x['actions'])]
+              assert len(r)==1,r
+              return r[0]
+          def classify(log,expect):
+              assert log.count('RDTE_R28_OBSERVE_DONE')==1
+              before,after=snapshot(log,'before'),snapshot(log,'after')
+              b,a=mmio(before),mmio(after)
+              assert before['cpus']==after['cpus']
+              assert b['irq']==a['irq'] and b['hwirq']==a['hwirq']==expect
+              assert b['chip'].lower().startswith('gic') and a['chip']==b['chip']
+              delta=[y-x for x,y in zip(b['counts'],a['counts'])]
+              assert all(x>=0 for x in delta)
+              m=re.findall(r'RDTE_R28_SLEEP success=(\d+) requested_ns=(\d+) elapsed_ns=(\d+) clock_rc=(\d+),(\d+)',log)
+              assert len(m)==1,m
+              success,requested,elapsed,brc,erc=map(int,m[0])
+              assert success==24 and brc==erc==0 and elapsed>=requested==600000000,m
+              clocks=re.findall(r'RDTE_R28_CLOCK path=(\S+) available=(\d) value=([^\r\n]+)',log)
+              return {'registered_hwirq':expect,'linux_irq':b['irq'],'before':before,'after':after,'count_delta_by_cpu':delta,'count_delta':sum(delta),'service_classification':'SERVICE_OBSERVED' if sum(delta)>0 else 'REGISTERED_NO_SERVICE_OBSERVED','sleep_elapsed_ns':elapsed,'clockevent_and_clocksource':clocks,'scope':'observed OS IRQ service during bounded guest workload; not a claim that each sleep caused MMIO timer IRQ'}
+          if __name__=='__main__':
+              # Independent parser controls with explicit synthetic raw interrupt lines.
+              header='RDTE_R28_IRQ_HEADER stage={stage} row= CPU0 CPU1\n'
+              row='RDTE_R28_IRQ stage={stage} row= 17: {count} 0 GICv3 38 Level arch_mem_timer\n'
+              tail='RDTE_R28_SLEEP success=24 requested_ns=600000000 elapsed_ns=601000000 clock_rc=0,0\nRDTE_R28_OBSERVE_DONE\n'
+              fake=lambda after:header.format(stage='before')+row.format(stage='before',count=2)+header.format(stage='after')+row.format(stage='after',count=after)+tail
+              assert classify(fake(4),38)['count_delta']==2
+              assert classify(fake(2),38)['service_classification']=='REGISTERED_NO_SERVICE_OBSERVED'
+              for bad,expect in [(fake(1),38),(fake(4),40),(fake(4).replace('success=24','success=23'),38)]:
+                  try:classify(bad,expect)
+                  except AssertionError:pass
+                  else:raise AssertionError('negative parser control accepted')
+              rows=[]
+              for c in json.loads((o/'vendor-probe-results.json').read_text())['cases']:
+                  name=c['name'];log=(o/(name+'.pl011')).read_text(errors='replace')
+                  assert c['boot_pass'],name
+                  v=classify(log,38 if name.startswith('virtual') else 40)
+                  v['case']=name;rows.append(v)
+                  print(json.dumps({k:v[k] for k in ('case','registered_hwirq','linux_irq','count_delta','service_classification','sleep_elapsed_ns','clockevent_and_clocksource')}),flush=True)
+              assert len(rows)==3
+              (o/'linux-timer-service-results.json').write_text(json.dumps({'cases':rows,'scope':'normal diagnostic Linux registration and observed interrupt-count change, not guaranteed active MMIO service, stock or physical fidelity'},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/classify.py
+          python3 out/classify.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-linux-timer-service-r28
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
