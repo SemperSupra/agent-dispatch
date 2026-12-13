@@ -1,0 +1,48 @@
+name: CRE Quest 3 VP-GDB1 QEMU GDB QMP UART evidence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vpgdb1-qemu-vantages.yml'
+      - 'rdte/quest3/vpgdb1_qemu_cross_vantage.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-and-deny-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify reused frozen B04B2-CG1 fixture and fail-closed RSP packets
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vpgdb1_qemu_cross_vantage.py
+          python3 rdte/quest3/vpgdb1_qemu_cross_vantage.py selftest
+  native-arm64-multi-vantage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public QEMU TCG and ARM64 compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm
+          qemu-system-aarch64 --version
+          aarch64-linux-gnu-gcc --version | head -1
+      - name: Execute one owned QEMU ARM64 session with GDB step QMP and UART
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/vpgdb1_qemu_cross_vantage.py native --out out/quest3-vpgdb1
+      - name: Preserve original source QMP GDB guest and negative evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vpgdb1-native
+          path: out/quest3-vpgdb1/
+          retention-days: 7
+          if-no-files-found: warn
