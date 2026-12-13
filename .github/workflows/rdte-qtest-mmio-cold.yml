@@ -1,0 +1,242 @@
+name: RDTE QTest cold MMIO block comparison
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/rdte-qtest-mmio-cold.yml'
+permissions:
+  contents: read
+jobs:
+  native-mmio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      QEMU_PIN: '698104725efad4b29079d857dfdebbd804e34c99'
+    steps:
+      - name: Public build dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qtest-mmio-evidence"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev zlib1g-dev
+      - name: Build exact public QEMU source
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/qtest-mmio-evidence"
+          src="$RUNNER_TEMP/qtest-mmio-source"
+          git init --initial-branch=rdte "$src"
+          git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git "$QEMU_PIN"
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$QEMU_PIN"
+          git -C "$src" show -s --format='%H %s' > "$e/source.txt"
+          mkdir "$src/build"
+          cd "$src/build"
+          ../configure --target-list=x86_64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --enable-slirp > "$e/configure.log" 2>&1
+          rc=0
+          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$e/build.time" timeout 900 ninja -j 3 qemu-system-x86_64 > "$e/build.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$e/build.exit"
+          test "$rc" = 0
+          ./qemu-system-x86_64 --version > "$e/version.txt"
+          sha256sum ./qemu-system-x86_64 > "$e/qemu.sha256"
+      - name: Probe cold modern MMIO block device
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/qtest-mmio-evidence"
+          cat > "$e/probe.py" <<'PY'
+          import json, pathlib, socket, subprocess, sys, tempfile, time
+
+          binary, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          def require(ok, msg):
+              if not ok:
+                  raise ValueError(msg)
+
+          def connect(path, process):
+              deadline = time.monotonic() + 10
+              while time.monotonic() < deadline:
+                  require(process.poll() is None, "QEMU exited before connection")
+                  s = socket.socket(socket.AF_UNIX)
+                  s.settimeout(5)
+                  try:
+                      s.connect(str(path))
+                      return s
+                  except OSError:
+                      s.close()
+                      time.sleep(0.05)
+              raise TimeoutError("socket unavailable")
+
+          def arm(name, initial_status, ready_write):
+              d = out / name
+              d.mkdir()
+              result = {"arm": name, "initial_status": initial_status,
+                        "ready_write": ready_write, "result": "UNKNOWN"}
+              start = time.monotonic_ns()
+              proc = None
+              qt = qm = qtf = qmf = None
+              forced = False
+              try:
+                  with tempfile.TemporaryDirectory(prefix="mmio-") as tmp:
+                      t = pathlib.Path(tmp)
+                      disk = t / "blank.raw"
+                      with disk.open("wb") as f:
+                          f.truncate(1024 * 1024)
+                      cmd = [str(binary), "-machine", "microvm", "-accel", "qtest",
+                             "-S", "-m", "128M", "-nodefaults", "-display", "none",
+                             "-global", "virtio-mmio.force-legacy=false",
+                             "-drive", f"if=none,id=d,format=raw,file={disk}",
+                             "-device", "virtio-blk-device,drive=d,num-queues=1",
+                             "-qtest", f"unix:{t / 'q'},server=on,wait=off",
+                             "-qtest-log", str(d / "qtest.log"),
+                             "-qmp", f"unix:{t / 'm'},server=on,wait=off"]
+                      (d / "argv.json").write_text(json.dumps(cmd, indent=2))
+                      with (d / "stdout.log").open("wb") as stdout, (d / "stderr.log").open("wb") as stderr, (d / "operations.jsonl").open("w", buffering=1) as ops, (d / "qmp.jsonl").open("w", buffering=1) as qlog:
+                          proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr)
+                          try:
+                              qt = connect(t / "q", proc)
+                              qtf = qt.makefile("rwb", buffering=0)
+                              qm = connect(t / "m", proc)
+                              qmf = qm.makefile("rwb", buffering=0)
+                              def qmp_read():
+                                  line = qmf.readline()
+                                  require(bool(line), "QMP EOF")
+                                  obj = json.loads(line)
+                                  qlog.write(json.dumps({"response": obj}) + "\n")
+                                  return obj
+                              def qmp(cmd):
+                                  req = {"execute": cmd, "id": cmd}
+                                  qlog.write(json.dumps({"request": req}) + "\n")
+                                  qmf.write((json.dumps(req) + "\n").encode())
+                                  for _ in range(20):
+                                      ans = qmp_read()
+                                      if ans.get("id") == cmd:
+                                          require("return" in ans, f"QMP error {ans}")
+                                          return
+                                      require("event" in ans, "unexpected QMP response")
+                                  raise ValueError("QMP response missing")
+                              require("QMP" in qmp_read(), "QMP greeting")
+                              qmp("qmp_capabilities")
+                              def operation(op, address, value=None):
+                                  req = f"{op} {address:#x}" + (f" {value:#x}" if value is not None else "")
+                                  ops.write(json.dumps({"request": req}) + "\n")
+                                  qtf.write((req + "\n").encode())
+                                  line = qtf.readline().decode("ascii").strip()
+                                  ops.write(json.dumps({"response": line}) + "\n")
+                                  if op == "readl":
+                                      parts = line.split()
+                                      require(len(parts) == 2 and parts[0] == "OK", "read response")
+                                      v = int(parts[1], 16)
+                                      require(0 <= v <= 0xffffffff, "read range")
+                                      return v
+                                  require(line == "OK", "write response")
+                              # Locate the sole block device within the pinned microvm MMIO aperture.
+                              candidates = []
+                              for i in range(24):
+                                  addr = 0xfeb00000 + i * 512
+                                  if operation("readl", addr) == 0x74726976:
+                                      if operation("readl", addr + 8) == 2:
+                                          candidates.append(addr)
+                              require(len(candidates) == 1, "block transport census")
+                              base = candidates[0]
+                              result["base"] = base
+                              read = lambda off: operation("readl", base + off)
+                              write = lambda off, val: operation("writel", base + off, val)
+                              require(read(4) == 2 and read(8) == 2, "modern block identity")
+                              require(read(0x70) == 0, "cold status")
+                              if initial_status:
+                                  write(0x70, initial_status)
+                              require(read(0x70) == initial_status, "initial status")
+                              write(0x30, 0)
+                              require(read(0x34) > 0 and read(0x44) == 0, "present disabled queue")
+                              write(0x30, 1)
+                              before = read(0x70)
+                              maximum = read(0x34)
+                              after = read(0x70)
+                              result.update(status_before_read=before, absent_max=maximum, status_after_read=after)
+                              require(before == after == initial_status and maximum == 0, "source-derived absent size/status predicate")
+                              if ready_write:
+                                  r0 = read(0x44)
+                                  write(0x44, 1)
+                                  r1 = read(0x44)
+                                  write(0x30, 0)
+                                  present = read(0x44)
+                                  result.update(absent_ready_before=r0, absent_ready_after=r1, present_ready_after=present)
+                                  require((r0, r1, present) == (0, 1, 0), "source-derived ready proxy predicate")
+                                  # Negative oracle: deliberately expect the absent proxy to remain zero.
+                                  result["negative_oracle"] = {"expected": 0, "observed": r1, "rejected": r1 != 0}
+                                  require(result["negative_oracle"]["rejected"], "negative oracle accepted")
+                              write(0x70, 0)
+                              require(read(0x70) == 0, "reset clears status")
+                              result["reset_status"] = 0
+                              result["result"] = "PASS"
+                          except Exception as exc:
+                              result["result"] = "NOT_QUALIFIED"
+                              result["error"] = f"{type(exc).__name__}: {exc}"
+                          finally:
+                              try:
+                                  if qtf:
+                                      qtf.close()
+                                  if qt:
+                                      qt.close()
+                                  if qmf and proc.poll() is None:
+                                      qmp("quit")
+                              except Exception as exc:
+                                  result["cleanup_error"] = str(exc)
+                              finally:
+                                  if qmf:
+                                      qmf.close()
+                                  if qm:
+                                      qm.close()
+                                  try:
+                                      proc.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:
+                                      forced = True
+                                      proc.kill()
+                                      proc.wait(timeout=5)
+                              result["process_exit"] = proc.returncode
+                              result["forced_cleanup"] = forced
+              except Exception as exc:
+                  result["result"] = "NOT_QUALIFIED"
+                  result["error"] = f"{type(exc).__name__}: {exc}"
+                  if proc and proc.poll() is None:
+                      proc.kill()
+                      proc.wait(timeout=5)
+                      result["forced_cleanup"] = True
+                      result["process_exit"] = proc.returncode
+              result["elapsed_ns"] = time.monotonic_ns() - start
+              if result.get("process_exit") != 0 or result.get("forced_cleanup") or "cleanup_error" in result:
+                  result["result"] = "NOT_QUALIFIED"
+              (d / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+              return result
+
+          results = [arm("cold-max", 0, False), arm("cold-ready", 0, True),
+                     arm("acknowledged-max", 1, False)]
+          (out / "cases.json").write_text(json.dumps(results, indent=2) + "\n")
+          print(json.dumps(results, indent=2))
+          sys.exit(0 if all(r["result"] == "PASS" for r in results) else 1)
+          PY
+          cd "$RUNNER_TEMP/qtest-mmio-source/build"
+          sha256sum -c "$e/qemu.sha256" > "$e/binary-before.log"
+          rc=0
+          /usr/bin/time -f 'wall_s=%e max_rss_kib=%M exit=%x' -o "$e/probe.time" timeout 180 python3 "$e/probe.py" "$PWD/qemu-system-x86_64" "$e" > "$e/probe.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$e/probe.exit"
+          sha256sum -c "$e/qemu.sha256" > "$e/binary-after.log"
+          cat "$e/probe.log"
+          test "$rc" = 0
+      - name: Hash receipts
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qtest-mmio-evidence"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          test -s SHA256SUMS
+      - name: Preserve bounded public evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qtest-mmio-cold
+          path: ${{ runner.temp }}/qtest-mmio-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove disposable state
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/qtest-mmio-source" "$RUNNER_TEMP/qtest-mmio-evidence"
