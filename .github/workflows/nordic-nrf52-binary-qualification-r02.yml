@@ -1,0 +1,224 @@
+name: Nordic nRF52 binary timer and IRQ qualification R02
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nordic-nrf52-binary-qualification-r02.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire pinned public tools and exact Nordic source receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out renode
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15483995902/zip" -o nrfx.zip
+          echo 'e6b14754d86876f4f9c9fc02141d14c0f08afa108d7a033b0601d9ecccfb2ea9  nrfx.zip' | sha256sum -c
+          curl -fLsS --retry 2 https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz -o renode.tar.gz
+          echo 'ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c  renode.tar.gz' | sha256sum -c
+          tar -xzf renode.tar.gz -C renode --strip-components=1
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/renode/renode/e91f8232b77f0b73d8f0804da6d2b231be4af046/platforms/cpus/nrf52840.repl -o out/upstream-platform.repl
+          test "$(git hash-object out/upstream-platform.repl)" = fc1b82925341cf3ffc81f0bb35b75192ea8e6361
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
+          ./renode/renode --version > out/renode-version.txt
+          arm-none-eabi-gcc --version > out/compiler-version.txt
+          python3 -m venv .venv
+          .venv/bin/pip install -r renode/tests/requirements.txt > out/test-tool-install.log 2>&1
+          .venv/bin/pip freeze > out/test-tools.txt
+          sha256sum renode.tar.gz nrfx.zip > out/input-archives.sha256
+      - name: Derive memory and timer contract from exact source archive
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,pathlib,re,tarfile,zipfile
+          o=pathlib.Path('out')
+          with zipfile.ZipFile('nrfx.zip') as z:
+              receipt=json.loads(z.read('source-receipt.json'))
+              assert receipt['exact_commit']=='5822caf07442042310103c391dd91cbcaaaa1beb'
+              files={x['path']:x for x in map(json.loads,z.read('archive-files.jsonl').splitlines())}
+              tar=z.read('source.tar.gz')
+              assert hashlib.sha256(tar).hexdigest()==receipt['source_archive_sha256']
+          with tarfile.open(fileobj=io.BytesIO(tar),mode='r:gz') as t:
+              def source(path):
+                  b=t.extractfile('source/'+path).read()
+                  assert hashlib.sha256(b).hexdigest()==files[path]['sha256']
+                  return b.decode()
+              generic=source('bsp/stable/mdk/nrf52/nrf52.h')
+              base=int(re.search(r'#define\s+NRF_TIMER0_BASE\s+(0x[0-9A-Fa-f]+)',generic).group(1),16)
+              irq=int(re.search(r'TIMER0_IRQn\s*=\s*(\d+)',generic).group(1))
+              assert (base,irq)==(0x40008000,8)
+              end=generic.index('} NRF_TIMER_Type;')
+              start=generic.rfind('typedef struct',0,end)
+              pos=0;offsets={}
+              for field,n in re.findall(r'uint32_t\s+(\w+)(?:\[(\d+)\])?\s*;',generic[start:end]):
+                  offsets[field]=pos;pos+=4*int(n or 1)
+              keys=['TASKS_START','TASKS_STOP','TASKS_CLEAR','EVENTS_COMPARE','SHORTS','INTENSET','INTENCLR','MODE','BITMODE','PRESCALER','CC']
+              assert [offsets[x] for x in keys]==[0,4,12,0x140,0x200,0x304,0x308,0x504,0x508,0x510,0x540]
+              platform=(o/'upstream-platform.repl').read_text()
+              def block(name):
+                  return re.search(r'(?m)^'+name+r':.*(?:\n[ \t]+[^\n]+)*',platform).group(0)+'\n'
+              common='\n'.join(block(n) for n in ('nvic','cpu','timer0'))
+              assert '0x40008000' in common and 'nvic@8' in common
+              profiles=[]
+              for chip in ('52820','52833'):
+                  root='bsp/stable/mdk/nrf52/nrf'+chip+'/nrf'+chip
+                  memory=source(root+'_xxaa_memory.h')
+                  periph=source(root+'_peripherals.h')
+                  bits=source(root+'_bitfields.h')
+                  def val(s,k):
+                      return int(re.search(r'(?m)^#define\s+'+k+r'\s+\(?(0x[0-9a-fA-F]+|\d+)',s).group(1),0)
+                  flash=val(memory,'NRF_MEMORY_FLASH_SIZE')
+                  ram=val(memory,'NRF_MEMORY_RAM_SIZE')
+                  assert (flash,ram)==((0x40000,0x8000) if chip=='52820' else (0x80000,0x20000))
+                  stop=1<<val(bits,'TIMER_SHORTS_COMPARE0_STOP_Pos')
+                  inten=1<<val(bits,'TIMER_INTENSET_COMPARE0_Pos')
+                  mode=val(bits,'TIMER_MODE_MODE_Timer')
+                  bitmode=val(bits,'TIMER_BITMODE_BITMODE_32Bit')
+                  assert (stop,inten,mode,bitmode)==(256,65536,0,3)
+                  repl=common+'\nflash: Memory.MappedMemory @ sysbus 0x0\n    size: '+hex(flash)+'\nram: Memory.MappedMemory @ sysbus 0x20000000\n    size: '+hex(ram)+'\n'
+                  (o/(chip+'.repl')).write_text(repl)
+                  h={'TIMER_BASE':base,'TIMER_IRQ':irq,'STOP_SHORT':stop,'IRQ_COMPARE0':inten,'TIMER_MODE':mode,'TIMER_BITMODE':bitmode,'STACK_TOP':0x20000000+ram}
+                  h.update({'OFF_'+k:offsets[k] for k in keys})
+                  (o/(chip+'.h')).write_text(''.join('#define '+k+' '+hex(v)+'u\n' for k,v in h.items()))
+                  (o/(chip+'.ld')).write_text('ENTRY(Reset_Handler)\nSECTIONS { . = 0; .vectors : { KEEP(*(.vectors)) } .text : { *(.text*) *(.rodata*) } }\n')
+                  profiles.append({'chip':'nRF'+chip,'flash_bytes':flash,'ram_bytes':ram,'gpio_ports':val(periph,'GPIO_COUNT'),'timer_count':val(periph,'TIMER_COUNT'),'rtc_count':val(periph,'RTC_COUNT'),'uarte_count':val(periph,'UARTE_COUNT'),'spim_count':val(periph,'SPIM_COUNT'),'timer0_base':base,'timer0_irq':irq,'timer_offsets':{k:offsets[k] for k in keys},'scope':'Shared Cortex-M4/NVIC/TIMER0 subset; no FPU instructions or full device identity. Renode nRF52840 timer implementation reused; exact target memory bounds from Nordic headers.'})
+              (o/'profiles.json').write_text(json.dumps(profiles,indent=2)+'\n')
+              print(profiles)
+          PY
+      - name: Compile original bare-metal Cortex-M fixture and five independent cases
+        run: |
+          set -euo pipefail
+          cat > out/fixture.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          // Original synthetic fixture, no vendor binary or proprietary firmware.
+          #include <stdint.h>
+          #include PROFILE
+          #define R(o) (*(volatile uint32_t *)(TIMER_BASE+(o)))
+          #define NVIC_ISER (*(volatile uint32_t *)0xe000e100u)
+          #define NVIC_ICER (*(volatile uint32_t *)0xe000e180u)
+          #define NVIC_ICPR (*(volatile uint32_t *)0xe000e280u)
+          static volatile uint32_t *const result=(volatile uint32_t *)0x20000000u;
+          void Reset_Handler(void);
+          void IRQ_Handler(void);
+          void Fault_Handler(void);
+          __attribute__((section(".vectors"),used))
+          const uintptr_t vectors[16+TIMER_IRQ+1]={
+            [0]=STACK_TOP,[1]=(uintptr_t)Reset_Handler,
+            [2]=(uintptr_t)Fault_Handler,[3]=(uintptr_t)Fault_Handler,
+            [4]=(uintptr_t)Fault_Handler,[5]=(uintptr_t)Fault_Handler,[6]=(uintptr_t)Fault_Handler,
+            [16+TIMER_IRQ]=(uintptr_t)IRQ_Handler
+          };
+          void Fault_Handler(void) {
+            result[0]=0xbadf0001u;
+            for(;;)__asm volatile("wfi");
+          }
+          void IRQ_Handler(void) {
+            result[1]++;
+            result[2]=R(OFF_EVENTS_COMPARE);
+            R(OFF_EVENTS_COMPARE)=0;
+            (void)R(OFF_EVENTS_COMPARE);
+            R(OFF_TASKS_STOP)=1;
+            __asm volatile("dsb");
+          }
+          void Reset_Handler(void) {
+            result[0]=0;result[1]=0;result[2]=0;result[3]=0;result[4]=0;
+            NVIC_ICER=1u<<TIMER_IRQ;NVIC_ICPR=1u<<TIMER_IRQ;
+            R(OFF_TASKS_STOP)=1;R(OFF_TASKS_CLEAR)=1;R(OFF_EVENTS_COMPARE)=0;
+            R(OFF_MODE)=TIMER_MODE;R(OFF_BITMODE)=TIMER_BITMODE;
+            R(OFF_PRESCALER)=4;R(OFF_CC)=1000;R(OFF_SHORTS)=STOP_SHORT;
+            R(OFF_INTENCLR)=IRQ_COMPARE0;
+          #if PERIPH_ENABLE
+            R(OFF_INTENSET)=IRQ_COMPARE0;
+          #endif
+          #if NVIC_ENABLE
+            NVIC_ISER=1u<<TIMER_IRQ;
+          #endif
+            __asm volatile("cpsie i");
+            result[0]=0x52445445u;
+            while(result[4]!=0x13572468u)__asm volatile("nop");
+            R(OFF_TASKS_START)=1;
+            result[3]=0x53544152u;
+            for(;;)__asm volatile("nop");
+          }
+          EOF
+          for spec in 52820:positive:1:1 52833:positive:1:1 52833:repeat:1:1 52833:nvic-off:1:0 52820:timer-off:0:1; do
+            IFS=: read -r chip name periph nvic <<< "$spec"
+            arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -ffreestanding -fno-builtin -nostdlib -Os -Wl,--build-id=none -Wl,-T,out/"$chip".ld -Iout -DPROFILE="\"$chip.h\"" -DPERIPH_ENABLE="$periph" -DNVIC_ENABLE="$nvic" out/fixture.c -o out/"$chip"-"$name".elf
+            arm-none-eabi-objdump -d -h out/"$chip"-"$name".elf > out/"$chip"-"$name".disassembly
+          done
+          sha256sum out/*.elf > out/firmware.sha256
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out').resolve()
+          header='*** Settings ***\nResource    '+str(pathlib.Path('renode/tests/renode-keywords.robot').resolve())+'\n\n*** Test Cases ***\n'
+          tests=[]
+          for chip,name,want,event in [('52820','positive',1,0),('52833','positive',1,0),('52833','repeat',1,0),('52833','nvic-off',0,1),('52820','timer-off',0,1)]:
+              lines=[chip+' '+name,
+              '    Execute Command    mach create',
+              '    Execute Command    machine LoadPlatformDescription @'+str(o/(chip+'.repl')),
+              '    Execute Command    sysbus LoadELF @'+str(o/(chip+'-'+name+'.elf')),
+              '    Execute Command    emulation RunFor "0.01"',
+              '    ${armed}=    Execute Command    sysbus ReadDoubleWord 0x20000000',
+              '    Should Be Equal As Integers    ${armed.strip()}    0x52445445',
+              '    ${before}=    Execute Command    sysbus ReadDoubleWord 0x20000004',
+              '    Should Be Equal As Integers    ${before.strip()}    0',
+              '    Execute Command    sysbus WriteDoubleWord 0x20000010 0x13572468',
+              '    Execute Command    emulation RunFor "0.01"',
+              '    ${started}=    Execute Command    sysbus ReadDoubleWord 0x2000000c',
+              '    Should Be Equal As Integers    ${started.strip()}    0x53544152',
+              '    ${count}=    Execute Command    sysbus ReadDoubleWord 0x20000004',
+              '    Should Be Equal As Integers    ${count.strip()}    '+str(want),
+              '    ${seen}=    Execute Command    sysbus ReadDoubleWord 0x20000008',
+              '    Should Be Equal As Integers    ${seen.strip()}    '+str(want),
+              '    ${event}=    Execute Command    sysbus ReadDoubleWord 0x40008140',
+              '    Should Be Equal As Integers    ${event.strip()}    '+str(event),
+              '    Log    RDTE_RESULT '+chip+' '+name+' count=${count} seen=${seen} event=${event}',
+              '    Execute Command    emulation RunFor "0.01"',
+              '    ${repeat}=    Execute Command    sysbus ReadDoubleWord 0x20000004',
+              '    Should Be Equal As Integers    ${repeat.strip()}    '+str(want),
+              '    Execute Command    mach clear']
+              tests.append('\n'.join(lines))
+          (o/'nrf52.robot').write_text(header+'\n\n'.join(tests)+'\n')
+          PY
+      - name: Run actual Renode tests and retain native evidence
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.venv/bin:$PATH"
+          set +e
+          ./renode/renode-test out/nrf52.robot --results-dir out/results 2>&1 | tee out/qualification.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/native-test-exit.txt
+          mkdir -p out/results
+          for p in robot_output.xml log.html report.html; do
+            if [ -f "$p" ]; then cp "$p" out/results/; fi
+          done
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET,json
+          o=pathlib.Path('out')
+          paths=[o/'results/robot_output.xml'] if (o/'results/robot_output.xml').is_file() else list((o/'results').rglob('output.xml'))
+          assert paths, 'missing Robot result'
+          rows=[]
+          for p in paths:
+              root=ET.parse(p).getroot()
+              for t in root.iter('test'):
+                  s=t.find('status')
+                  rows.append({'test':t.attrib['name'],'status':s.attrib['status'],'messages':[m.text for m in t.iter('msg') if m.text and 'RDTE_RESULT ' in m.text]})
+          print(rows)
+          (o/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          assert len(rows)==5 and all(x['status']=='PASS' for x in rows)
+          assert (o/'native-test-exit.txt').read_text().strip()=='0'
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nordic-nrf52-binary-r02
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
