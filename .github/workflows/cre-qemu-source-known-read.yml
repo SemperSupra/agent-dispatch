@@ -1,0 +1,39 @@
+name: CRE source-known QEMU read observation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-qemu-source-known-read.yml'
+      - 'qualification/cre/qemu_read_fixture/**'
+permissions:
+  contents: read
+jobs:
+  native-observer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install source-known fixture prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mips-linux-gnu libc6-dev-mips-cross qemu-user-static strace
+      - name: Execute fixed MIPS read and denial arms
+        run: |
+          python3 qualification/cre/qemu_read_fixture/observe.py --receipt "${RUNNER_TEMP}/cre-qemu-read.json" --evidence "${RUNNER_TEMP}/cre-qemu-trace.json"
+      - name: Independently replay fixed trace projection and negative controls
+        if: always()
+        run: |
+          python3 qualification/cre/qemu_read_fixture/replay.py --evidence "${RUNNER_TEMP}/cre-qemu-trace.json" --expected-sha "$GITHUB_SHA" --receipt "${RUNNER_TEMP}/cre-qemu-replay.json"
+      - name: Retain fixed summaries and allowlisted synthetic trace projection
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-qemu-source-known-read
+          path: |
+            ${{ runner.temp }}/cre-qemu-read.json
+            ${{ runner.temp }}/cre-qemu-trace.json
+            ${{ runner.temp }}/cre-qemu-replay.json
+          if-no-files-found: error
+          retention-days: 7
