@@ -56,3 +56,36 @@ jobs:
           path: out/${{ matrix.board }}/
           if-no-files-found: warn
           retention-days: 7
+
+  independent-consumer:
+    name: Independent raw evidence critic
+    needs: [host-oracle, native-pi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch two original native artifacts from same execution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cre-pi-vp1-raspi2b
+          path: evidence/raspi2b
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cre-pi-vp1-raspi3b
+          path: evidence/raspi3b
+      - name: Independently parse original raw QMP QTest and GDB evidence
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/cre-pi-vp1/verify.py
+          python3 rdte/cre-pi-vp1/verify.py --source rdte/cre-pi-vp1/pi_vp1.py --pi2 evidence/raspi2b --pi3 evidence/raspi3b --out out/consumer
+          python3 -c 'import json; d=json.load(open("out/consumer/consumer.json")); assert d["verdict"]=="EXECUTED_PASSED" and d["total_tamper_refusals"]==26'
+      - name: Retain independent consumer receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-pi-vp1-independent-consumer
+          path: out/consumer/
+          if-no-files-found: warn
+          retention-days: 7
