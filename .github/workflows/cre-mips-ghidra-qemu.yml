@@ -1,0 +1,94 @@
+name: CRE source-built MIPS Ghidra + QEMU/GDB triangulation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-mips-ghidra-qemu.yml'
+      - 'scripts/cre_mips_ghidra_oracle.py'
+      - 'tests/test_cre_mips_ghidra_oracle.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v tests/test_cre_mips_ghidra_oracle.py
+      - run: python3 -m py_compile scripts/cre_mips_ghidra_oracle.py tests/test_cre_mips_ghidra_oracle.py
+
+  native-mips-ghidra:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public Ghidra runtime prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless curl unzip binutils-mips-linux-gnu qemu-user-static gdb-multiarch
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          "$JAVA_HOME/bin/java" -version
+      - name: Reuse exact qualified public Ghidra exporter
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/cre-exporter"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-redirs 2 --retry 2 --max-time 90 --silent --show-error \
+            'https://raw.githubusercontent.com/SemperSupra/agent-dispatch/2ae22a7613ab068c3d0cf0e6109c0102376a95e7/scripts/ghidra/ReversingExportFunctions.java' \
+            --output "$RUNNER_TEMP/cre-exporter/ReversingExportFunctions.java"
+          test "$(git hash-object "$RUNNER_TEMP/cre-exporter/ReversingExportFunctions.java")" = c1a21f15f265ad07dd054652a54c4b18f2374e71
+      - name: Install official SHA-pinned Ghidra 12.1.4
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ghidra-install"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 300 --silent --show-error \
+            'https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip' \
+            --output "$RUNNER_TEMP/ghidra-release.zip"
+          echo "ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  $RUNNER_TEMP/ghidra-release.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/ghidra-release.zip" -d "$RUNNER_TEMP/ghidra-install"
+          test -x "$RUNNER_TEMP/ghidra-install/ghidra_12.1.4_PUBLIC/support/analyzeHeadless"
+          rm -f "$RUNNER_TEMP/ghidra-release.zip"
+      - name: Triangulate Ghidra intervals and actual QEMU/GDB guest PC
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-ghidra
+          python3 scripts/cre_mips_ghidra_oracle.py \
+            --ghidra-home "$RUNNER_TEMP/ghidra-install/ghidra_12.1.4_PUBLIC" \
+            --exporter "$RUNNER_TEMP/cre-exporter/ReversingExportFunctions.java" \
+            --receipt .scratch/cre-mips-ghidra/receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path(".scratch/cre-mips-ghidra/receipt.json").read_text())
+          assert r["schema"]=="cre.public.mips-ghidra-qemu-triangulation/1"
+          assert r["claimCeiling"]=="NATIVE_PUBLIC_SYNTHETIC_GHIDRA_MIPS_QEMU_ONLY"
+          assert r["ghidra"]["ghidraFunctionEntryMatchesNm"]
+          assert r["ghidra"]["functionEntryInsideBody"]
+          assert r["qemu"]["guardedEntryMatchesStatic"] and r["qemu"]["exitCode"]==7
+          assert r["sameBinaryAcrossTools"] and r["sourceAndRuntimeAddressSpaceCorrelated"]
+          assert not r["originalFritzBinaryExecuted"] and not r["ghidraTraceRmiConnected"]
+          assert r["mutationAuthority"]=="NONE"
+          print("CRE_MIPS_GHIDRA_QEMU_CROSS_TOOL_PASS")
+          PY
+      - name: Preserve source-bound metadata only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-source-built-mips-ghidra-qemu
+          path: .scratch/cre-mips-ghidra/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove scratch and upstream tool inputs
+        if: always()
+        run: rm -rf .scratch/cre-mips-ghidra "$RUNNER_TEMP/cre-exporter" "$RUNNER_TEMP/ghidra-install" "$RUNNER_TEMP/ghidra-release.zip"
