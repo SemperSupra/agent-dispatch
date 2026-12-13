@@ -35,6 +35,7 @@ def qualified(x):
             and x.get("observer_reset_event_ns", 0) >= x.get("host_reset_command_ns", 0)
             and x.get("observer_reset_event") == "RESET"
             and x.get("observer_guest_origin") is False
+            and x.get("observer_reset_reason") == "host-qmp-system-reset"
             and x.get("process_exit") == 0 and x.get("quit_ack") is True)
 
 
@@ -43,19 +44,20 @@ def selftest():
                 cpu_count=4, qtest_pl011_before=144, qtest_pl011_after=144,
                 gdb_pc=32768, host_reset_command_ns=10, observer_reset_event_ns=11,
                 observer_reset_event="RESET", observer_guest_origin=False,
-                process_exit=0, quit_ack=True)
+                observer_reset_reason="host-qmp-system-reset", process_exit=0, quit_ack=True)
     require(qualified(good), "positive control failed")
     tests = [dict(media_count=1), dict(initial_paused=False), dict(final_paused=False),
              dict(cpu_count=0), dict(qtest_pl011_after=145), dict(gdb_pc=None),
              dict(host_reset_command_ns=0), dict(observer_reset_event_ns=9),
              dict(observer_reset_event="STOP"), dict(observer_guest_origin=True),
+             dict(observer_reset_reason=None), dict(observer_reset_reason="guest-reset"),
              dict(process_exit=1), dict(quit_ack=False)]
     for i, patch in enumerate(tests):
         require(not qualified(dict(good, **patch)), "negative control accepted: %s" % i)
     require(bool(re.fullmatch(r"OK 0x[0-9a-fA-F]+", "OK 0x00000090")), "QTest positive")
     for bad in ("FAIL 0x90", "OK hi", "OK 0x90\nOTHER", ""):
         require(re.fullmatch(r"OK 0x[0-9a-fA-F]+", bad) is None, "QTest refusal")
-    print("PI-VP1 HOST ORACLE 1 positive / 16 negative: PASS")
+    print("PI-VP1 HOST ORACLE 1 positive / 18 negative: PASS")
 
 
 def connect_unix(path, child):
@@ -133,8 +135,10 @@ class QMP:
         raise Refusal("QMP event starvation")
 
 
-def qtest_readl(sock, address):
-    sock.sendall(("readl 0x%x\n" % address).encode())
+def qtest_readl(sock, address, tape):
+    request = ("readl 0x%x\n" % address).encode()
+    tape.append(dict(channel="qtest", direction="send", ns=time.monotonic_ns(), raw=request.decode().strip()))
+    sock.sendall(request)
     data = b""
     while b"\n" not in data:
         part = sock.recv(256)
@@ -143,6 +147,7 @@ def qtest_readl(sock, address):
     line, tail = data.split(b"\n", 1)
     require(not tail, "QTest trailing bytes")
     line = line.decode()
+    tape.append(dict(channel="qtest", direction="recv", ns=time.monotonic_ns(), raw=line))
     require(re.fullmatch(r"OK 0x[0-9a-fA-F]+", line), "QTest read refused")
     return int(line[5:], 16)
 
@@ -208,14 +213,15 @@ def trial(board, out):
                 result["cpu_count"] = len(cpus)
                 blocks = cmd.call("query-block")
                 result["media_count"] = len([x for x in blocks if x.get("inserted")])
-                result["qtest_pl011_before"] = qtest_readl(test, 0x3f201018)
+                result["qtest_pl011_before"] = qtest_readl(test, 0x3f201018, tape)
                 result["host_reset_command_ns"] = time.monotonic_ns()
                 cmd.call("system_reset")
                 ev, ev_ns = obs.event("RESET")
                 result["observer_reset_event_ns"] = ev_ns
                 result["observer_reset_event"] = ev["event"]
-                result["observer_guest_origin"] = ev.get("data", {}).get("guest", False)
-                result["qtest_pl011_after"] = qtest_readl(test, 0x3f201018)
+                result["observer_guest_origin"] = ev.get("data", {}).get("guest")
+                result["observer_reset_reason"] = ev.get("data", {}).get("reason")
+                result["qtest_pl011_after"] = qtest_readl(test, 0x3f201018, tape)
                 result["gdb_pc"] = gdb_snapshot(port, out)
                 result["final_paused"] = cmd.call("query-status").get("running") is False
                 result["quit_ack"] = cmd.call("quit") == {}
