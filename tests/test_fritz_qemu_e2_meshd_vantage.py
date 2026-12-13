@@ -124,8 +124,8 @@ class OriginalMeshVantageControls(unittest.TestCase):
         self.assertEqual(mesh.terminal_signal(-4),"SIGILL")
         self.assertIsNone(mesh.terminal_signal(0))
         out=mesh.syscall_counts(
-            b'1 openat(AT_FDCWD,"/private/secret",0) = -1 errno=2 (No such file)\\n'
-            b'1 ioctl(9,88,0) = -1 errno=38 (Not implemented)\\n')
+            b'1 openat(AT_FDCWD,"/private/secret",0) = -1 errno=2 (No such file)\n'
+            b'1 ioctl(9,88,0) = -1 errno=38 (Not implemented)\n')
         self.assertEqual(out["errnoClassCounts"]["ENOENT"],1)
         self.assertEqual(out["errnoClassCounts"]["ENOSYS"],1)
         self.assertEqual(out["lastGuestSyscallFamily"],"control")
