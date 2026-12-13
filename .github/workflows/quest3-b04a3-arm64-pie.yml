@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-arm64-cross qemu-user patchelf binutils-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libc6-arm64-cross qemu-user patchelf binutils-aarch64-linux-gnu
           qemu-aarch64 --version | head -1
           aarch64-linux-gnu-gcc --version | head -1
       - name: Compile real ET_DYN positive and corrupted-PT_INTERP negative
