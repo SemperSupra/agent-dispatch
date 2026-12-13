@@ -216,6 +216,14 @@ def generate_policy(root):
         raise RuntimeError("procfs default mapping absent")
     # Specific procfs target label, all other procfs files use original base_t.
     s += "\ngenfscon proc /version user_u:object_r:probe_denied_t\n"
+    # Upstream Linux v6.12 knows this newer policycap, but public Ubuntu
+    # checkpolicy 3.5 reports it unsupported (original first failure retained).
+    # Remove ONLY that capability from the synthetic generated policy, not the
+    # pinned mdp/header input. Never silently omit arbitrary capabilities.
+    unsupported = "policycap userspace_initial_context;\n"
+    if s.count(unsupported) != 1:
+        raise RuntimeError("expected exact checkpolicy compatibility delta absent")
+    s = s.replace(unsupported, "")
     policy_txt.write_text(s)
     target = root / "policy.bin"
     subprocess.run(["checkpolicy", "-U", "deny", "-c", "33",
