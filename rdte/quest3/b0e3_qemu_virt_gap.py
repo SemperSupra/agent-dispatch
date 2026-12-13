@@ -42,8 +42,12 @@ def validate_fdt(raw):
             "structure_bytes": stlen, "strings_bytes": slen}
 
 def parse_dts(text):
+    # dtc decompile uses a single quoted literal with an escaped NUL
+    # separator for multi-string "compatible" values, not always commas.
     compatible = sorted(set(
-        s for raw in COMPAT_RE.findall(text) for s in re.findall(r'"([^"]+)"', raw)
+        item for raw in COMPAT_RE.findall(text)
+        for quoted in re.findall(r'"([^"]+)"', raw)
+        for item in quoted.split(r"\0") if item
     ))
     properties = PROP_RE.findall(text)
     require(bool(compatible), "no compatible properties found in original native decompile")
@@ -90,6 +94,12 @@ def selftest():
     }
     require(diff(original, synthetic_virt)["source_only_count"] == 3,
             "source-vs-virt positive comparator")
+    # Real original DTC renders root as "qcom,anorak\0oculus,eureka":
+    # prove parser does not lose either NUL-separated compatibility ID.
+    raw_dtc = 'compatible = "qcom,anorak\\0oculus,eureka";\nreg = <0x40>;\n'
+    decoded = parse_dts(raw_dtc)
+    require(decoded["compatible"] == ["oculus,eureka", "qcom,anorak"],
+            "escaped-NUL DTC compatible-list regression")
     bad = 0
     base = bytes.fromhex("d00dfeed") + struct.pack(">I", 40) + bytes(32)
     for fdt in (b"", b"bad", base, base + b"extra",
