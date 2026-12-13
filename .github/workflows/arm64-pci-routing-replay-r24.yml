@@ -1,0 +1,54 @@
+name: ARM64 exact PCI routing candidate replay R24
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-pci-routing-replay-r24.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pci-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact compiled candidate and failed harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15781867456/zip" -o captured.zip
+          echo '7af70a44fa13fd0d8f3d448697c84189a738fb5eae7b59cbeff6b3304652267b  captured.zip' | sha256sum -c
+          unzip -q captured.zip qemu-system-aarch64 pci-probe.py map-source.json candidate.patch capacity-bound-candidates.json -d out
+          echo 'bc0b99d94fb68e003b3f7df7ccf2e17414792b4377e4b50550a75754d551228f  out/qemu-system-aarch64' | sha256sum -c
+          echo '33bb8e53b41d290e693b156ac9029cef381f31e813584b137f015d3315e33b27  out/pci-probe.py' | sha256sum -c
+          echo '10ddedd2a8b600993f7d563cc5265d1b90ee9ead612100866edfd2036b7a5ae9  out/candidate.patch' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          mv out/pci-probe.py out/pci-probe-first.py
+          python3 - <<'PY'
+          import pathlib,hashlib,json
+          p=pathlib.Path('out/pci-probe-first.py');s=p.read_text()
+          a="'-smp','1'";b="'-smp','6'"
+          assert s.count(a)==1 and b not in s
+          t=s.replace(a,b)
+          assert t.replace(b,a)==s
+          pathlib.Path('out/pci-probe.py').write_text(t)
+          pathlib.Path('out/replay-delta.json').write_text(json.dumps({'only_change':'one to six possible CPUs in all cases','first_sha256':hashlib.sha256(s.encode()).hexdigest(),'replay_sha256':hashlib.sha256(t.encode()).hexdigest(),'exact_inverse':True},indent=2)+'\n')
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler
+      - name: Execute native six-CPU endpoint routing differential
+        run: |
+          set -euo pipefail
+          python3 -m py_compile out/pci-probe.py
+          python3 out/pci-probe.py
+          echo 'bc0b99d94fb68e003b3f7df7ccf2e17414792b4377e4b50550a75754d551228f  out/qemu-system-aarch64' | sha256sum -c
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-pci-routing-replay-r24
+          path: |
+            out/
+            !out/qemu-system-aarch64
+          retention-days: 7
+          if-no-files-found: error
