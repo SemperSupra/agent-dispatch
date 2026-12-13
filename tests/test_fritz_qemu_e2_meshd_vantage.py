@@ -171,6 +171,13 @@ class OriginalMeshVantageControls(unittest.TestCase):
             self.assertFalse(out["nativeMeshProtocolRecovered"])
             self.assertFalse(out["safety"]["externalRouterContact"])
 
+    def test_unrecognized_errno_never_exposes_guest_text(self):
+        out=mesh.syscall_counts(
+            b'9 openat(1,"/private/vendor-key",0) = -1 errno=999 (custom)\\n')
+        self.assertEqual(out["guestSyscallLinesObserved"],1)
+        self.assertTrue(all(v==0 for v in out["errnoClassCounts"].values()))
+        self.assertNotIn("vendor-key",json.dumps(out))
+
     def test_wrong_source_class_fails_before_download(self):
         with tempfile.TemporaryDirectory() as d:
             a=args(Path(d))
