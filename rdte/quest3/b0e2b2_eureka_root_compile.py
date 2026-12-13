@@ -122,6 +122,31 @@ def native(out):
                 gitsha=command(["git","rev-parse","HEAD:"+path],cwd=source).decode().strip()
                 require(gitsha==sha,"Git tree path identity differs from locked original")
             verified_locks(raw)
+            # The pinned Git tree includes QCOM's DMA heap binding. Make
+            # sparse checkout omission explicit, and recover only the exact
+            # immutable upstream blob. No replacement/stub/portability shim.
+            dma_binding="include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h"
+            dma_blob="eaa1e5dbaf2b95a5c69fe8a587e60676e1843805"
+            in_git=command(["git","rev-parse","HEAD:"+dma_binding],
+                           cwd=source).decode().strip()
+            require(in_git==dma_blob,"upstream DMA binding Git identity changed")
+            dma_path=source/dma_binding
+            originally_hydrated=dma_path.is_file()
+            if originally_hydrated:
+                dma_bytes=dma_path.read_bytes()
+            else:
+                dma_bytes=command(["git","show","HEAD:"+dma_binding],
+                                  cwd=source,timeout=30)
+                require(blob(dma_bytes)==dma_blob,
+                        "hydrated DMA binding does not match exact original blob")
+                dma_path.parent.mkdir(parents=True,exist_ok=True)
+                dma_path.write_bytes(dma_bytes)
+            require(blob(dma_bytes)==dma_blob,"DMA original source SHA mismatched")
+            (out/"dma-binding-hydration.json").write_text(json.dumps({
+                "path":dma_binding,"original_git_blob_sha1":dma_blob,
+                "original_sha256":digest(dma_bytes),
+                "was_present_after_sparse_checkout":originally_hydrated,
+                "content_source":"immutable HEAD git blob"},sort_keys=True,indent=2)+"\n")
             (out/"original-lock.json").write_text(json.dumps({
                 "official_source_commit":COMMIT,
                 "original_git_blob_sha1":LOCK,
