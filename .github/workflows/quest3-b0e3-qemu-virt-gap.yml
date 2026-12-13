@@ -1,0 +1,93 @@
+name: Quest 3 B0-E3 exact Meta Eureka vs native QEMU ARM virt DTB gap
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e3-qemu-virt-gap.yml'
+      - 'rdte/quest3/b0e3_qemu_virt_gap.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-fdt-identity-and-negative-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rdte/quest3/b0e3_qemu_virt_gap.py
+          sparse-checkout-cone-mode: false
+      - name: Independent bounded source-identity and parser refusals
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b0e3_qemu_virt_gap.py
+          python3 rdte/quest3/b0e3_qemu_virt_gap.py selftest
+
+  native-arm-virt-versus-exact-eureka:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rdte/quest3/b0e2b2_eureka_root_dtb.py
+            rdte/quest3/b0e3_qemu_virt_gap.py
+          sparse-checkout-cone-mode: false
+      - name: Install public GNU DTC CPP Git and native QEMU ARM emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+             qemu-system-arm device-tree-compiler gcc cpp git
+          command -v qemu-system-aarch64
+          qemu-system-aarch64 --version | head -1
+          dtc --version
+      - name: Fetch immutable public GPL Meta kernel source once
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/quest3-eureka-kernel"
+          mkdir -p "$K"
+          git -C "$K" init -q
+          git -C "$K" remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C "$K" sparse-checkout init --cone
+          git -C "$K" sparse-checkout set \
+             arch/arm64/boot/dts/oculus arch/arm64/boot/dts/qcom \
+             arch/arm64/boot/dts/vendor include techpack/camera/dt-bindings
+          timeout 240s git -C "$K" -c protocol.version=2 \
+             -c fetch.fsckobjects=true fetch --depth=1 --filter=blob:none \
+             origin dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          timeout 240s git -C "$K" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$K" rev-parse HEAD)" = dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          test -L "$K/arch/arm64/boot/dts/oculus/vendor-base"
+          test -f "$K/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h"
+          test -f "$K/include/dt-bindings/camera/msm-camera.h"
+          SOURCE_BYTES="$(du -sb "$K" | cut -f1)"
+          echo "B0E3:HYDRATED_PUBLIC_BYTES=$SOURCE_BYTES"
+          test "$SOURCE_BYTES" -le 629145600
+      - name: Native source root CPP DTC and QEMU virt generated FDT differential
+        shell: bash
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/quest3-eureka-kernel"
+          OUT="$RUNNER_TEMP/quest3-b0e3"
+          mkdir -p "$OUT"
+          python3 rdte/quest3/b0e2b2_eureka_root_dtb.py native \
+             --source "$K" --out "$OUT/root"
+          python3 rdte/quest3/b0e3_qemu_virt_gap.py native \
+             --root-dtb "$OUT/root/eureka.dtb" --out "$OUT/virt-gap"
+      - name: Retain original source root, QEMU generated DTB, native logs and failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-eureka-b0e3-native-virt-gap-originals
+          path: ${{ runner.temp }}/quest3-b0e3/
+          retention-days: 7
+          if-no-files-found: warn
