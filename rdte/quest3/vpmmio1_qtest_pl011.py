@@ -268,8 +268,12 @@ def run(out):
         serial = d / "serial.bin"
         qmp_path = d / "qmp.sock"
         qtest_path = d / "qtest.sock"
+        # QEMU system package on public runner may omit the option-ROM files
+        # requested by default network devices. This experiment needs none.
+        # Avoid implicit network and other unrelated default devices entirely.
         cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57",
                "-accel", "tcg", "-m", "256M", "-smp", "1",
+               "-nodefaults", "-nic", "none",
                "-S", "-display", "none", "-monitor", "none",
                "-serial", "file:" + str(serial),
                "-qmp", "unix:" + str(qmp_path) + ",server=on,wait=off",
