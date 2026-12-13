@@ -1,0 +1,83 @@
+name: ARM64 PSCI and address-space differential
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-psci-address-space-differential-20261130.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Acquire exact prior public inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          echo '0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65  ref/kernel' | sha256sum -c
+          echo '70315d270ba325e3d6bc2fccefb960da98b2aafab5f2ccc9f591c6ecbb2ef952  ref/initramfs.cpio.gz' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler
+          qemu-system-aarch64 --version > out/qemu-version.txt
+      - name: Native source-motivated factorial boot and trace comparisons
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,subprocess,json,time,re
+          o=pathlib.Path('out')
+          def read(p):return p.read_text(errors='replace') if p.exists() else ''
+          def invoke(args,log,timeout):
+              with log.open('wb') as f:
+                  try:return subprocess.run(args,stdout=f,stderr=f,timeout=timeout).returncode
+                  except subprocess.TimeoutExpired:return 124
+          rows=[]
+          # Native virt control with actual generated DTB. No fake memory DB.
+          for mode in ('off','on'):
+              profile='virt,gic-version=3,virtualization='+mode
+              name='reference-'+mode
+              dtb=o/(name+'.dtb')
+              base=['qemu-system-aarch64','-machine',profile,'-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none']
+              args=base.copy();args[2]+= ',dumpdtb='+str(dtb)
+              rc=invoke(args,o/(name+'.dtb.log'),10)
+              assert rc==0
+              method=subprocess.check_output(['fdtget',str(dtb),'/psci','method'],text=True).strip()
+              cpus=subprocess.check_output(['fdtget','-l',str(dtb),'/cpus'],text=True).splitlines()
+              ids={p:subprocess.check_output(['fdtget','-t','x',str(dtb),'/cpus/'+p,'reg'],text=True).strip() for p in cpus if p.startswith('cpu@')}
+              assert len(ids)==6
+              args=base+['-serial','file:out/'+name+'.serial','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              start=time.monotonic();rc=invoke(args,o/(name+'.stderr'),35);elapsed=time.monotonic()-start
+              serial=read(o/(name+'.serial'))
+              ready='RDTE_INIT_READY' in serial and 'RDTE_UNAME=' in serial and 'Power down' in serial
+              row={'name':name,'mode':mode,'method':method,'cpu_regs':ids,'exit':rc,'ready':ready,'seconds':round(elapsed,3),'argv':args,'pass':rc==0 and ready and method==('smc' if mode=='on' else 'hvc')}
+              rows.append(row);print(row,flush=True)
+          # Full board tree remains an intentionally mismatched diagnostic.
+          neg=[]
+          for mode in ('off','on'):
+              for mem in (1024,8192):
+                  name='board-'+mode+'-'+str(mem)
+                  args=['qemu-system-aarch64','-machine','virt,gic-version=3,virtualization='+mode,'-accel','tcg','-cpu','cortex-a57','-smp','6','-m',str(mem),'-display','none','-monitor','none','-serial','file:out/'+name+'.serial','-nic','none','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','board/eureka.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+                  start=time.monotonic();rc=invoke(args,o/(name+'.stderr'),12);elapsed=time.monotonic()-start
+                  serial=read(o/(name+'.serial'));trace=read(o/(name+'.trace'))
+                  r={'name':name,'mode':mode,'memory_mib':mem,'exit':rc,'ready':'RDTE_INIT_READY' in serial,'seconds':round(elapsed,3),'unknown_cpu_ids':re.findall(r'Requesting unknown CPU (\d+)',trace),'cmd_db_read_rejected':'invalid read at addr 0x81c60004' in trace.lower(),'trace_bytes':len(trace.encode()),'argv':args}
+                  neg.append(r);print(r,flush=True)
+          result={'reference':rows,'board_diagnostics':neg,'scope':'generic QEMU PSCI options and memory capacity; no modeled command database, vendor CPU affinity, or stock board fidelity. Negative diagnostic observations are not causal proof.'}
+          (o/'psci-differential.json').write_text(json.dumps(result,indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) and not any(r['ready'] for r in neg) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-psci-address-space-differential
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
