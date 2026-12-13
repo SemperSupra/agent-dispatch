@@ -170,6 +170,9 @@ def native(root_dtb, out):
         execute(["qemu-system-aarch64",
                  "-machine", "virt,gic-version=3,dumpdtb=" + str(guest_dtb),
                  "-cpu", "cortex-a72", "-smp", "4", "-m", "512M",
+                 # Original R0 invoked implicit default NIC whose optional
+                 # EFI ROM was missing. No NIC/ROM is in this bounded test.
+                 "-nodefaults",
                  "-display", "none", "-serial", "none", "-monitor", "none"],
                 out, "qemu-native-dumpdtb", timeout=50)
         virt_hdr = validate_fdt(guest_dtb.read_bytes())
