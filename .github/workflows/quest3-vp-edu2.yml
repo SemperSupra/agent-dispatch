@@ -1,0 +1,57 @@
+name: Quest 3 CRE VP-EDU2 isolated EDU fatal DMA fault protector
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vp-edu2.yml'
+      - 'rdte/quest3/vp_edu2.py'
+      - 'rdte/quest3/vp_edu1.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-protector-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile strict source and adversarially refuse invented recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vp_edu1.py rdte/quest3/vp_edu2.py
+          python3 rdte/quest3/vp_edu1.py selftest
+          python3 rdte/quest3/vp_edu2.py selftest
+
+  native-arm64-fault-containment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public QEMU TCG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version
+      - name: Three separate QEMU processes with bounded fault and independent recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/vp_edu2.py run --out out/quest3-vp-edu2
+      - name: Retain original bounded native stdout-independent evidence and first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vp-edu2-isolated-fault-original
+          path: out/quest3-vp-edu2/
+          retention-days: 7
+          if-no-files-found: warn
