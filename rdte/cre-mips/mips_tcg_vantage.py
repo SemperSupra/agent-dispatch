@@ -326,6 +326,7 @@ def main() -> int:
         data, code = {
             "schema": SCHEMA, "status": "EXECUTED_FAILED",
             "claimCeiling": "NONE", "errorClass": type(exc).__name__,
+            "failureCode": str(exc) if isinstance(exc, Refusal) else "OTHER_FAILURE",
             "originalFritzBinaryExecuted": False,
             "mutationAuthority": "NONE",
         }, 2
