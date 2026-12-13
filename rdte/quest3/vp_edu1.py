@@ -201,8 +201,6 @@ class QTest(LineSocket):
     def get(self, addr, size):
         return base64.b64decode(self.cmd(f"b64read {addr:#x} {size}"), validate=True)
 
-    def tick(self):
-        self.cmd("clock_step 120000000")
 
 
 class QMP(LineSocket):
@@ -235,6 +233,16 @@ class QMP(LineSocket):
 def require(got, expected, message):
     if got != expected:
         raise AssertionError(f"{message}: got={got!r} expected={expected!r}")
+
+
+def advance_virtual(qm):
+    """Bound QEMU TCG virtual-time progress via QMP; QTest clocks require qtest accel."""
+    require(qm.cmd("query-status").get("running"), False, "DMA precondition paused")
+    qm.cmd("cont")
+    require(qm.cmd("query-status").get("running"), True, "QEMU failed to resume")
+    time.sleep(0.5)
+    qm.cmd("stop")
+    require(qm.cmd("query-status").get("running"), False, "QEMU failed to re-pause")
 
 
 def run(out):
@@ -313,13 +321,13 @@ def run(out):
             for register, value in ((0x80, SRC), (0x88, 0x40000),
                                     (0x90, len(PAYLOAD)), (0x98, 1)):
                 qt.wr64(BAR + register, value)
-            qt.tick()
+            advance_virtual(qm)
             require(qt.rd64(BAR + 0x98) & 1, 0, "RAM->EDU DMA did not retire")
             observed("DMA_TO_DEVICE")
             for register, value in ((0x80, 0x40000), (0x88, DST),
                                     (0x90, len(PAYLOAD)), (0x98, 3)):
                 qt.wr64(BAR + register, value)
-            qt.tick()
+            advance_virtual(qm)
             require(qt.rd64(BAR + 0x98) & 1, 0, "EDU->RAM DMA did not retire")
             seen = qt.get(DST, len(PAYLOAD))
             require(seen, PAYLOAD, "DMA RAM effect differs")
@@ -327,7 +335,7 @@ def run(out):
             for register, value in ((0x80, 0x40000), (0x88, GUARD),
                                     (0x90, 4097), (0x98, 3)):
                 qt.wr64(BAR + register, value)
-            qt.tick()
+            advance_virtual(qm)
             require(qt.rd64(BAR + 0x98) & 1, 0, "invalid DMA command pending")
             require(qt.get(GUARD, len(PAYLOAD)), ZERO, "invalid DMA corrupted guard")
             observed("DMA_BAD_RANGE")
