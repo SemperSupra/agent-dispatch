@@ -48,7 +48,7 @@ jobs:
           ./qemu/build/qemu-system-hexagon --version > out/qemu-version.txt
       - name: Qualify native QMP reset, guest re-ack, stale-fence and process replacement
         env:
-          CPU: \${{ matrix.cpu }}
+          CPU: ${{ matrix.cpu }}
         run: |
           set -euo pipefail
           python3 rdte/quest3/a11b_hexagon_reset.py
@@ -56,7 +56,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: quest3-a11b-\${{ matrix.cpu }}
+          name: quest3-a11b-${{ matrix.cpu }}
           path: out/
           retention-days: 7
           if-no-files-found: warn
