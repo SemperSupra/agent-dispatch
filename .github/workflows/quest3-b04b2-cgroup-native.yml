@@ -39,7 +39,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu qemu-system-arm
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm
+          printf '#include <features.h>\nint main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/b04b2-cross-libc-probe
+          file /tmp/b04b2-cross-libc-probe
           qemu-system-aarch64 --version
           aarch64-linux-gnu-gcc --version | head -1
       - name: Compile synthetic PID1, boot native ARM64 and verify actual cgroup effects
