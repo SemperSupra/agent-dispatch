@@ -46,7 +46,7 @@ jobs:
           git -C "$K" init -q
           git -C "$K" remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
           git -C "$K" sparse-checkout init --cone
-          git -C "$K" sparse-checkout set arch/arm64/boot/dts/oculus arch/arm64/boot/dts/qcom arch/arm64/boot/dts/vendor include/dt-bindings include/linux techpack/camera/dt-bindings
+          git -C "$K" sparse-checkout set arch/arm64/boot/dts/oculus arch/arm64/boot/dts/qcom arch/arm64/boot/dts/vendor include techpack/camera/dt-bindings
           git -C "$K" -c protocol.version=2 fetch --depth=1 --filter=blob:none origin dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
           git -C "$K" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
           test "$(git -C "$K" rev-parse HEAD)" = dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
@@ -58,6 +58,7 @@ jobs:
           if test ! -L "$K/arch/arm64/boot/dts/oculus/vendor-base"; then echo "B0E2B2:BAD_VENDOR_SYMLINK"; exit 91; fi
           if test ! -f "$K/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h"; then echo "B0E2B2:MISSING_NESTED_HEADER"; exit 92; fi
           if test ! -f "$K/include/dt-bindings/camera/msm-camera.h"; then echo "B0E2B2:MISSING_TECHPACK_CAMERA_HEADER"; exit 93; fi
+          if test ! -f "$K/include/dt-bindings/input/linux-event-codes.h"; then echo "B0E2B2:MISSING_INPUT_UAPI_HEADER"; exit 94; fi
           echo "B0E2B2:R4_SPARSE_DIAG:PASS"
       - name: Compile actual root with transitive CPP identity and FDT readback
         run: |
