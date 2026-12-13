@@ -30,7 +30,8 @@ def evaluate(*, assignment_json: str, receipt_bytes: bytes,
              trusted_source_sha: str, trusted_run_id: str,
              trusted_runner: str, trusted_receipt_sha256: str,
              now: datetime | None = None,
-             trusted_native_created_at: str | None = None) -> dict:
+             trusted_native_created_at: str | None = None,
+             workload_evidence: bytes | None = None) -> dict:
     if not base.HEX64.fullmatch(trusted_receipt_sha256):
         raise base.VerdictError("TRUSTED_ARTIFACT_SHA_INVALID")
     if not (50 <= len(receipt_bytes) <= base.MAX_RECEIPT):
@@ -77,7 +78,8 @@ def evaluate(*, assignment_json: str, receipt_bytes: bytes,
         manifest_path=p["profile_path"], receipt_bytes=inner,
         trusted_source_sha=trusted_source_sha, trusted_run_id=trusted_run_id,
         trusted_runner=trusted_runner,
-        trusted_receipt_sha256=hashlib.sha256(inner).hexdigest())
+        trusted_receipt_sha256=hashlib.sha256(inner).hexdigest(),
+        workload_evidence=workload_evidence)
     return {
         "schema": "gha-dle-native-verdict/v1",
         "classification": "PASS",
@@ -113,11 +115,13 @@ def main() -> int:
                     help="UTC timestamp from independently authenticated GitHub Actions run metadata, not a worker field")
     args = ap.parse_args()
     try:
+        member = args.receipt.with_name(base.toolbelt.EVIDENCE)
+        evidence = base.read_workload_evidence(base.toolbelt.PROFILE, args.receipt) if member.exists() else None
         result = evaluate(
             assignment_json=args.assignment_json, receipt_bytes=args.receipt.read_bytes(),
             trusted_source_sha=args.source_sha, trusted_run_id=args.run_id,
             trusted_runner=args.runner, trusted_receipt_sha256=args.sha256,
-            trusted_native_created_at=args.native_created_at)
+            trusted_native_created_at=args.native_created_at, workload_evidence=evidence)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")

@@ -1,0 +1,10 @@
+{
+  "schema": "gha-workload-request/v1",
+  "assignment_id": "toolbelt-m1-anchored-timeline-v1",
+  "runner": "ubuntu-24.04",
+  "workload": "toolbelt-m1-anchored-timeline-v1",
+  "timeout_seconds": 240,
+  "data_class": "public-synthetic",
+  "max_attempts": 1,
+  "max_cost_usd": 0
+}

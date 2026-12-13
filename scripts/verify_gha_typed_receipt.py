@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gha_workload_request as request
+import toolbelt_timeline_profile as toolbelt
 
 SCHEMA = "gha-workload-verdict/v1"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -28,6 +29,10 @@ RECEIPT_FIELDS = {
     "workload",
 }
 RESULT_FIELDS = {
+    toolbelt.PROFILE: {
+        "classification", "oracle_verified", "fixture_retired", "runtime_evidence_sha256",
+        "harness_commit", "foundry_commit",
+    },
     "arithmetic-oracle": {
         "classification", "oracle_verified", "task_count", "fixture_sha256"},
     "sealed-contract-native": {"classification", "oracle_verified"},
@@ -149,9 +154,19 @@ def strict_json(raw: bytes):
         raise VerdictError("RECEIPT_JSON_INVALID") from exc
 
 
+def read_workload_evidence(workload: str, receipt_path: Path) -> bytes | None:
+    if workload != toolbelt.PROFILE:
+        return None
+    path = receipt_path.with_name(toolbelt.EVIDENCE)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > toolbelt.MAX_EVIDENCE_BYTES:
+        raise VerdictError("TOOLBELT_RUNTIME_EVIDENCE_MISSING")
+    return path.read_bytes()
+
+
 def evaluate(
     *, manifest_path: str, receipt_bytes: bytes, trusted_source_sha: str,
     trusted_run_id: str, trusted_runner: str, trusted_receipt_sha256: str,
+    workload_evidence: bytes | None = None,
 ) -> dict:
     if len(receipt_bytes) < 50 or len(receipt_bytes) > MAX_RECEIPT:
         raise VerdictError("RECEIPT_SIZE_OUT_OF_BOUNDS")
@@ -197,6 +212,17 @@ def evaluate(
         raise VerdictError("WORKLOAD_RESULT_FIELDS_UNTRUSTED")
     if result["classification"] != "PASS" or result["oracle_verified"] is not True:
         raise VerdictError("WORKLOAD_ORACLE_NOT_VERIFIED")
+    if p["workload"] == toolbelt.PROFILE:
+        # #1544's independently retained 62-control receipt has no timestamps,
+        # session IDs, secrets, or per-run nondeterministic fields.
+        if (type(workload_evidence) is not bytes
+                or not 1 <= len(workload_evidence) <= toolbelt.MAX_EVIDENCE_BYTES
+                or hashlib.sha256(workload_evidence).hexdigest() != toolbelt.GOLD_EVIDENCE_SHA256
+                or result["runtime_evidence_sha256"] != toolbelt.GOLD_EVIDENCE_SHA256
+                or result["fixture_retired"] is not True
+                or result["harness_commit"] != toolbelt.HARNESS_COMMIT
+                or result["foundry_commit"] != toolbelt.FOUNDRY_COMMIT):
+            raise VerdictError("TOOLBELT_INTEGRITY_OR_RETIREMENT_EVIDENCE_MISMATCH")
     if p["workload"] == "microsoft-devproxy-mock":
         if (result.get("mock_only") is not True or
                 result.get("provider_access_verified") is not False or
@@ -415,6 +441,7 @@ def main():
     args = parser.parse_args()
     try:
         data = args.receipt.read_bytes()
+        evidence = read_workload_evidence(request.plan(args.request)["workload"], args.receipt)
         result = evaluate(
             manifest_path=args.request,
             receipt_bytes=data,
@@ -422,6 +449,7 @@ def main():
             trusted_run_id=args.run_id,
             trusted_runner=args.runner,
             trusted_receipt_sha256=args.sha256,
+            workload_evidence=evidence,
         )
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
