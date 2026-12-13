@@ -99,8 +99,12 @@ def native(root):
                     "-I", str(src.parent), "-o", str(plugin), str(src)], check=True)
     original_popen = subprocess.Popen
     def bounded_popen(argv, *args, **kwargs):
-        need(type(argv) is list and argv and argv[0] == "qemu-system-aarch64",
-             "plugin injection only allowed for exact owned QEMU command")
+        need(type(argv) is list and argv,
+             "non-list or empty subprocess command refused")
+        if argv[0] != "qemu-system-aarch64":
+            # Preserve the accepted parent's native cross-compiler invocation;
+            # only the one source-owned QEMU command receives a plugin.
+            return original_popen(argv, *args, **kwargs)
         need("-plugin" not in argv and "-nodefaults" in argv and
              "-nic" in argv and "-S" in argv,
              "unadmitted QEMU plugin target")
