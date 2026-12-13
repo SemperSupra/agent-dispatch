@@ -249,9 +249,9 @@ def native() -> dict:
                     # Redact paths/addresses, bound host diagnostic; no guest trace.
                     host_error = process.stderr.read(1024).decode(
                         "utf-8", errors="replace")
-                    host_error = re.sub(r"/tmp/[^\\s:]+", "<SCRATCH>", host_error)
+                    host_error = re.sub(r"/tmp/[^\s:]+", "<SCRATCH>", host_error)
                     host_error = re.sub(r"0x[0-9a-fA-F]+", "<ADDR>", host_error)
-                    host_error = re.sub(r"[^a-zA-Z0-9_.:<> =()\\-]+", " ",
+                    host_error = re.sub(r"[^a-zA-Z0-9_.:<> =()-]+", " ",
                                         host_error).strip()[:220]
                     raise Refusal("QEMU_EARLY_EXIT:" +
                                   (host_error or "EMPTY_HOST_STDERR"))
