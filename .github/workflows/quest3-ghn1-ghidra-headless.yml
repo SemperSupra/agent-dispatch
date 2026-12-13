@@ -68,13 +68,15 @@ jobs:
             "$RUNNER_TEMP/ghn1" CRE_GHN1 \
             -import "$ELF" \
             -scriptPath "$GITHUB_WORKSPACE/rdte/quest3" \
-            -postScript ghn1_export_functions.py "$RUNNER_TEMP/ghn1/out/ghidra.json" "$SHA" \
+            -postScript ghn1_export_functions.java "$RUNNER_TEMP/ghn1/out/ghidra.json" "$SHA" \
             -analysisTimeoutPerFile 240 -deleteProject \
             > "$RUNNER_TEMP/ghn1/out/ghidra-headless.log" 2>&1 || {
               tail -n 120 "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
               exit 1
             }
           tail -n 25 "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
+          grep -F "CRE_GHN1_NATIVE_EXPORT:PASS" "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
+          test -s "$RUNNER_TEMP/ghn1/out/ghidra.json"
           python3 rdte/quest3/ghn1_verify_export.py verify \
             --binary "$ELF" --export "$RUNNER_TEMP/ghn1/out/ghidra.json" \
             --out "$RUNNER_TEMP/ghn1/out/independent-verdict.json"
