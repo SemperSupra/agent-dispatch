@@ -1,0 +1,58 @@
+name: CRE Pi VP1 native QMP QTest GDB reset baseline
+on:
+  push:
+    branches:
+      - rdte/pi-vp1-qmp-qtest-gdb-20261213
+    paths:
+      - 'rdte/cre-pi-vp1/**'
+      - '.github/workflows/cre-pi-vp1.yml'
+  pull_request:
+    paths:
+      - 'rdte/cre-pi-vp1/**'
+      - '.github/workflows/cre-pi-vp1.yml'
+permissions:
+  contents: read
+jobs:
+  host-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/cre-pi-vp1/pi_vp1.py
+          python3 rdte/cre-pi-vp1/pi_vp1.py selftest
+  native-pi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [raspi2b, raspi3b]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public QEMU, GDB
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gdb-multiarch
+          qemu-system-arm --version | head -n 1
+          qemu-system-aarch64 --version | head -n 1
+          gdb-multiarch --version | head -n 1
+      - name: Exercise actual model and separated observer, QTest, GDB
+        run: |
+          set -euo pipefail
+          python3 rdte/cre-pi-vp1/pi_vp1.py run --board "${{ matrix.board }}" --out "out/${{ matrix.board }}"
+          python3 -c 'import json,sys; p="out/"+sys.argv[1]+"/result.json"; d=json.load(open(p)); assert d["verdict"]=="EXECUTED_PASSED" and d["forced_kill"] is False and d["media_count"]==0' "${{ matrix.board }}"
+      - name: Preserve original evidence including first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-pi-vp1-${{ matrix.board }}
+          path: out/${{ matrix.board }}/
+          if-no-files-found: warn
+          retention-days: 7
