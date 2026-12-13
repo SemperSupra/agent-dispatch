@@ -1,0 +1,199 @@
+name: ARM64 opt-in exact 19.2MHz counter R17
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-exact-counter-r17.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Reconstruct exact public physical timer baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out qemu
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15499557210 mtimer.zip
+          fetch 15518087673 probe.zip
+          echo '7fef13e4f6f848aa9d9ca701cb47dc6c713e38fc36b748895c22e77d2c4fa4f4  mtimer.zip' | sha256sum -c
+          echo '0b1ee61efbe60db8b1c8b7240522aedc272f4db24b8484905bdb4fe6853f4835  probe.zip' | sha256sum -c
+          unzip -p mtimer.zip mtimer.patch > out/prior.patch
+          unzip -q probe.zip probe.py clock-1000000.elf clock-2000000.elf clock-1000000.disasm clock-2000000.disasm -d out
+          echo '0e307bb55c4a4b0f1724a0ddeb1e9d16a986e69bcf820ebb55737c7af52cb336  out/clock-1000000.elf' | sha256sum -c
+          echo '3eecb1929c7ac79ce83cb5447a3bfb1e1b14ae1815e512f6e76105ea6d441cae  out/clock-2000000.elf' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev qemu-system-arm
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          test "$(git hash-object qemu/target/arm/helper.c)" = df1646de3ae8b6d46604fe069a1fddb3b3b85112
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp qemu/COPYING out/
+          git -C qemu apply --check ../out/prior.patch
+          git -C qemu apply ../out/prior.patch
+      - name: Implement shared rational count and deadline
+        run: |
+          set -euo pipefail
+          cat > out/rdte-counter.h <<'EOF'
+          /* SPDX-License-Identifier: GPL-2.0-or-later
+           * Experimental 19.2 MHz diagnostic conversion only.
+           * Count=floor(ns*12/625); deadline=ceil(ticks*625/12).
+           */
+          #ifndef HW_ARM_RDTE_COUNTER_H
+          #define HW_ARM_RDTE_COUNTER_H
+          #include <stdint.h>
+          #include <stdbool.h>
+          #include <stdlib.h>
+          #include <string.h>
+          static inline bool rdte_counter_exact_enabled(void)
+          {
+              const char *exact = getenv("RDTE_EUREKA_MTIMER_EXACT");
+              const char *model = getenv("RDTE_EUREKA_MTIMER");
+              return exact && model && !strcmp(exact, "1") && !strcmp(model, "1");
+          }
+          static inline uint64_t rdte_counter_ticks(uint64_t ns)
+          {
+              return (ns / 625) * 12 + ((ns % 625) * 12) / 625;
+          }
+          static inline int64_t rdte_counter_deadline_ns(uint64_t ticks)
+          {
+              uint64_t q = ticks / 12;
+              uint64_t tail = ((ticks % 12) * 625 + 11) / 12;
+              if (q > ((uint64_t)INT64_MAX - tail) / 625) {
+                  return INT64_MAX;
+              }
+              return q * 625 + tail;
+          }
+          #endif
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          root=Path('qemu')
+          shutil.copyfile('out/rdte-counter.h',root/'include/hw/arm/rdte-counter.h')
+          def replace(s,a,b):
+              assert s.count(a)==1,a
+              return s.replace(a,b)
+          p=root/'target/arm/helper.c';s=p.read_text()
+          s=replace(s,'#include "qemu/osdep.h"','#include "qemu/osdep.h"\n#include "hw/arm/rdte-counter.h"')
+          a='    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / gt_cntfrq_period_ns(cpu);'
+          s=replace(s,a,'    if (cpu->gt_cntfrq_hz == 19200000 && rdte_counter_exact_enabled()) {\n        return rdte_counter_ticks(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));\n    }\n'+a)
+          a='        if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {'
+          s=replace(s,a,'        if (cpu->gt_cntfrq_hz == 19200000 && rdte_counter_exact_enabled()) {\n            timer_mod_ns(cpu->gt_timer[timeridx], rdte_counter_deadline_ns(nexttick));\n        } else if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {')
+          p.write_text(s)
+          p=root/'hw/arm/virt.c';s=p.read_text()
+          s=replace(s,'#include "qemu/osdep.h"','#include "qemu/osdep.h"\n#include "hw/arm/rdte-counter.h"')
+          a='    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / RDTE_TICK_NS;'
+          s=replace(s,a,'    if (rdte_counter_exact_enabled()) {\n        return rdte_counter_ticks(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));\n    }\n'+a)
+          a='        timer_mod_ns(s->expiry, s->cval > INT64_MAX / RDTE_TICK_NS ?\n                     INT64_MAX : s->cval * RDTE_TICK_NS);'
+          s=replace(s,a,'        if (rdte_counter_exact_enabled()) {\n            timer_mod_ns(s->expiry, rdte_counter_deadline_ns(s->cval));\n        } else {\n    '+a.replace('\n','\n    ')+'\n        }')
+          p.write_text(s)
+          PY
+          git -C qemu add -N include/hw/arm/rdte-counter.h
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c target/arm/helper.c include/hw/arm/rdte-counter.h > out/exact-counter.patch
+      - name: Native arithmetic boundaries against integer oracle
+        run: |
+          set -euo pipefail
+          cat > out/arithmetic.c <<'EOF'
+          #include <inttypes.h>
+          #include <stdio.h>
+          #include "rdte-counter.h"
+          int main(void)
+          {
+              char op;
+              uint64_t v;
+              while (scanf(" %c %" SCNu64, &op, &v) == 2) {
+                  if (op == 'n') printf("%" PRIu64 "\n", rdte_counter_ticks(v));
+                  else if (op == 't') printf("%" PRId64 "\n", rdte_counter_deadline_ns(v));
+                  else return 2;
+              }
+              return 0;
+          }
+          EOF
+          cc -std=c11 -Wall -Wextra -Werror out/arithmetic.c -o out/arithmetic
+          cat > out/oracle.py <<'PY'
+          import json,random,subprocess,pathlib
+          o=pathlib.Path('out')
+          maxi=2**63-1;maxu=2**64-1
+          last=maxi*12//625
+          n={0,1,51,52,53,624,625,626,maxi,maxi-1,maxu}
+          t={0,1,11,12,13,last-1,last,last+1,maxu}
+          rng=random.Random(19200000)
+          n.update(rng.randrange(maxu+1) for _ in range(512))
+          t.update(rng.randrange(maxu+1) for _ in range(512))
+          # Include every possible conversion remainder and saturation boundary neighborhood.
+          n.update(10**12+i for i in range(625))
+          t.update(last+i for i in range(-24,25))
+          t.update(rng.randrange(last+1) for _ in range(512))
+          cases=[('n',v,v*12//625) for v in sorted(n)]+[('t',v,min(maxi,(v*625+11)//12)) for v in sorted(t)]
+          data=''.join(f'{op} {v}\n' for op,v,_ in cases)
+          actual=subprocess.check_output([str(o/'arithmetic')],input=data,text=True).splitlines()
+          assert len(actual)==len(cases)
+          rows=[{'op':op,'input':v,'expected':want,'actual':int(got),'pass':want==int(got)} for (op,v,want),got in zip(cases,actual)]
+          (o/'arithmetic-results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          assert all(r['pass'] for r in rows)
+          print('native arithmetic cases',len(rows))
+          PY
+          python3 -m py_compile out/oracle.py
+          python3 out/oracle.py
+      - name: Build actual emulator candidate
+        run: |
+          set -euo pipefail
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Replay exact guest binaries with default and exact rate
+        run: |
+          set -euo pipefail
+          for profile in approx exact; do
+            mkdir -p "$profile/out"
+            ln out/qemu-system-aarch64 "$profile/out/qemu-system-aarch64"
+            cp out/clock-*.elf out/probe.py "$profile/out/"
+            if [ "$profile" = exact ]; then mode=1; else mode=0; fi
+            set +e
+            (cd "$profile"; RDTE_EUREKA_MTIMER_EXACT="$mode" python3 out/probe.py)
+            rc=$?
+            set -e
+            echo "$rc" > "$profile/out/exit.txt"
+            rm "$profile/out/qemu-system-aarch64"
+            mv "$profile/out" "out/$profile"
+          done
+          python3 - <<'PY'
+          import json,pathlib,struct
+          o=pathlib.Path('out')
+          for profile in ('approx','exact'):
+              p=o/profile
+              assert (p/'exit.txt').read_text().strip()=='0'
+              rows=json.loads((p/'clock-results.json').read_text())['cases']
+              assert len(rows)==3
+              for r in rows:
+                  a=struct.unpack('<8Q',(p/(r['name']+'.bin')).read_bytes())
+                  assert a[0]==0x52445445434c4b31
+                  assert a[1]==a[2]==19200000
+                  assert a[3]==r['iterations']
+                  assert a[7]-a[4]==r['cpu_delta']
+                  assert (a[6]-a[5])&0xffffffff==r['mmio_delta']
+                  assert abs(r['cpu_delta']-r['mmio_delta'])<=1
+                  assert r['observed_approximation' if profile=='approx' else 'observed_nominal'],r
+                  assert not r['observed_nominal' if profile=='approx' else 'observed_approximation'],r
+              print(profile,[(r['name'],r['cpu_delta'],r['mmio_delta']) for r in rows])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-exact-counter-r17
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
