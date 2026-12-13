@@ -224,7 +224,7 @@ class QMP(LineSocket):
             if "event" in obj:
                 self.trace.append({"type": "event", "event": obj["event"]})
                 continue
-            self.trace.append({"type": "command", "name": command, "reply": obj})
+            self.trace.append({"type": "command", "name": command, "arguments": {k: (Path(v).name if k == "filename" else v) for k, v in (arguments or {}).items()}, "reply": obj})
             if "error" in obj:
                 raise RuntimeError(f"QMP {command}: {str(obj['error'])[:200]}")
             if "return" not in obj:
@@ -249,7 +249,7 @@ def run(out):
         scratch = Path(work)
         qtest_socket, qmp_socket = scratch / "qtest.sock", scratch / "qmp.sock"
         argv = [str(exe), "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
-                "-accel", "qtest", "-nodefaults", "-display", "none", "-monitor", "none",
+                "-accel", "tcg", "-nodefaults", "-display", "none", "-monitor", "none",
                 "-serial", "none", "-nic", "none", "-S",
                 "-device", "edu,id=edu0,addr=0x1,dma_mask=0xffffffffffffffff",
                 "-qtest", f"unix:path={qtest_socket},server=on,wait=off",
