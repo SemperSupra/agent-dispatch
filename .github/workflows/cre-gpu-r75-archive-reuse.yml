@@ -1,0 +1,72 @@
+name: CRE GPU retained archive reuse and predecessor replay
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r75-archive-reuse.yml'
+      - 'qualification/cre_gpu_r75_archive_reuse/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-build-archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch two fixed public build archives without execution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive-reuse"
+          for id in 15737967772 15740161981; do
+            curl --fail --silent --show-error --location --retry 1 --max-time 120 --max-filesize 8388608 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$RUNNER_TEMP/archive-reuse/$id.zip"
+          done
+      - name: Verify actual bytes, scope and cross-build controls
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/archive-reuse"
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r75_archive_reuse/verify.py" build 15737967772.zip 15740161981.zip | tee result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r75-exact-build-archive-result
+          path: ${{ runner.temp }}/archive-reuse/result.json
+          retention-days: 7
+          if-no-files-found: warn
+  predecessor-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cb3e17083955bccabf0fbd2070ce174eda167bde
+          path: pinned
+          persist-credentials: false
+      - name: Fetch fixed public predecessor transport archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive-replay"
+          curl --fail --silent --show-error --location --retry 1 --max-time 120 --max-filesize 1048576 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15739942342/zip" -o "$RUNNER_TEMP/archive-replay/tape.zip"
+      - name: Replay pinned transport and additional independent controls
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned rev-parse HEAD)" = cb3e17083955bccabf0fbd2070ce174eda167bde
+          checker="$GITHUB_WORKSPACE/pinned/qualification/cre_gpu_r75_preflight/transport.py"
+          test "$(git hash-object "$checker")" = 88548bc80d7775a0ea606e3be4b996994f257e10
+          cd "$RUNNER_TEMP/archive-replay"
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r75_archive_reuse/verify.py" transport tape.zip "$checker" | tee result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r75-predecessor-replay-result
+          path: ${{ runner.temp }}/archive-replay/result.json
+          retention-days: 7
+          if-no-files-found: warn
