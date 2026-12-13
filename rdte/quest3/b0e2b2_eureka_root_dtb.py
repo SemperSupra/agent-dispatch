@@ -92,6 +92,18 @@ def dependency_paths(text):
     return sorted(deps)
 
 
+def canonical_dependency(root, relative):
+    # Real upstream kernel symlink: oculus/vendor-base -> ../vendor.
+    # Canonicalize compiler-discovered paths, then prove they remain in Git tree.
+    if not relative or relative.startswith("/") or "\\0" in relative:
+        raise ValueError("unapproved CPP dependency path")
+    base = root.resolve()
+    target = (base / relative).resolve()
+    if not target.is_relative_to(base) or not target.is_file():
+        raise ValueError("missing/out-of-tree CPP dependency: " + relative)
+    return target.relative_to(base).as_posix()
+
+
 def selftest():
     valid = b"// SPDX-License-Identifier: GPL-2.0\n"
     assert git_blob(valid) != git_blob(valid + b"\n")
@@ -144,19 +156,21 @@ def native(root, out):
         state["known_source"] = [top, base]
         persist()
         # CPP transitive closure is distinct from dtc /include/ and overlay application.
-        flags = ["-nostdinc", "-undef", "-D__DTS__", "-Iinclude",
+        flags = ["-nostdinc", "-undef", "-D__DTS__", "-x", "assembler-with-cpp", "-Iinclude",
                  "-Iarch/arm64/boot/dts/oculus",
                  "-Iarch/arm64/boot/dts/qcom"]
         dep = invoke(["cpp", "-M", "-MT", "eureka.dtb"] + flags + [ROOT],
                      root, out, "cpp-deps")
         paths = dependency_paths(dep)
         verified = []
-        for relative in paths:
-            record = require_pinned_source(root, relative)
-            committed = invoke(["git", "rev-parse", "HEAD:" + relative], root,
-                               out, "git-object-latest").strip()
+        for i, relative in enumerate(paths):
+            canonical = canonical_dependency(root, relative)
+            record = require_pinned_source(root, canonical)
+            record["cpp_spelling"] = relative
+            committed = invoke(["git", "rev-parse", "HEAD:" + canonical], root,
+                               out, "git-object-%04d" % i).strip()
             if committed != record["git_blob_sha1"]:
-                raise ValueError("dependency not byte-identical to source Git tree: " + relative)
+                raise ValueError("dependency not byte-identical to source Git tree: " + canonical)
             verified.append(record)
         state["cpp_verified_dependency_count"] = len(verified)
         state["cpp_dependencies"] = verified
