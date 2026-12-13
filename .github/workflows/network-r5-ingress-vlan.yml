@@ -1,0 +1,86 @@
+name: Network R5 isolated active sender and VLAN discovery scope
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r5-ingress-vlan.yml'
+      - 'qualification/network_r5_ingress_vlan/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-r5-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-cells:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [dhcp, vlan]
+    env:
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pin source and verify direct invocation refusals
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=qualification/network_r5_ingress_vlan/isolation.py
+          test "$(git hash-object "$p")" = 66a7e84b6500d3e9bde7f6b99a3deea1214a496f
+          python3 -m py_compile "$p"
+          command -v ip
+          command -v bridge
+          command -v unshare
+          mkdir -p "$RUNNER_TEMP/network-r5"
+          for invocation in 'dhcp' 'send offer guard-test' 'capture eth0 guard-test'; do
+            read -ra args <<< "$invocation"
+            set +e
+            env -u OUTER_NETNS -u OUTER_MNTNS python3 "$p" "${args[@]}" > "$RUNNER_TEMP/network-r5/guard-${args[0]}.txt" 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 1
+            grep -q '^REFUSED:' "$RUNNER_TEMP/network-r5/guard-${args[0]}.txt"
+          done
+      - name: Execute isolated synthetic kernel cell
+        shell: bash
+        run: |
+          set -euo pipefail
+          p="$PWD/qualification/network_r5_ingress_vlan/isolation.py"
+          sudo env OUTER_NETNS="$(readlink /proc/self/ns/net)" OUTER_MNTNS="$(readlink /proc/self/ns/mnt)" \
+            timeout 90s unshare -mn bash -c 'set -euo pipefail; mount --make-rprivate /; mkdir -p /run/netns; mount -t tmpfs tmpfs /run/netns; exec python3 "$1" "$2"' \
+            bash "$p" "$BATCH" > "$RUNNER_TEMP/network-r5/verdict.json" 2> "$RUNNER_TEMP/network-r5/stderr.txt"
+      - name: Independently validate scoped receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          batch = os.environ["BATCH"]
+          r = json.loads((Path(os.environ["RUNNER_TEMP"])/"network-r5/verdict.json").read_text())
+          assert r["batch"] == batch and r["status"] == "pass"
+          base = ["four isolated ports", "ports initially forwarding"]
+          suffix = " exact ingress and receiver witnesses"
+          if batch == "dhcp":
+              expected = base + ["offer-baseline"+suffix,"competing port disabled","offer-blocked"+suffix,"competing port restored","offer-restored"+suffix]
+          else:
+              expected = base + [x+suffix for x in ("scope-baseline","scope-moved","scope-restored","scope-broadcast")]
+          assert r["checks"] == expected
+          assert len(expected) == r["count"] == {"dhcp":7,"vlan":6}[batch]
+          print("Synthetic isolated checks:", r["count"], "kernel:", r["kernel"])
+          PY
+          sha256sum "$RUNNER_TEMP/network-r5/verdict.json" | tee "$RUNNER_TEMP/network-r5/sha256.txt"
+      - name: Retain synthetic derived receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r5-${{ matrix.batch }}-facts
+          path: ${{ runner.temp }}/network-r5/
+          retention-days: 7
+          if-no-files-found: warn
