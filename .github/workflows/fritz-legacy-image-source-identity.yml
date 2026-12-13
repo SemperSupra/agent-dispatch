@@ -1,0 +1,42 @@
+name: FRITZ legacy archive exact-byte candidate
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fritz-legacy-image-source-identity.yml'
+      - 'scripts/fritz_legacy_source_identity.py'
+      - 'tests/test_fritz_legacy_source_identity.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v tests/test_fritz_legacy_source_identity.py
+  source-identity-probe:
+    needs: offline-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify historical image byte identity without storing firmware
+        run: |
+          set -euo pipefail
+          python3 scripts/fritz_legacy_source_identity.py --receipt "${RUNNER_TEMP}/source-proof.json"
+      - name: Upload sanitized status only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fritz-archive-content-identity-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-proof.json
+          retention-days: 7
+          if-no-files-found: error
