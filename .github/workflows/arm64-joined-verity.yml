@@ -1,0 +1,264 @@
+name: ARM64 joined diagnostic kernel verified storage
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-joined-verity.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  joined-verity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      PROFILE: verity
+    steps:
+      - name: Rehydrate exact compiled public diagnostic kernels and CRE fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out rootfs/{proc,sys,dev,fixture}
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; unzip -tq "$2"; }
+          fetch 15570267106 vendor.zip 3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391
+          fetch 15785309033 timer.zip 17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b
+          fetch 15786673072 provider.zip 2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35
+          fetch 15878201307 b01.zip e2555c65d5058e4e704dc0b532f3a8634c66dbb846a19fa3734661f7eee33cd3
+          fetch 15985572158 joined.zip 5025572e6108d4bc891dafbe98e8a55bec3279032cf3cbc0c5180dcf38badf55
+          k=557a5be33dc90f879b5086ca31e1de54d9282a538249955315ed40702c57d6df
+          sha256sum vendor.zip timer.zip provider.zip b01.zip joined.zip > out/provider-archives.sha256
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb -d out
+          unzip -p joined.zip candidate.kernel > out/candidate.kernel
+          unzip -p joined.zip joined.config > out/kernel.config
+          unzip -q joined.zip vendor-probe.py -d out
+          unzip -q b01.zip android-init.c -d out
+          echo "$k  out/candidate.kernel" | sha256sum -c
+          echo 'ce68ba5154c3d24e973f388725862ab0b74d708a37b58bf11a4692990b070d77  out/kernel.config' | sha256sum -c
+          echo '0e4775208b3ca44ff7e917adcdd103c7ef379f03fb5135c28540f2119caa1ac5  out/vendor-probe.py' | sha256sum -c
+          echo '2ab79fafdb8db98a0036e7a8b5f4fb9989b651ab946d0952fe65276aee3a7583  out/android-init.c' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm libfdt1 cpio cryptsetup-bin
+          sha256sum out/candidate.kernel out/vendor.kernel out/kernel.config out/android-init.c out/vendor-probe.py out/qemu-system-aarch64 out/*.dtb > out/materialized.sha256
+          aarch64-linux-gnu-gcc --version > out/compiler.txt
+          veritysetup --version > out/verity-tool.txt
+      - name: Build original guest fixtures with real host integrity and Android NDK controls
+        run: |
+          set -euo pipefail
+          if [ "$PROFILE" = verity ]; then
+            python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('rootfs/fixture')
+          b=bytes((i*37+(i//4096)*13+11)&255 for i in range(16*4096))
+          (p/'data.img').write_bytes(b)
+          t=bytearray(b);t[0]^=1;(p/'bad.img').write_bytes(t)
+          (p/'hash.img').write_bytes(bytes(65536))
+          PY
+            salt=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            veritysetup --format=1 --no-superblock --data-block-size=4096 --hash-block-size=4096 --hash=sha256 --data-blocks=16 --salt="$salt" format rootfs/fixture/data.img rootfs/fixture/hash.img > out/verity-format.txt
+            root=$(awk '/^Root hash:/ {print $3}' out/verity-format.txt)
+            [[ "$root" =~ ^[0-9a-f]{64}$ ]]
+            verify() { veritysetup --format=1 --no-superblock --data-block-size=4096 --hash-block-size=4096 --hash=sha256 --data-blocks=16 --salt="$salt" verify "$1" rootfs/fixture/hash.img "$2"; }
+            verify rootfs/fixture/data.img "$root"
+            badroot=$(python3 -c 'import sys;s=sys.argv[1];print(("0" if s[0]!="0" else "1")+s[1:])' "$root")
+            if verify rootfs/fixture/bad.img "$root"; then echo corrupt-data-accepted;exit 1;fi
+            if verify rootfs/fixture/data.img "$badroot"; then echo wrong-root-accepted;exit 1;fi
+            printf '#define ROOT_HASH "%s"\n#define WRONG_HASH "%s"\n#define VERITY_SALT "%s"\n' "$root" "$badroot" "$salt" > out/verity-params.h
+            sha256sum rootfs/fixture/*.img > out/storage.sha256
+            cat > out/extension.inc <<'C'
+          #include <sys/ioctl.h>
+          #include <linux/loop.h>
+          #include <linux/dm-ioctl.h>
+          #include "verity-params.h"
+          union dm_buffer {struct dm_ioctl d;uint64_t align;unsigned char bytes[4096];};
+          static void dm_prepare(union dm_buffer *u,const char *name){
+            memset(u,0,sizeof *u);u->d.version[0]=DM_VERSION_MAJOR;u->d.data_size=sizeof u->bytes;u->d.data_start=sizeof u->d;
+            snprintf(u->d.name,sizeof u->d.name,"%s",name);
+          }
+          static int loop_attach(const char *node,const char *image,struct stat *st){
+            int f=open(node,O_RDWR|O_CLOEXEC),b=open(image,O_RDONLY|O_CLOEXEC);
+            if(f<0||b<0){if(f>=0)close(f);if(b>=0)close(b);return -1;}
+            if(fstat(f,st)||!S_ISBLK(st->st_mode)||ioctl(f,LOOP_SET_FD,b)){close(b);close(f);return -1;}
+            close(b);return f;
+          }
+          static void verity_case(int ctl,const char *name,const char *data,const char *hash,int bad){
+            union dm_buffer u;struct stat ds,hs;int a=-1,b=-1,mapped=0,f=-1,stage=0,rc=-1,err=0,bytes=0,mismatch=0,clean=1;
+            char node[128];snprintf(node,sizeof node,"/fixture/%s",name);
+            a=loop_attach("/dev/loop0",data,&ds);if(a<0)goto done;
+            stage=1;b=loop_attach("/dev/loop1","/fixture/hash.img",&hs);if(b<0)goto done;
+            stage=2;dm_prepare(&u,name);u.d.flags=DM_READONLY_FLAG;
+            if(ioctl(ctl,DM_DEV_CREATE,&u))goto done;
+            mapped=1;stage=3;dm_prepare(&u,name);u.d.flags=DM_READONLY_FLAG;u.d.target_count=1;
+            struct dm_target_spec *t=(void*)(u.bytes+u.d.data_start);
+            t->sector_start=0;t->length=16*8;strcpy(t->target_type,"verity");
+            char *params=(char*)(t+1);size_t cap=sizeof u.bytes-u.d.data_start-sizeof *t;
+            int n=snprintf(params,cap,"1 %u:%u %u:%u 4096 4096 16 0 sha256 %s %s",major(ds.st_rdev),minor(ds.st_rdev),major(hs.st_rdev),minor(hs.st_rdev),hash,VERITY_SALT);
+            if(n<0||(size_t)n>=cap)goto done;
+            t->next=(sizeof *t+n+1+7)&~7U;
+            if(ioctl(ctl,DM_TABLE_LOAD,&u))goto done;
+            stage=4;dm_prepare(&u,name);u.d.flags=DM_READONLY_FLAG;
+            if(ioctl(ctl,DM_DEV_SUSPEND,&u))goto done;
+            stage=5;dm_prepare(&u,name);if(ioctl(ctl,DM_DEV_STATUS,&u))goto done;
+            if(mknod(node,S_IFBLK|0600,(dev_t)u.d.dev))goto done;
+            stage=6;f=open(node,O_RDONLY|O_CLOEXEC);if(f<0)goto done;
+            stage=7;
+            unsigned char buf[4096];int count=bad?1:16;
+            for(int j=0;j<count;j++){
+              errno=0;ssize_t n=pread(f,buf,sizeof buf,(off_t)j*4096);
+              if(n<0){rc=-1;err=errno;break;}
+              bytes+=(int)n;if(n!=sizeof buf){rc=-1;err=0;break;}
+              for(int i=0;i<4096;i++)if(buf[i]!=(unsigned char)(((j*4096+i)*37+j*13+11)&255))mismatch++;
+              rc=0;err=0;
+            }
+          done:
+            if(stage<7)err=errno;
+            if(f>=0)close(f);
+            if(stage>=6&&unlink(node))clean=0;
+            if(mapped){dm_prepare(&u,name);if(ioctl(ctl,DM_DEV_REMOVE,&u))clean=0;}
+            if(b>=0){if(ioctl(b,LOOP_CLR_FD,0))clean=0;close(b);}
+            if(a>=0){if(ioctl(a,LOOP_CLR_FD,0))clean=0;close(a);}
+            report("HOS_B03_VERITY name=%s stage=%d rc=%d errno=%d bytes=%d mismatch=%d cleanup=%d\n",name,stage,rc,err,bytes,mismatch,clean);
+          }
+          static void extension(void){
+            int fd=open("/dev/mapper/control",O_RDWR|O_CLOEXEC);
+            report("HOS_B03_DM_OPEN rc=%d errno=%d\n",fd<0?-1:0,fd<0?errno:0);
+            if(fd>=0){
+              verity_case(fd,"cre-good","/fixture/data.img",ROOT_HASH,0);
+              verity_case(fd,"cre-corrupt","/fixture/bad.img",ROOT_HASH,1);
+              verity_case(fd,"cre-wrong-root","/fixture/data.img",WRONG_HASH,1);
+              close(fd);
+            }
+            report("HOS_B03_EXTENSION_DONE\n");
+          }
+          C
+          fi
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out');s=(o/'android-init.c').read_text();a='int main(void){';b='  android_observe();'
+          inc=(o/'extension.inc').read_text()+'\n'
+          if s.count(a)!=1 or s.count(b)!=1:raise ValueError('fixture anchor')
+          t=s.replace(a,inc+a).replace(b,b+'\n  extension();')
+          if t.replace(inc+a,a).replace(b+'\n  extension();',b)!=s:raise ValueError('nonlocal change')
+          (o/'b03-init.c').write_text(t)
+          PY
+          aarch64-linux-gnu-gcc -static -Os -Wall -Iout -o rootfs/init out/b03-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/android-initramfs.cpio.gz
+          sha256sum rootfs/init out/android-initramfs.cpio.gz > out/fixture.sha256
+      - name: Actual CRE boot with isolated scratch workloads and strict oracle
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          cat > out/audit.py <<'PY'
+          import json,os,pathlib,re,errno
+          o=pathlib.Path('out');profile=os.environ['PROFILE']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def js(b):return json.loads(b)
+          def qmp_guard(raw):
+              t=js(raw)
+              need(isinstance(t,list) and len(t)>5 and t[0].get('direction')=='recv' and 'QMP' in t[0].get('message',{}),'QMP greeting')
+              pairs=[]; pending=None; ids=set(); events=[]
+              for i,rec in enumerate(t[1:],1):
+                  need(set(rec)=={'direction','message'} and isinstance(rec['message'],dict),'record shape')
+                  d,m=rec['direction'],rec['message']
+                  if d=='send':
+                      need(pending is None and set(m)=={'execute','id'} and isinstance(m['id'],str) and m['id'] not in ids,'unique sequential command')
+                      ids.add(m['id']);pending=(i,m)
+                  elif d=='recv' and 'event' in m:
+                      ts=m.get('timestamp',{});sec=ts.get('seconds');us=ts.get('microseconds')
+                      need(type(sec)==int and type(us)==int and 0<=us<1000000,'event timestamp')
+                      value=sec*1000000+us
+                      need(not events or value>events[-1][2],'event chronology')
+                      events.append((i,m,value))
+                  elif d=='recv':
+                      need(pending is not None and set(m)=={'return','id'} and m['id']==pending[1]['id'],'correlated successful response')
+                      pairs.append((pending[0],i,pending[1]['execute'],m['return']));pending=None
+                  else:raise ValueError('unexpected record')
+              need(pending is None,'unmatched command')
+              need([x[1]['event'] for x in events]==['RESUME','SHUTDOWN','STOP','SHUTDOWN'],'event set/order')
+              e0,e1,e2,e3=events
+              need(e1[1].get('data')=={'guest':True,'reason':'guest-shutdown'} and e3[1].get('data')=={'guest':False,'reason':'host-qmp-quit'},'shutdown origin')
+              cmds=[p[2] for p in pairs]
+              need(cmds[:3]==['qmp_capabilities','query-status','cont'] and cmds[-1]=='quit' and all(x=='query-status' for x in cmds[3:-1]),'bounded command sequence')
+              status=lambda s,r:{'status':s,'singlestep':False,'running':r}
+              need(pairs[1][3]==status('prelaunch',False) and pairs[2][3]=={} and pairs[0][3]=={} and pairs[-1][3]=={},'prelaunch and command replies')
+              middle=pairs[3:-1]
+              need(len(middle)>=2 and all(x[3]==status('running',True) for x in middle[:-1]) and middle[-1][3]==status('shutdown',False),'running to shutdown')
+              need(pairs[2][0]<e0[0]<pairs[2][1]<middle[0][0] and middle[-2][1]<e1[0]<e2[0]<middle[-1][1]<pairs[-1][0]<e3[0]<pairs[-1][1],'guest/host lifecycle ordering')
+              return {'pairs':len(pairs),'start':e0[2],'end':e3[2],'final':middle[-1][3]}
+          runs=json.loads((o/'vendor-probe-results.json').read_text())['cases']
+          need([r['name'] for r in runs]==['baseline','candidate','candidate-repeat'],'case order')
+          rows=[]
+          for r in runs:
+              raw=(o/(r['name']+'.pl011')).read_text(errors='replace')
+              rows.append({'case':r['name'],'boot_pass':r['boot_pass'],'done':raw.count('HOS_B03_EXTENSION_DONE')==1,'markers':[l for l in raw.splitlines() if 'HOS_B03_' in l]})
+          result={'profile':profile,'cases':rows,'scope':'synthetic scratch block verification or actual Android NDK/Bionic static executables on diagnostic Linux; no stock OS, AVB or Android init'}
+          (o/'result.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          qmp=[];prior=-1
+          for receipt in runs:
+              name=receipt['name']
+              q=qmp_guard((o/(name+'.qmp.json')).read_bytes())
+              raw=(o/(name+'.pl011')).read_text(errors='replace')
+              need(q['start']>prior,'cross-session chronology');prior=q['end']
+              need(receipt.get('exit')==0 and receipt.get('guest_shutdown') is True and receipt.get('final_status')==q['final'] and 'error' not in receipt,'raw QMP/process consistency')
+              markers=['RDTE_R24_PROBE_DONE','HOS_B03_EXTENSION_DONE','RDTE_R12_INIT_READY','reboot: Power down']
+              need(all(raw.count(m)==1 for m in markers) and [raw.index(m) for m in markers]==sorted(raw.index(m) for m in markers),'raw UART markers')
+              need(raw.count('RDTE_R12_DIRECT_UART_BYTES_7A15C9')==1 and 'Kernel panic - not syncing' not in raw,'UART direct/no panic')
+              qmp.append({'case':name,**q})
+          (o/'qmp-audit.json').write_text(json.dumps(qmp,sort_keys=True,indent=2)+'\n')
+          for r in rows:
+              need(r['boot_pass'] and r['done'],'boot/observer '+r['case'])
+              raw='\n'.join(r['markers'])
+              if profile=='verity':
+                  if r['case']=='baseline':
+                      need(re.findall(r'HOS_B03_DM_OPEN rc=(-?\d+) errno=(\d+)',raw)==[('-1','2')],'no DM baseline')
+                      continue
+                  need(raw.count('HOS_B03_DM_OPEN rc=0 errno=0')==1,'DM open')
+                  pattern=r'HOS_B03_VERITY name=([\w-]+) stage=(\d+) rc=(-?\d+) errno=(\d+) bytes=(\d+) mismatch=(\d+) cleanup=(\d+)'
+                  m=re.findall(pattern,raw)
+                  need(len(m)==3,'verity cases')
+                  vals={x[0]:tuple(map(int,x[1:])) for x in m}
+                  need(vals=={'cre-good':(7,0,0,65536,0,1),'cre-corrupt':(7,-1,errno.EIO,0,0,1),'cre-wrong-root':(7,-1,errno.EIO,0,0,1)},str(vals))
+          print(json.dumps(result,sort_keys=True));print('ARM64_JOINED_VERITY_SCOPED_PASS',profile,'QMP pairs',sum(q['pairs'] for q in qmp))
+          PY
+          python3 -O out/audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-joined-verity
+          path: |
+            out/provider-archives.sha256
+            out/materialized.sha256
+            out/fixture.sha256
+            out/storage.sha256
+            out/verity-format.txt
+            out/verity-params.h
+            out/compiler.txt
+            out/verity-tool.txt
+            out/kernel.config
+            out/android-init.c
+            out/extension.inc
+            out/b03-init.c
+            out/vendor-probe.py
+            out/audit.py
+            out/result.json
+            out/qmp-audit.json
+            out/vendor-probe-results.json
+            out/*.pl011
+            out/*.geni
+            out/*.qmp.json
+            out/*.trace
+            out/*.stderr
+            out/*.dtb
+            out/android-initramfs.cpio.gz
+            rootfs/init
+            rootfs/fixture/*.img
+          retention-days: 7
+          if-no-files-found: warn
