@@ -1,0 +1,58 @@
+name: CRE fixed sealed-input admission gate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-sealed-admission-gate.yml'
+      - 'qualification/cre/primitive_smoke/sealed/admission/**'
+permissions:
+  contents: read
+jobs:
+  native-admission:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Observe actual fixed native transfer and refusal controls
+        working-directory: qualification/cre/primitive_smoke/sealed
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cre-admission"
+          mkdir "$out"
+          {
+            git rev-parse HEAD
+            printf 'run=%s attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            uname -smr
+            go version
+            go env GOOS GOARCH
+            test "$(id -u)" -ne 0
+            sha256sum *.go go.mod admission/*.go
+          } | tee "$out/source-platform.log"
+          timeout 240 go test -race -count=2 -v ./admission 2>&1 | tee "$out/native-tests.log"
+          timeout 60 go vet ./...
+          python3 - "$out/native-tests.log" <<'PY'
+          import pathlib, sys
+          s = pathlib.Path(sys.argv[1]).read_text()
+          assert s.count('NATIVE_TRANSFER_PASS') == 4
+          assert s.count('REFUSED_BEFORE_COMMAND') == 20
+          for name in ('missing','nil','stale_epoch','future_epoch','foreign_same_bytes','write_only','closed','duplicate','extra_writable','unsealed_wrong_object','unsealed_anchor','wrong_digest','zero_epoch','closed_anchor_retained_alias'):
+              assert s.count('--- PASS: TestRefuseBeforeLaunch/'+name+' (') == 2, name
+          for name in ('sealed_read_write','sealed_read_only'):
+              assert s.count('--- PASS: TestNativeAdmittedTransfer/'+name+' (') == 2, name
+          print('28 refusal subcases and 4 actual native transfers; scope and log counts PASS')
+          PY
+          printf '%s\n' 'native Go race tests, vet and count audit PASS' | tee "$out/result.log"
+      - name: Retain native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-sealed-admission-evidence
+          path: ${{ runner.temp }}/cre-admission/
+          if-no-files-found: error
+          retention-days: 7
