@@ -1,0 +1,81 @@
+{
+  "schema": "method-rdte-historical-r5/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1454",
+  "native_run": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47617628202",
+  "baseline_commit": "2f2255ed98bbab5822d4b5b58eee862bbecd59f2",
+  "fix_commit": "b50e3247bc2c6030b26d91c262b5962c51d37242",
+  "experiment_commit": "f2045e10cb05d416ae1568d7f3824602b075b13e",
+  "results": [
+    {
+      "environment": "ubuntu-22.04",
+      "python": "3.10.12",
+      "job_id": 145981270683,
+      "receipt_sha256": "40604b4f1c11339085490cc76c38708e2954c10c6acedb4fdb2fe667a997ce43",
+      "before_original": {
+        "tests_run": 5,
+        "passed": true,
+        "elapsed_seconds": 0.085
+      },
+      "before_fixed_tests": {
+        "tests_run": 8,
+        "passed": false,
+        "failed_methods": 3,
+        "elapsed_seconds": 0.058
+      },
+      "after_fixed_tests": {
+        "tests_run": 8,
+        "passed": true,
+        "elapsed_seconds": 0.0599
+      },
+      "before_temporal_probes": {
+        "passed": 2,
+        "total": 7
+      },
+      "after_temporal_probes": {
+        "passed": 7,
+        "total": 7
+      }
+    },
+    {
+      "environment": "ubuntu-24.04",
+      "python": "3.12.3",
+      "job_id": 145981270801,
+      "receipt_sha256": "dd6edac5226dc45d891731da6ac9ed7ac67e8c552da98ce8d4257f61a83f786d",
+      "before_original": {
+        "tests_run": 5,
+        "passed": true,
+        "elapsed_seconds": 0.2439
+      },
+      "before_fixed_tests": {
+        "tests_run": 8,
+        "passed": false,
+        "failed_methods": 3,
+        "elapsed_seconds": 0.099
+      },
+      "after_fixed_tests": {
+        "tests_run": 8,
+        "passed": true,
+        "elapsed_seconds": 0.0959
+      },
+      "before_temporal_probes": {
+        "passed": 2,
+        "total": 7
+      },
+      "after_temporal_probes": {
+        "passed": 7,
+        "total": 7
+      }
+    }
+  ],
+  "control_classification": "EXECUTED_PASSED",
+  "scientific_status": "HISTORICAL_REGRESSION_REPLAY_SINGLE_DEFECT_FAMILY",
+  "limitations": [
+    "Post-fix test methods authored alongside historical fix",
+    "Temporal harness uses synthetic oracle, not real provider native run",
+    "Same defect replayed twice, not independent defect samples",
+    "No model or native provider operation qualified",
+    "Development and reviewer cost not measured",
+    "No production source/main/policy change"
+  ]
+}
