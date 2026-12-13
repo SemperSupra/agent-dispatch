@@ -1,0 +1,95 @@
+name: WRT R23 bounded offline firmware-development qualifications
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-wrt-r23-offline-qualification.yml'
+      - 'qualification/cre_wrt_r23/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wrt-r23-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  transfer-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize isolated public emulator dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r23-witness"
+          "$RUNNER_TEMP/r23-witness/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4 capstone==5.0.3
+      - name: Execute matched bounded read-only instruction witnesses
+        run: |
+          set -euo pipefail
+          timeout 150 "$RUNNER_TEMP/r23-witness/bin/python" qualification/cre_wrt_r23/transfer_witness.py
+      - name: Validate narrow receipt
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("out/transfer-witness.json").read_text())
+          assert r["verdict"]=="PASS_TRANSFER_WITNESS_NO_ABI_ADMISSION"
+          assert len(r["pairs"])==12 and len(r["cases"])==24
+          assert all(x["pass"] for x in r["synthetic_controls"])
+          assert all(x["fault"]["kind"]=="FETCH" and x["last_instruction"]["mnemonic"]!="UNKNOWN" for x in r["pairs"])
+          for key in ("firmware_replaced","full_original_handler_execution_proven",
+                      "source_built_handler_differential","physical_device_executed",
+                      "rf_or_calibration_affected","native_driver_or_pcie_executed"):
+              assert r[key] is False
+          print("TRANSFER_WITNESS " + json.dumps(r["pairs"],sort_keys=True))
+          PY
+          sha256sum out/transfer-witness.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wrt-r23-transfer-witness-derived-only
+          path: out/transfer-witness.json
+          retention-days: 7
+          if-no-files-found: warn
+  synthetic-startup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare ARM assembler and isolated emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-startup"
+          "$RUNNER_TEMP/r23-startup/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Build independently authored synthetic fixture twice and qualify controls
+        run: |
+          set -euo pipefail
+          timeout 120 "$RUNNER_TEMP/r23-startup/bin/python" qualification/cre_wrt_r23/startup_fixture.py
+      - name: Validate synthetic-only ceiling
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("out-startup/startup-receipt.json").read_text())
+          assert r["verdict"]=="PASS_SYNTHETIC_SOURCE_BUILT_STARTUP_AND_PARSER_SHAPE"
+          assert len(r["experiments"])==9
+          assert sum(x.get("rejected",False) for x in r["experiments"])==5
+          assert sum(x.get("result",{}).get("completed",False) for x in r["experiments"])==1
+          for key in ("vendor_checksum_qualified","stock_or_vendor_firmware_used",
+                      "native_sdio_loader_executed","target_radio_isa_completeness_proven",
+                      "firmware_replaced","f4_accepted","physical_device_or_rf"):
+              assert r[key] is False
+          PY
+          sha256sum out-startup/startup-receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wrt-r23-synthetic-startup-derived-only
+          path: out-startup/startup-receipt.json
+          retention-days: 7
+          if-no-files-found: warn
