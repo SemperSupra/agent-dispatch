@@ -102,12 +102,18 @@ static int expected_label(void) {
 static int read_denied(void) {
     char buf[128];
     int fd = open("/proc/version", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;  /* REQUIRE open permit, separate read denial. */
+    if (fd < 0) {
+        /* SELinux file_open hook may deny O_RDONLY before read(2).
+         * Exact EACCES is an enforced effect, distinct from ENOENT etc. */
+        int saved = errno;
+        dprintf(1, "B04B2SEL:DENY_ERRNO:open:%d\n", saved);
+        return saved == EACCES;
+    }
     errno = 0;
     ssize_t n = read(fd, buf, sizeof(buf));
     int saved = errno;
     close(fd);
-    dprintf(1, "B04B2SEL:DENY_ERRNO:%d\n", saved);
+    dprintf(1, "B04B2SEL:DENY_ERRNO:read:%d\n", saved);
     return n == -1 && saved == EACCES;
 }
 int main(void) {
