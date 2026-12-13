@@ -1,0 +1,68 @@
+name: RDTE WRT R23 legacy service and QEMU startup witness
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave18/**'
+      - '.github/workflows/rdte-wrt-r23-wave18.yml'
+permissions:
+  contents: read
+jobs:
+  w8964-legacy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ec8a52393b25b15e407d9f667fb4fd2f974ebf58
+          path: historical-lineage
+          sparse-checkout: qualification/cre_wrt_r23_wave17/lineage.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          timeout 160 python3 qualification/cre_wrt_r23_wave18/legacy.py
+          sha256sum out-w8964-legacy/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave18-w8964-legacy
+          path: out-w8964-legacy/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  sd8887-qemu-system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dbf2532e6142b7670a9b1229fc409d99f6ed2bbe
+          path: historical-sd8887
+          sparse-checkout: qualification/cre_wrt_r11/sd8887/segments.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Materialize QEMU system donor
+        run: |
+          set -euo pipefail
+          if ! command -v qemu-system-arm >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 update -qq
+            sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends qemu-system-arm
+          fi
+          qemu-system-arm --version
+          sha256sum "$(command -v qemu-system-arm)"
+      - run: |
+          set -euo pipefail
+          timeout 240 python3 qualification/cre_wrt_r23_wave18/sd8887_qemu.py
+          sha256sum out-sd8887-qemu/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-wave18-sd8887-qemu-system
+          path: out-sd8887-qemu/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
