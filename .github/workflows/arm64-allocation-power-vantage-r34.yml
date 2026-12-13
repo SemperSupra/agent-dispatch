@@ -1,0 +1,339 @@
+name: ARM64 allocation power and vantage R34
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-allocation-power-vantage-r34.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  allocation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact source and retained allocation evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15842778785 geometry.zip
+          fetch 15790127220 emu.zip
+          echo 'a181036a457e07202548ebf84580e93c973cf03b99b63c2a5e91fcdeae66e89d  geometry.zip' | sha256sum -c
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q geometry.zip -d out
+          unzip -q emu.zip ufs-candidate.patch -d out
+          echo '1c1c397b7c73b21cfbdc302192cdb8e67b979e9f1266bbc9770fe964e244e7cd  out/ufs-candidate.patch' | sha256sum -c
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/qemu/qemu/11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea/hw/core/platform-bus.c -o out/platform-bus.c
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/qemu/qemu/11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea/hw/arm/virt.c -o out/virt.c
+          test "$(git hash-object out/platform-bus.c)" = b8487b26b674e46e445749118abc7b2cc6918f0f
+          test "$(git hash-object out/virt.c)" = be2856c018aa14c6ffda283cd7f99fb0d8e7a803
+      - name: Screen known intervals with naturally aligned first fit and negative controls
+        run: |
+          set -euo pipefail
+          cat > out/allocation-r34.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          s=(o/'platform-bus.c').read_text()
+          need('memory_region_find(&pbus->mmio, off, size).mr' in s,'allocator primitive')
+          need('off < pbus->mmio_size; off += alignment' in s,'allocator search')
+          need('memory_region_add_subregion(&pbus->mmio, off, sbdev_mr)' in s,'allocator placement')
+          need('platform_bus_link_device(PLATFORM_BUS_DEVICE(vms->platform_bus_dev)' in (o/'virt.c').read_text(),'dynamic linkage')
+          patch=(o/'ufs-candidate.patch').read_text()
+          need('diff --git a/hw/core/platform-bus.c' not in patch,'allocator delta')
+          need('vms->memmap[VIRT_PLATFORM_BUS] = (MemMapEntry) { 0x14000000, 0x02000000 };' in patch,'diagnostic platform base')
+          g=json.loads((o/'geometry-r33.json').read_text())
+          base=g['existing_platform_bus']['lo'];end=g['existing_platform_bus']['hi'];width=end-base
+          need((base,width)==(0x14000000,0x2000000),'bus geometry')
+          rows=g['existing_dt_intersections'];need(len(rows)==44,'input census')
+          def merge(rows):
+              r=[]
+              for a,b in sorted(rows):
+                  need(0<=a<b,'interval')
+                  if r and a<=r[-1][1]:r[-1][1]=max(r[-1][1],b)
+                  else:r.append([a,b])
+              return r
+          known=merge((max(base,r['lo'])-base,min(end,r['hi'])-base) for r in rows)
+          def fits(a,b,occupied):
+              return all(b<=l or a>=h for l,h in occupied)
+          def allocate(size,occupied,span=width):
+              need(type(size) is int and 0<size<=span,'size')
+              alignment=1<<(size-1).bit_length()
+              for off in range(0,span-size+1,alignment):
+                  if fits(off,off+size,occupied):return off
+              return None
+          tests=[
+              (1,[],8,0),(3,[(0,3)],8,4),(3,[(0,4),(4,7)],8,None),
+              (2,[(2,4)],8,0),(2,[(0,2)],4,2),(4,[(0,4)],4,None),
+              (3,[(0,4)],6,None),(8,[],8,0)]
+          for size,occupied,span,want in tests:
+              need(allocate(size,occupied,span)==want,'reference control')
+          for size in (0,-1,9,True):
+              try:allocate(size,[],8)
+              except ValueError:pass
+              else:raise ValueError('invalid size accepted')
+          gaps=[];at=0
+          for a,b in known:
+              if at<a:gaps.append([at,a])
+              at=b
+          if at<width:gaps.append([at,width])
+          need(sum(b-a for a,b in known+gaps)==width,'partition')
+          # Different sizes are independent screening factors, not simultaneous allocations.
+          sweep=[]
+          for size in (0x1000,0x10000,0x20000,0x100000,0x200000,0x400000,0x800000,0x1000000,0x2000000):
+              alignment=1<<(size-1).bit_length()
+              positions=[off for off in range(0,width-size+1,alignment) if fits(off,off+size,known)]
+              naive=allocate(size,[])
+              guarded=allocate(size,known)
+              need(guarded==(positions[0] if positions else None),'enumeration agreement')
+              sweep.append({'size':size,'empty_bus_first_fit':base+naive,'empty_bus_hits_known_dt':not fits(naive,naive+size,known),'known_exclusion_first_fit':None if guarded is None else base+guarded,'known_exclusion_candidate_count':len(positions),'status':'UNQUALIFIED' if positions else 'NO_KNOWN_FIT'})
+          output={'bus_base':base,'bus_size':width,'known_dt_intervals':len(rows),'merged_exclusions':[[base+a,base+b] for a,b in known],'unoccupied_against_known_dt_only':[[base+a,base+b] for a,b in gaps],'known_excluded_bytes':sum(b-a for a,b in known),'unresolved_input_nodes':g['untranslated'],'sweep':sweep,'reference_controls':len(tests)+4,'scope':'analysis only; not QEMU allocator replacement, no actual mapping, unknown/production/IRQ constraints remain'}
+          (o/'allocation-r34.json').write_text(json.dumps(output,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in output.items() if k not in ('merged_exclusions','unoccupied_against_known_dt_only','unresolved_input_nodes')}))
+          PY
+          python3 out/allocation-r34.py
+          python3 -O out/allocation-r34.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-allocation-r34
+          path: |
+            out/allocation-r34.*
+            out/platform-bus.c
+            out/virt.c
+          retention-days: 7
+          if-no-files-found: error
+  power-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize pinned power sources and retained device tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813826137 gdsc.zip
+          fetch 15842778785 geometry.zip
+          fetch 15806990334 gcc.zip
+          echo '168e17aec9f827a4662959f97780555e0ff569be75bd47be9a90633e4b831692  gdsc.zip' | sha256sum -c
+          echo 'a181036a457e07202548ebf84580e93c973cf03b99b63c2a5e91fcdeae66e89d  geometry.zip' | sha256sum -c
+          echo '11fc58202104796400139eae3fb710668449c6cff996462acf27ce190d5b044e  gcc.zip' | sha256sum -c
+          unzip -q gdsc.zip composed.dtb vendor-probe.py gdsc-census.json -d out
+          unzip -q geometry.zip geometry-r33.json -d out
+          unzip -q gcc.zip '*.cmd-db-before.bin' '*.cmd-db-after.bin' -d out
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          base=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          src() { curl -fLsS --retry 2 "$base/$1" -o "out/$2"; test "$(git hash-object "out/$2")" = "$3"; }
+          src drivers/soc/qcom/cmd-db.c cmd-db.c 56357c1d10b6a439b10aaa9d7fdfb8df600fed3f
+          src drivers/soc/qcom/rpmh-rsc.c rpmh-rsc.c df06fd52eb1447b50b6f09bc2be22010f307b0a7
+          src drivers/regulator/rpmh-regulator.c rpmh-regulator.c 9c73d712f2de5246136c33c3eb5eba1d957d99a9
+          src drivers/clk/qcom/gdsc-regulator.c gdsc-regulator.c 1b5c53f57053c4dc1f52985405bc86363d9e4cfe
+          src drivers/nvmem/qcom-spmi-sdam.c qcom-spmi-sdam.c 844f54d7829236ee7393fc4edca64047fd96de66
+      - name: Validate causal prerequisites without synthesizing firmware contents
+        run: |
+          set -euo pipefail
+          cat > out/power-source-r34.py <<'PY'
+          import hashlib,json,pathlib
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def string(b):return b.rstrip(b'\0').decode()
+          c=json.loads((o/'gdsc-census.json').read_text())
+          relevant=[g for g in c['gdsc_nodes'] if g['prior_smmu_supplier']]
+          need(len(relevant)==10,'supplier cardinality')
+          ph={}
+          for p,d in dt.items():
+              if 'phandle' in d:
+                  v,=cells(d['phandle']);need(v not in ph,'duplicate phandle');ph[v]=p
+          parents=set()
+          for g in relevant:
+              n,=cells(dt[g['node']]['parent-supply']);parents.add(ph[n])
+          need(len(parents)==1,'parent divergence')
+          parent,=parents
+          reg=parent.rsplit('/',1)[0];rsc=reg.rsplit('/',1)[0]
+          need(string(dt[reg]['qcom,resource-name'])=='cx.lvl','resource')
+          need(string(dt[reg]['compatible'])=='qcom,rpmh-arc-regulator','ARC')
+          need(string(dt[rsc]['compatible'])=='qcom,rpmh-rsc','RSC')
+          cmd=(o/'cmd-db.c').read_text();rs=(o/'rpmh-rsc.c').read_text();rp=(o/'rpmh-regulator.c').read_text();gd=(o/'gdsc-regulator.c').read_text()
+          need('if (!cmd_db_magic_matches(cmd_db_header))' in cmd and 'Invalid Command DB Magic' in cmd,'DB header gate')
+          probe=rs.split('static int rpmh_rsc_probe(',1)[1]
+          need(probe.index('ret = cmd_db_ready();')<probe.index('devm_ioremap_resource'),'RSC gate ordering')
+          probe=rp.split('static int rpmh_regulator_probe(',1)[1]
+          tokens=['cmd_db_read_addr(aggr_vreg->resource_name)','if (!aggr_vreg->addr)','cmd_db_read_slave_id(aggr_vreg->resource_name)','sid != CMD_DB_HW_ARC','rpmh_regulator_load_arc_level_mapping(aggr_vreg)','rpmh_regulator_allocate_vreg(aggr_vreg)']
+          order=[probe.index(t) for t in tokens];need(order==sorted(order),'ARC probe order')
+          aux=rp.split('rpmh_regulator_load_arc_level_mapping(struct rpmh_aggr_vreg *aggr_vreg)',1)[1].split('return 0;',1)[0]
+          need(all(t in aux for t in ('cmd_db_read_aux_data','len == 0','RPMH_ARC_MAX_LEVELS * RPMH_ARC_LEVEL_SIZE','len % RPMH_ARC_LEVEL_SIZE')),'ARC auxiliary requirements')
+          need('(*init_data)->supply_regulator = "parent"' in gd,'GDSC supply')
+          snapshots=[]
+          for p in sorted(o.glob('*.cmd-db-*.bin')):
+              b=p.read_bytes()
+              need(len(b)==0x20000 and not any(b),'retained diagnostic snapshot')
+              snapshots.append({'file':p.name,'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b),'state':'ZERO_DIAGNOSTIC_ENDPOINT'})
+          need(len(snapshots)==6,'snapshot count')
+          sdam=(o/'qcom-spmi-sdam.c').read_text()
+          need('regmap_bulk_read(sdam->regmap, sdam->base + offset' in sdam and 'devm_nvmem_register' in sdam,'SDAM register namespace')
+          unknown=json.loads((o/'geometry-r33.json').read_text())['untranslated']
+          cases=[]
+          for u in unknown:
+              p=u['node'];d=dt[p];pp=p.rsplit('/',1)[0];pd=dt[pp]
+              reason='UNRESOLVED_SOURCE_SEMANTICS'
+              if pd.get('compatible')==b'qcom,spmi-sdam\0':
+                  need(len(cells(d['reg']))==2,'SDAM offset/size')
+                  reason='SOURCE_BACKED_SDAM_NVMEM_OFFSET_NOT_CPU_MMIO'
+              cases.append({'node':p,'reg_cells':cells(d['reg']),'parent_compatible':pd.get('compatible',b'').rstrip(b'\0').decode().split('\0'),'classification':reason})
+          need(len(cases)==10 and sum(x['classification'].startswith('SOURCE_BACKED') for x in cases)==3,'classification scope')
+          result={'gdsc_consumers':[g['node'] for g in relevant],'parent':parent,'resource_name':'cx.lvl','rsc':rsc,'source_prerequisites':['valid command DB header and readiness','nonzero source-matched resource address','matching ARC slave type','version-matched nonempty ARC aux level mapping with valid size','RSC controller configuration and functional transport','actual GDSC binding and power effect evidence'],'resource_address':None,'slave_id':None,'arc_levels':None,'admission':'BLOCKED_AUTHENTIC_PROVENANCE','diagnostic_snapshots':snapshots,'translation_classification':cases,'scope':'source and retained evidence only; no supplied or generated firmware values, no runtime readiness'}
+          (o/'power-source-r34.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/power-source-r34.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-power-source-r34
+          path: |
+            out/power-source-r34.*
+            out/*.c
+          retention-days: 7
+          if-no-files-found: error
+  native-vantage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact emulator and previous native observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813641053 rsc.zip
+          fetch 15843218736 flat.zip
+          fetch 15790127220 emu.zip
+          echo '8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078  rsc.zip' | sha256sum -c
+          echo '462f9220a4d108881e2dc6616c9290750d8c84fb7dde24d3b49aede697f4d4ec  flat.zip' | sha256sum -c
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q rsc.zip -d out
+          mkdir -p prior
+          unzip -q flat.zip -d prior
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo 'f779088d9927108795baf4e7095216e5af0b6bbeaf9551dc7e1df9e035b34f66  out/rsc-topology.py' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Add passive qtree and flatview sensors to the retained observer
+        run: |
+          set -euo pipefail
+          cp out/rsc-topology.py out/rsc-topology-base.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/rsc-topology.py');s=p.read_text()
+          old="(o/(name+'.mtree')).write_text(mt)"
+          line=next(l for l in s.splitlines() if old in l)
+          indent=line[:len(line)-len(line.lstrip())]
+          extra=["flat=cmd('human-monitor-command',{'command-line':'info mtree -f'}).replace('\\r\\n','\\n')","(o/(name+'.flatview')).write_text(flat)","tree=cmd('human-monitor-command',{'command-line':'info qtree'}).replace('\\r\\n','\\n')","(o/(name+'.qtree')).write_text(tree)","need('FlatView' in flat and 'platform-bus' in tree,'native vantage missing')"]
+          new=old+''.join('\n'+indent+l for l in extra)
+          assert s.count(old)==1
+          t=s.replace(old,new);assert t.replace(new,old)==s
+          p.write_text(t)
+          PY
+          python3 -m py_compile out/rsc-topology.py
+          python3 out/rsc-topology.py
+      - name: Validate paired stopped-state witness and normalize map section order
+        run: |
+          set -euo pipefail
+          cat > out/vantage-r34.py <<'PY'
+          import hashlib,json,pathlib,re,copy
+          o=pathlib.Path('out');prior=pathlib.Path('prior')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def canonical(s):
+              # Preserve every byte of nonempty section content, ignoring only outer block order and line ending.
+              blocks=s.replace('\r\n','\n').strip('\n').split('\n\n')
+              need(len(blocks)>1 and all(b.strip() for b in blocks),'map blocks')
+              need(any('\naddress-space: memory\n' in '\n'+b for b in blocks),'system memory block')
+              return '\n\n'.join(sorted(blocks))+'\n'
+          def verify(q):
+              pending={};responses=[];commands=[]
+              for e in q:
+                  d=e['direction'];m=e['message']
+                  if d=='send':
+                      i=m['id'];need(i not in pending and not pending,'overlapping command')
+                      pending[i]=m;commands.append(m)
+                  elif d=='recv' and 'id' in m:
+                      i=m['id'];need(i in pending and 'return' in m and 'error' not in m,'unpaired/error')
+                      responses.append((pending.pop(i),m['return']))
+                  else:need(d=='recv' and ('event' in m or 'QMP' in m),'unknown transcript record')
+              need(not pending,'unpaired send')
+              need([x['execute'] for x in commands]==['qmp_capabilities','query-status','human-monitor-command','human-monitor-command','human-monitor-command','query-status','quit'],'command whitelist/order')
+              need([x['arguments']['command-line'] for x in commands[2:5]]==['info mtree','info mtree -f','info qtree'],'HMP whitelist')
+              need(all(responses[i][1].get('running') is False for i in (1,5)),'not stopped')
+              return [responses[i][1].replace('\r\n','\n') for i in (2,3,4)]
+          def memory_leaves(flat):
+              sections=re.split(r'(?m)^FlatView\s+#\d+\s*$',flat)[1:]
+              need(bool(sections),'no flatviews')
+              roots=[s for s in sections if re.search(r'(?m)^ AS "memory", root: system\s*$',s)]
+              need(len(roots)==1,'ambiguous system memory')
+              rows=[]
+              for l in roots[0].splitlines():
+                  if not re.match(r'^\s+[0-9a-fA-F]+-',l):continue
+                  m=re.match(r'^\s+([0-9a-fA-F]+)-([0-9a-fA-F]+)\s+(.+)$',l)
+                  need(m is not None,'leaf parse')
+                  a,b=int(m[1],16),int(m[2],16)+1;need(a<b,'leaf range')
+                  rows.append((a,b,m[3]))
+              need(len(rows)>10 and all(a[1]<=b[0] for a,b in zip(rows,rows[1:])),'leaf count/order/overlap')
+              return rows
+          rows=[];negative=0
+          for name in ('normal','remap','remap-repeat'):
+              q=json.loads((o/(name+'.qmp.json')).read_text())
+              mt,flat,tree=verify(q)
+              for ext,s in [('mtree',mt),('flatview',flat),('qtree',tree)]:
+                  need((o/(name+'.'+ext)).read_text()==s,'raw witness mismatch')
+              old=(prior/(name+'.mtree')).read_text()
+              blocks=mt.strip('\n').split('\n\n')
+              need(canonical(mt)==canonical('\n\n'.join(reversed(blocks))),'order control')
+              need(canonical(mt)!=canonical(mt.replace('platform bus','platform bus altered',1)),'content control')
+              leaves=memory_leaves(flat)
+              hits=[r for r in leaves if r[0]<0x15730000 and r[1]>0x15720000]
+              bus_leaves=[r for r in leaves if r[0]<0x16000000 and r[1]>0x14000000]
+              for kind in ('mutating','unpaired','running','bad_hmp'):
+                  z=copy.deepcopy(q);send=[e for e in z if e['direction']=='send']
+                  if kind=='mutating':send[2]['message']['execute']='cont'
+                  if kind=='bad_hmp':send[3]['message']['arguments']['command-line']='write'
+                  if kind=='unpaired':z.remove(next(e for e in z if e['direction']=='recv' and e['message'].get('id')==send[2]['message']['id']))
+                  if kind=='running':next(e for e in z if e['direction']=='recv' and e['message'].get('id')==send[1]['message']['id'])['message']['return']['running']=True
+                  try:verify(z)
+                  except (ValueError,KeyError,TypeError):negative+=1
+                  else:raise ValueError('negative accepted '+kind)
+              rows.append({'profile':name,'raw_mtree_sha256':sha(mt.encode()),'canonical_mtree_sha256':sha(canonical(mt).encode()),'canonical_equal_to_r33':canonical(mt)==canonical(old),'flatview_sha256':sha(flat.encode()),'qtree_sha256':sha(tree.encode()),'memory_leaf_count':len(leaves),'display_rsc_leaves':hits,'platform_bus_leaves':bus_leaves,'qtree_platform_lines':[l.strip() for l in tree.splitlines() if 'platform-bus' in l],'paired_commands':7})
+          result={'observations':rows,'negative_controls_rejected':negative,'scope':'passive QMP and QOM observation, no MMIO or guest execution; no dynamic allocation exercised'}
+          (o/'vantage-r34.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/vantage-r34.py
+          python3 -O out/vantage-r34.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-native-vantage-r34
+          path: |
+            out/*.mtree
+            out/*.flatview
+            out/*.qtree
+            out/*.qmp.json
+            out/*.stderr
+            out/rsc-topology*.py
+            out/vantage-r34.*
+          retention-days: 7
+          if-no-files-found: error
