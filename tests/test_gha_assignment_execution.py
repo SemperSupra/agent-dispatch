@@ -273,6 +273,41 @@ class AssignmentExecutionTests(unittest.TestCase):
         cpu.assert_not_called()
         browser.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux pipe capacity controls")
+    def test_browser_lifecycle_pressure_does_not_block_preflight(self):
+        import fcntl
+
+        program = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import lifecycle_events as events\n"
+            "@events.operation('execution', 'verify_preimport_source', component='browserparity-host')\n"
+            "def work():\n"
+            "    return 'work entered'\n"
+            "print('ready', flush=True)\n"
+            "print(work(), flush=True)\n"
+        )
+        read_fd, write_fd = os.pipe()
+        try:
+            capacity = fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)
+            os.set_blocking(write_fd, False)
+            self.assertEqual(os.write(write_fd, b"x" * capacity), capacity)
+            os.set_blocking(write_fd, True)
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", "-c", program, str(ROOT / "scripts")],
+                    env={"PATH": "/usr/bin:/bin", "AD_LIFECYCLE_LEVEL": "debug",
+                         "AD_HEARTBEAT_INTERVAL_SECONDS": "0"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=write_fd,
+                    timeout=5, check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                self.fail(f"Browser preflight or exit blocked on full stderr ({exc.stdout!r})")
+            self.assertEqual((result.returncode, result.stdout), (0, b"ready\nwork entered\n"))
+        finally:
+            os.close(write_fd)
+            os.close(read_fd)
+
     def test_digest_drift_rejected_before_cpu_execution(self):
         raw, p, receipt, encoded = built()
         with patch.object(profile, "run", side_effect=AssertionError("must not execute")):

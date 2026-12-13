@@ -1,12 +1,15 @@
 """Sanitized diagnostic events on the existing Sidecar stderr stream."""
 from __future__ import annotations
 
+import atexit
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import wraps
 import hashlib
+import io
 import json
 import os
+import queue
 import re
 import sys
 import threading
@@ -16,7 +19,7 @@ from uuid import uuid4
 
 _SCHEMA = "agent-dispatch.lifecycle-event/v1"
 _LEVELS = {"off": 0, "error": 1, "info": 2, "debug": 3}
-_RECORD_LOCK = threading.Lock()
+_MAX_DROPPED_EVENTS = (1 << 32) - 1
 _ACTIVE: ContextVar[_Operation | None] = ContextVar("lifecycle_operation", default=None)
 _DISPATCH_OUTCOMES = {
     "accepted": "provider_acknowledged",
@@ -56,13 +59,101 @@ def _string(value: Any, pattern: str) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
 
 
+class _StderrSink:
+    """Bounded diagnostic delivery, independent of operation and heartbeat threads."""
+
+    def __init__(self) -> None:
+        self.pending = queue.Queue(maxsize=256)
+        self.closed = threading.Event()
+        self.dropped = 0
+        self.lock = threading.Lock()
+        self.worker: threading.Thread | None = None
+
+    def enqueue(self, stream, event: dict) -> None:
+        with self.lock:
+            if self.closed.is_set():
+                return
+            if self.worker is None:
+                worker = threading.Thread(target=self._drain, name="dispatch-diagnostic-sink", daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._drop(1)
+                    return
+                self.worker = worker
+            try:
+                self.pending.put_nowait((stream, event))
+            except queue.Full:
+                self._drop(1)
+
+    def _drop(self, count: int) -> None:
+        self.dropped = min(self.dropped + count, _MAX_DROPPED_EVENTS)
+
+    def _drain(self) -> None:
+        while not self.closed.is_set() or not self.pending.empty():
+            try:
+                stream, event = self.pending.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            with self.lock:
+                lost, self.dropped = self.dropped, 0
+            if lost:
+                event = {**event, "dropped_events": lost}
+            try:
+                # A full pipe can block this daemon. Avoid buffered stream locks
+                # so the interpreter can still exit when its drain budget expires.
+                fd = stream.fileno()
+                data = memoryview(_line(event).encode("utf-8"))
+                while data:
+                    written = os.write(fd, data)
+                    if written <= 0:
+                        raise OSError("diagnostic write made no progress")
+                    data = data[written:]
+            except (AttributeError, OSError, TypeError, ValueError):
+                with self.lock:
+                    self._drop(lost + 1)
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed.set()
+            worker = self.worker
+        if worker is not None:
+            worker.join(timeout=0.25)
+
+
+_STDERR_SINK = _StderrSink()
+
+
+def _close_stderr_sink() -> None:
+    _STDERR_SINK.close()
+
+
+def _reset_after_fork() -> None:
+    global _STDERR_SINK, _ACTIVE
+    # Inherited locks and workers belong to the parent process.
+    _STDERR_SINK = _StderrSink()
+    _ACTIVE = ContextVar("lifecycle_operation", default=None)
+
+
+atexit.register(_close_stderr_sink)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
+
+
+def _line(event: dict) -> str:
+    return json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
+
+
 def _write(event: dict) -> None:
-    try:
-        with _RECORD_LOCK:
-            print(json.dumps(event, sort_keys=True, separators=(",", ":")), file=sys.stderr, flush=True)
-    except (OSError, ValueError):
-        # A failed diagnostic sink must not change provider semantics or enable replay.
-        pass
+    stream = sys.stderr
+    # In-process memory captures keep immediate readback without sink I/O.
+    if type(stream) is io.StringIO:
+        try:
+            stream.write(_line(event))
+        except ValueError:
+            pass
+    else:
+        _STDERR_SINK.enqueue(stream, event)
 
 
 class _Operation:
@@ -72,7 +163,7 @@ class _Operation:
         self.operation_id = uuid4().hex
         self.started = time.monotonic()
         self.stopped = threading.Event()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.identities: dict[str, Any] = {}
         self.thread = None
 
@@ -80,6 +171,8 @@ class _Operation:
         if _LEVELS[level] > _LEVELS[self.level]:
             return
         with self.lock:
+            if event == "heartbeat" and self.stopped.is_set():
+                return
             record = {
                 "schema": _SCHEMA,
                 "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
@@ -89,7 +182,7 @@ class _Operation:
             }
             if event != "heartbeat" or self.level == "debug":
                 record["elapsed_ms"] = int((time.monotonic() - self.started) * 1000)
-        _write(record)
+            _write(record)
 
     def heartbeat(self) -> None:
         while not self.stopped.wait(self.interval):
@@ -106,9 +199,10 @@ class _Operation:
             self.thread = thread
 
     def stop(self) -> None:
-        self.stopped.set()
+        with self.lock:
+            self.stopped.set()
         if self.thread is not None:
-            self.thread.join()
+            self.thread.join(timeout=0.1)
 
     def result(self, value: Any) -> str:
         data = _mapping(value)
@@ -187,11 +281,14 @@ def operation(stage: str, phase_name: str, *, component: str = "sidecar"):
             if level == "off":
                 return function(*args, **kwargs)
             op = _Operation(stage, phase_name, level, interval, component)
-            token = _ACTIVE.set(op)
+            operation_context = _ACTIVE
+            token = operation_context.set(op)
             event, severity, outcome = "failed", "error", "operation_interrupted"
             op.start()
             try:
                 result = function(*args, **kwargs)
+                if _ACTIVE is not operation_context:
+                    return result  # A fork-only child is unwinding the parent wrapper.
                 outcome = op.result(result)
                 if outcome in _FAILURE_OUTCOMES:
                     event, severity = "failed", "error"
@@ -199,12 +296,14 @@ def operation(stage: str, phase_name: str, *, component: str = "sidecar"):
                     event, severity = "completed", "info"
                 return result
             except Exception:
-                outcome = "admission_refused" if op.phase_name == "authorize" else "operation_failed"
+                if _ACTIVE is operation_context:
+                    outcome = "admission_refused" if op.phase_name == "authorize" else "operation_failed"
                 raise
             finally:
-                op.stop()
-                _ACTIVE.reset(token)
-                op.emit(event, severity, outcome=outcome)
+                if _ACTIVE is operation_context:
+                    op.stop()
+                    operation_context.reset(token)
+                    op.emit(event, severity, outcome=outcome)
         return wrapped
     return decorate
 
@@ -217,7 +316,7 @@ def phase(name: str) -> None:
             if op.phase_name == name:
                 return
             op.phase_name = name
-        op.emit("started", "debug")
+            op.emit("started", "debug")
 
 
 def _trace_key(*parts: str) -> str:
