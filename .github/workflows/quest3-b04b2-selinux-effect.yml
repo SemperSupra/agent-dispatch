@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/quest3-b04b2-selinux-effect.yml'
       - 'rdte/quest3/b04b2_selinux_policy_effect.py'
+      - 'rdte/quest3/upstream/linux-v6.12/**'
   workflow_dispatch:
 permissions:
   contents: read
