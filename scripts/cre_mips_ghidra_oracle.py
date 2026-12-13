@@ -14,7 +14,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from scripts import cre_mips_gdb_vantage as qemu_witness
+import importlib.util
+
+_SUBSTRATE = Path(__file__).with_name("cre_mips_gdb_vantage.py")
+_SPEC = importlib.util.spec_from_file_location("cre_mips_gdb_vantage", _SUBSTRATE)
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError("pinned substrate absent")
+qemu_witness = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(qemu_witness)
 
 SCHEMA = "cre.public.mips-ghidra-qemu-triangulation/1"
 EXPORTER_GIT_BLOB = "c1a21f15f265ad07dd054652a54c4b18f2374e71"
@@ -131,7 +138,9 @@ def execute(ghidra_home: Path, exporter: Path) -> dict:
              "GHIDRA_EXPORT_MARKER")
         ghidra = parse_export(json.loads(ghidra_out.read_text(encoding="utf-8")),
                               static["guarded"], sz)
+        need(binary.read_bytes() == raw, "STATIC_TO_RUNTIME_IMAGE_CHANGED")
         runtime = qemu_witness.execute_case(root, binary, static, False)
+        need(binary.read_bytes() == raw, "RUNTIME_IMAGE_CHANGED")
         need(runtime["exitCode"] == 7 and runtime["guardedEntryMatchesStatic"],
              "MIPS_GDB_RUNTIME")
         return {
