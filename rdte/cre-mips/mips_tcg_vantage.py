@@ -244,7 +244,17 @@ def native() -> dict:
             for _ in range(120):
                 if sock.exists():
                     break
-                need(process.poll() is None, "QEMU_EXITED_BEFORE_GDB")
+                if process.poll() is not None:
+                    # Only this newly generated public fixture is present.
+                    # Redact paths/addresses, bound host diagnostic; no guest trace.
+                    host_error = process.stderr.read(1024).decode(
+                        "utf-8", errors="replace")
+                    host_error = re.sub(r"/tmp/[^\\s:]+", "<SCRATCH>", host_error)
+                    host_error = re.sub(r"0x[0-9a-fA-F]+", "<ADDR>", host_error)
+                    host_error = re.sub(r"[^a-zA-Z0-9_.:<> =()\\-]+", " ",
+                                        host_error).strip()[:220]
+                    raise Refusal("QEMU_EARLY_EXIT:" +
+                                  (host_error or "EMPTY_HOST_STDERR"))
                 time.sleep(0.05)
             need(sock.exists() and stat.S_ISSOCK(sock.stat().st_mode),
                  "PRIVATE_UNIX_GDB_ABSENT")
@@ -267,7 +277,7 @@ def native() -> dict:
         # A TCG translation and even a normal exit do not prove the
         # source-bound dynamic-PC or successful load/store predicates.
         bad_spec = "%s,start=%#x,word=%#x" % (
-            so, static["_start"] + 4, static["probe_word"])
+            so, static["_start"] + 0x200000, static["probe_word"])
         bad = subprocess.run(
             ["qemu-mips", "-cpu", "24KEc", "-plugin", bad_spec, str(elf)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
