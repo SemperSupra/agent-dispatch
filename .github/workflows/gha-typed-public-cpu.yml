@@ -243,7 +243,8 @@ jobs:
     if: >-
       github.repository == 'SemperSupra/agent-dispatch' && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'rdte/toolbelt-fixed-typed-profile-20261213'
+      github.head_ref == 'rdte/toolbelt-fixed-typed-profile-20261213' &&
+      !inputs.request && !inputs.assignment && !inputs.assignment_id
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -283,7 +284,11 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: gha-typed-toolbelt-pr-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .gha-typed/*.json
+          path: |
+            .gha-typed/receipt.json
+            .gha-typed/verified.json
+            .gha-typed/toolbelt-timeline.json
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
 
@@ -389,6 +394,7 @@ jobs:
             .gha-typed/receipt.json
             .gha-typed/verified.json
             .gha-typed/toolbelt-timeline.json
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 

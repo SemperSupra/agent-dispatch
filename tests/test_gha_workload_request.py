@@ -296,12 +296,12 @@ class TypedWorkRequestTests(unittest.TestCase):
             encoding="utf-8")
         checkout="actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
         upload="actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-        self.assertEqual(workflow.count(checkout),7)
-        self.assertEqual(workflow.count(upload),5)
+        self.assertEqual(workflow.count(checkout),8)
+        self.assertEqual(workflow.count(upload),6)
         self.assertNotIn("11d5960a326750d5838078e36cf38b85af677262",workflow)
         self.assertNotIn("ea165f8d65b6e75b540449e92b4886f43607fa02",workflow)
-        self.assertEqual(workflow.count("actions/checkout@"),7)
-        self.assertEqual(workflow.count("actions/upload-artifact@"),5)
+        self.assertEqual(workflow.count("actions/checkout@"),8)
+        self.assertEqual(workflow.count("actions/upload-artifact@"),6)
         self.assertIn("persist-credentials: false",workflow)
         self.assertIn("gha-typed/receipt.json",workflow)
         self.assertIn("verify_gha_typed_receipt.py",workflow)
