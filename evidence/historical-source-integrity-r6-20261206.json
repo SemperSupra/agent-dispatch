@@ -1,0 +1,72 @@
+{
+  "schema": "method-rdte-historical-r6/v1",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1455",
+  "native_run": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47617957834",
+  "original_source_commit": "0cceff6062825e7b3ca6781eaaf5dafc3294d690",
+  "fixed_source_commit": "2dae1f3c8178b9a7725170b6b590af97d61d0e0e",
+  "source_git_blob_pre": "553a3b56f72e20077d4778bd634c664260b160a4",
+  "source_git_blob_fix": "ea8367c62de66877f0a2ecd93b593d09b4ee8dba",
+  "experiment_commit": "ec961c3149936bb52774b3ff5329b9418827c512",
+  "predeclared_cases": [
+    {
+      "name": "clean-exact",
+      "expected": "ACCEPT",
+      "original": "ACCEPT",
+      "fixed": "ACCEPT"
+    },
+    {
+      "name": "tracked-dirty",
+      "expected": "DENY",
+      "original": "DENY",
+      "fixed": "DENY"
+    },
+    {
+      "name": "filter-clean-raw-drift",
+      "expected": "DENY",
+      "original": "ACCEPT",
+      "fixed": "DENY",
+      "fixed_reason": "source_byte_mismatch",
+      "index_oid": "8baef1b4abc478178b004d62031cf7fe6db6f903",
+      "working_blob_oid": "cd470e619003f5e55999473fec485d85a8601e44",
+      "git_status_clean": true
+    },
+    {
+      "name": "untracked-scope",
+      "expected": "DENY",
+      "original": "DENY",
+      "fixed": "DENY"
+    }
+  ],
+  "summary": {
+    "original_conformant": 3,
+    "fixed_conformant": 4,
+    "cases": 4,
+    "baseline_git_calls_on_clean": 2,
+    "corrected_git_calls_on_clean": 4
+  },
+  "jobs": [
+    {
+      "os": "ubuntu-24.04",
+      "python": "3.12.3",
+      "job_id": 145982310727,
+      "receipt_sha256": "7ae947acc358a958436c941f484000c017aea444d082e7fa88b54477f86816f6"
+    },
+    {
+      "os": "ubuntu-22.04",
+      "python": "3.10.12",
+      "job_id": 145982310867,
+      "receipt_sha256": "722f18fbb015c39a9fe041839ac78411bdbb6a60581d28fffbb8a30de4da5f31"
+    }
+  ],
+  "oracle": "Git SHA-1 blob identity computed independently from raw physical bytes, compared to index stage-0 identity",
+  "posture": "USEFUL_WITH_BOUNDS_SINGLE_HISTORICAL_DEFECT",
+  "limitations": [
+    "Full CRE preflight/runtime not exercised",
+    "One historical defect family; two runtime replays not independent samples",
+    "One small synthetic-file corpus, not representative population",
+    "Git SHA-1 object-format scope only",
+    "No project code change outside public experimental files",
+    "No inference throughput or performance claim from single-run timings"
+  ]
+}
