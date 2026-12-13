@@ -15,10 +15,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import gha_assignment_contract as contract
 import gha_assignment_execute as execute
 import gha_workload_request as profile
+import toolbelt_timeline_profile as toolbelt
 import verify_gha_assignment_receipt as verifier
 
 SOURCE = "a" * 40
 RUN_ID = "38544093548"
+TOOLBELT_TEST_EVIDENCE = b"synthetic Tool Belt receipt used only by the v2 binding test"
+TOOLBELT_TEST_DIGEST = hashlib.sha256(TOOLBELT_TEST_EVIDENCE).hexdigest()
 
 
 def fresh(profile_id="cpu-x64-arithmetic-v1"):
@@ -169,6 +172,12 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
         }
     elif profile_id == "cpu-x64-arithmetic-v1":
         fixed_result = profile._execute("arithmetic-oracle", 30)
+    elif profile_id == toolbelt.PROFILE:
+        fixed_result = {
+            "oracle_verified": True, "classification": "PASS", "fixture_retired": True,
+            "harness_commit": toolbelt.HARNESS_COMMIT, "foundry_commit": toolbelt.FOUNDRY_COMMIT,
+            "runtime_evidence_sha256": TOOLBELT_TEST_DIGEST,
+        }
     else:
         fixed_result = {"oracle_verified": True, "classification": "PASS"}
     with patch.object(profile.platform, "system", return_value="Linux"), \
@@ -224,7 +233,11 @@ class AssignmentExecutionTests(unittest.TestCase):
                 self.assertEqual(receipt["schema"], execute.RECEIPT_V2)
                 self.assertNotIn("nonce", receipt)
                 self.assertEqual(receipt["assignment_id"], "gha-cpu-integ-test-001")
-                v = check(raw, encoded, p["runner"])
+                if profile_id == toolbelt.PROFILE:
+                    with patch.object(toolbelt, "GOLD_EVIDENCE_SHA256", TOOLBELT_TEST_DIGEST):
+                        v = check(raw, encoded, p["runner"], workload_evidence=TOOLBELT_TEST_EVIDENCE)
+                else:
+                    v = check(raw, encoded, p["runner"])
                 self.assertEqual(v["classification"], "PASS")
                 self.assertEqual(v["assignment_sha256"], p["assignment_sha256"])
                 self.assertEqual(v["receipt_sha256"], hashlib.sha256(encoded).hexdigest())
