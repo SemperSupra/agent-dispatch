@@ -1,0 +1,335 @@
+name: ARM64 GDSC dependency and RSC passive topology R32
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-rsc-gdsc-r32.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gdsc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Materialize exact R30 SMMU configuration and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15800170432 smmu.zip
+          echo 'ce28d40aa56b98e5ad3062d1c2a4e0abbbbafd9d7855b8f464ec5ed45da7cf90  smmu.zip' | sha256sum -c
+          unzip -q smmu.zip kernel.config compat.patch candidate.kernel provider-init.c composed.dtb console-only.dtb no-uart.dtb vendor-probe.py -d out
+          mv out/kernel.config out/baseline.config
+          mv out/candidate.kernel out/vendor.kernel
+          echo '9501758ff00f9aa47a51db9e0ebfdbc8bb6aa7b935de2a01802992a0c73c2d98  out/baseline.config' | sha256sum -c
+          echo 'f2835bd4d0425c7ddcdc04feb2aed0935a6ed361855b900f83812430d82697a2  out/vendor.kernel' | sha256sum -c
+          echo 'ce104df1eff6ba487aac7fff9b6030b28c544095657b77971222fb7a64aedf1d  out/provider-init.c' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo 'cbc27f438427727cc98b6c569bba50444880cbe298aa780a7f6f95fe410857dd  out/console-only.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev qemu-system-arm libfdt1
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git hash-object upstream/drivers/clk/qcom/gdsc-regulator.c)" = 1b5c53f57053c4dc1f52985405bc86363d9e4cfe
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+      - name: Derive GDSC supply graph and compare exact R30 runtime links
+        run: |
+          set -euo pipefail
+          unzip -p smmu.zip candidate.pl011 > out/prior-smmu.pl011
+          cat > out/gdsc-census.py <<'PY'
+          import json,pathlib,re,struct
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          def need(v,msg):
+              if not v:raise ValueError(msg)
+          def strs(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          ph={}
+          for p,d in dt.items():
+              if 'phandle' in d:
+                  v,=cells(d['phandle']);need(v not in ph,'duplicate phandle');ph[v]=p
+          def enabled(p):
+              while p:
+                  if dt.get(p,{}).get('status',b'okay\0') not in (b'okay\0',b'ok\0'):return False
+                  p=p.rsplit('/',1)[0]
+              return True
+          def supply_edges(d):
+              result={}
+              for k,v in sorted(d.items()):
+                  if k.endswith('-supply'):
+                      n,=cells(v);need(n in ph,'unresolved supply '+k)
+                      result[k]=ph[n]
+              return result
+          s=(o/'prior-smmu.pl011').read_text(errors='strict')
+          links=dict(re.findall(r'RDTE_R24_LINK_OF consumer=15000000\.apps-smmu supplier=(\S+) of=\.\./\.\./\.\./\.\./firmware/devicetree/base(/[^\r\n]+)',s))
+          states=dict(re.findall(r'RDTE_R24_LINK_STATUS consumer=15000000\.apps-smmu supplier=(\S+) status=(\S+)',s))
+          need(len(links)==18 and set(links)==set(states) and set(states.values())=={'dormant'},'prior runtime link witness')
+          gdsc=[]
+          for p,d in sorted(dt.items()):
+              if 'qcom,gdsc' not in strs(d.get('compatible',b'')):continue
+              addr,size=cells(d['reg']);supplies=supply_edges(d)
+              gdsc.append({'node':p,'name':strs(d['regulator-name'])[0],'reg':[addr,size],'enabled':enabled(p),'supplies':supplies,'clock_names':strs(d.get('clock-names',b'')),'prior_smmu_supplier':p in links.values(),'source_props':sorted(k for k in d if k.startswith('qcom,'))})
+          need(len(gdsc)==40,'GDSC census count')
+          relevant=[g for g in gdsc if g['prior_smmu_supplier']]
+          need(len(relevant)==10 and all(g['enabled'] for g in relevant),'SMMU GDSC suppliers')
+          parents={g['supplies']['parent-supply'] for g in relevant}
+          need(len(parents)==1,'parent supply divergence')
+          parent,=parents
+          need(parent=='/soc/rsc@17a00000/rpmh-regulator-cxlvl/regulator-pm_v6d-s6-level','wrong ARC parent')
+          row={'gdsc_nodes':gdsc,'active_count':sum(g['enabled'] for g in gdsc),'smmu_supplier_count':len(relevant),'prior_dormant_total':len(links),'common_parent':parent,'parent_resource':strs(dt[parent.rsplit('/',1)[0]]['qcom,resource-name']),'scope':'source and previously observed runtime dependency; not power or regulator service'}
+          (o/'gdsc-census.json').write_text(json.dumps(row,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in row.items() if k!='gdsc_nodes'}))
+          PY
+          python3 out/gdsc-census.py
+      - name: Resolve only the source-backed regulator driver configuration
+        run: |
+          set -euo pipefail
+          cp out/baseline.config upstream/.config
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/control-configure.log 2>&1 || { cat out/control-configure.log; exit 2; }
+          cmp out/baseline.config upstream/.config
+          upstream/scripts/config --file upstream/.config -e QCOM_GDSC_REGULATOR
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cp upstream/.config out/kernel.config
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re
+          o=pathlib.Path('out')
+          def parse(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k[7:]]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1][7:]]='n'
+              return d
+          before,after=map(parse,[o/'baseline.config',o/'kernel.config'])
+          delta=[{'symbol':k,'before':before.get(k),'after':after.get(k)} for k in sorted(before.keys()|after.keys()) if before.get(k)!=after.get(k)]
+          (o/'config-delta.json').write_text(json.dumps({'delta':delta,'candidate_config_sha256':hashlib.sha256((o/'kernel.config').read_bytes()).hexdigest()},indent=2)+'\n')
+          print(json.dumps(delta))
+          assert delta==[{'symbol':'QCOM_GDSC_REGULATOR','before':'n','after':'y'}],delta
+          assert after['ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT']=='y' and after['IOMMU_IO_PGTABLE_FAST']=='n'
+          assert after['ARM_SMMU']==after['QCOM_IOMMU_UTIL']=='y'
+          PY
+      - name: Build exact isolated GDSC candidate
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cmp out/kernel.config upstream/.config
+          test -s upstream/drivers/clk/qcom/gdsc-regulator.o
+          llvm-nm --defined-only upstream/drivers/clk/qcom/gdsc-regulator.o > out/provider-object.symbols
+          cp upstream/drivers/clk/qcom/gdsc-regulator.o out/provider.o
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/
+          grep -E '[[:space:]]gdsc_probe$' out/System.map
+          sha256sum out/candidate.kernel > out/kernel.sha256
+      - name: Reuse exact emulator and expand existing read-only observer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o emu.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          o=pathlib.Path('out');s=(o/'provider-init.c').read_text()
+          a='"bcm_voter","anorak-pinctrl"};';b='"bcm_voter","anorak-pinctrl","gdsc"};'
+          c='!strstr(node,"bcm-voter"))continue;';d='!strstr(node,"bcm-voter")&&!strstr(node,"gdsc@")&&!strstr(node,"rpmh-regulator"))continue;'
+          assert s.count(a)==s.count(c)==1
+          t=s.replace(a,b).replace(c,d)
+          assert t.replace(b,a).replace(d,c)==s
+          (o/'gdsc-init.c').write_text(t)
+          (o/'observer-source.json').write_text(json.dumps({'base':hashlib.sha256(s.encode()).hexdigest(),'candidate':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True},indent=2)+'\n')
+          PY
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -o rootfs/init out/gdsc-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/probe-initramfs.cpio.gz
+          sha256sum rootfs/init out/probe-initramfs.cpio.gz > out/observer.sha256
+      - name: Observe actual GDSC registration and supplier state
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          python3 - <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');rows=[]
+          wanted={x['node'] for x in json.loads((o/'gdsc-census.json').read_text())['gdsc_nodes'] if x['prior_smmu_supplier']}
+          for c in json.loads((o/'vendor-probe-results.json').read_text())['cases']:
+              name=c['name'];lines=(o/(name+'.pl011')).read_text(errors='replace').splitlines()+(o/(name+'.geni')).read_text(errors='replace').splitlines()
+              witness=c.get('witnesses',[])
+              observed=[x for x in witness if x.startswith('RDTE_R24_DRIVER name=gdsc ')]
+              states={}
+              for x in witness:
+                  m=re.fullmatch(r'RDTE_R24_DEVICE name=(\S+) driver=(\S+) of=\.\./\.\./\.\./\.\./firmware/devicetree/base(/\S+)',x)
+                  if m and m[3] in wanted:states[m[3]]={'name':m[1],'driver':m[2]}
+              row={'case':name,'boot_pass':c['boot_pass'],'observation_complete':c['observation_complete'],'gdsc_registration':observed,'smmu_gdsc_devices':states,'smmu_links':[x for x in witness if x.startswith('RDTE_R24_LINK_STATUS consumer=15000000.apps-smmu ')],'fault_lines':[x for x in lines if re.search(r'(external abort|Kernel panic|Unable to handle|gdsc.*failed|gdsc.*timeout|gdsc.*defer)',x,re.I)][:120]}
+              if c['boot_pass']:
+                  assert observed==['RDTE_R24_DRIVER name=gdsc registered='+('0' if name=='baseline' else '1')],observed
+                  assert states.keys()==wanted,(name,states)
+                  row['classification']='DRIVER_REGISTRATION_OBSERVED_BINDING_SEPARATE'
+              else:row['classification']='BOOT_NOT_QUALIFIED'
+              rows.append(row);print(json.dumps(row),flush=True)
+          (o/'gdsc-frontier.json').write_text(json.dumps({'cases':rows,'scope':'driver registration and actual dependency classification; no electrical, power-state or DMA service qualification'},indent=2)+'\n')
+          assert len(rows)==3 and rows[0]['boot_pass'] and all(x['observation_complete'] for x in rows)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-gdsc-frontier-r32
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
+  rsc-topology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact emulator and source-defined RSC constraints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o emu.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 composed.dtb vendor-probe.py -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          src=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          curl -fLsS --retry 2 "$src/drivers/soc/qcom/rpmh-rsc.c" -o out/rpmh-rsc.c
+          curl -fLsS --retry 2 "$src/drivers/soc/qcom/rpmh-internal.h" -o out/rpmh-internal.h
+          curl -fLsS --retry 2 "$src/include/dt-bindings/soc/qcom,rpmh-rsc.h" -o out/rpmh-binding.h
+          test "$(git hash-object out/rpmh-rsc.c)" = df06fd52eb1447b50b6f09bc2be22010f307b0a7
+          test "$(git hash-object out/rpmh-internal.h)" = a025c4b1ce8f01f8c6f6c621b89cc750a9a76bb8
+          test "$(git hash-object out/rpmh-binding.h)" = 221049d6edac303ca35bf5f49e4e76856ebf4279
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Observe actual paused memory-map topology and PCI routing
+        run: |
+          set -euo pipefail
+          cat > out/rsc-topology.py <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def strings(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          def constants(p):
+              return {k:int(v,0) for k,v in re.findall(r'^\s*#define\s+(\w+)\s+(0x[0-9a-fA-F]+|\d+)(?=\s|$)',p.read_text(),re.M)}
+          c=constants(o/'rpmh-rsc.c');h=constants(o/'rpmh-internal.h');bind=constants(o/'rpmh-binding.h')
+          need(h['TCS_TYPE_NR']==5 and h['MAX_TCS_PER_TYPE']==3 and h['MAX_CMDS_PER_TCS']==16,'source constraints')
+          need(c['DRV_PRNT_CHLD_CONFIG']==12 and c['DRV_SOLVER_CONFIG']==4 and c['RSC_DRV_TCS_OFFSET']==672 and c['RSC_DRV_CMD_OFFSET']==20,'source register layout')
+          controllers=[]
+          for p,d in sorted(dt.items()):
+              if 'qcom,rpmh-rsc' not in strings(d.get('compatible',b'')):continue
+              need(d.get('status',b'okay\0') in (b'okay\0',b'ok\0'),'unexpected disabled RSC')
+              idx,=cells(d['qcom,drv-id']);names=strings(d['reg-names']);reg=cells(d['reg'])
+              need(len(reg)==2*len(names) and names.count('drv-'+str(idx))==1,'reg name cardinality')
+              j=names.index('drv-'+str(idx));base,size=reg[2*j:2*j+2];tcs,=cells(d['qcom,tcs-offset'])
+              irq=cells(d['interrupts']);need(len(irq)%3==0 and 3*idx+3<=len(irq),'IRQ cardinality')
+              typ,spi,flags=irq[3*idx:3*idx+3];need(typ==0 and flags==4,'IRQ topology')
+              raw=cells(d['qcom,tcs-config']);need(len(raw)==2*h['TCS_TYPE_NR'],'TCS cardinality')
+              groups=list(zip(raw[::2],raw[1::2]))
+              need(set(k for k,v in groups)==set(range(5)) and all(v<=h['MAX_TCS_PER_TYPE'] for k,v in groups),'TCS bounds')
+              num=sum(v for k,v in groups if k!=bind['CONTROL_TCS'])
+              need(0<num<=15,'TCS count')
+              # Maximum source-derived command-register demand, not measured hardware capacity.
+              upper=tcs+(num-1)*c['RSC_DRV_TCS_OFFSET']+(h['MAX_CMDS_PER_TCS']-1)*c['RSC_DRV_CMD_OFFSET']+c['RSC_DRV_CMD_RESP_DATA']+4
+              need(upper<=size,'source-derived register demand exceeds aperture')
+              controllers.append({'node':p,'label':strings(d['label'])[0],'drv_id':idx,'selected_base':base,'aperture':size,'tcs_offset':tcs,'tcs_group_counts':groups,'configured_noncontrol_tcs':num,'max_source_register_end_offset_exclusive':upper,'spi':spi,'intid':32+spi,'observed_hw_max_tcs':None,'observed_hw_ncpt':None,'observed_solver':None})
+          need(len(controllers)==3,'controller count')
+          q=str((o/'qemu-system-aarch64').resolve());rows=[]
+          for name,remap in [('normal',False),('remap',True),('remap-repeat',True)]:
+              env=os.environ.copy()
+              for k in list(env):
+                  if k.startswith('RDTE_EUREKA_'):env.pop(k)
+              env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_TSENS='1',RDTE_EUREKA_GENI_TX='1',RDTE_EUREKA_MTIMER='1',RDTE_EUREKA_MTIMER_EXACT='1',RDTE_EUREKA_TLMM='1',RDTE_EUREKA_TLMM_UFS='1')
+              if remap:env['RDTE_EUREKA_PCI_REMAP']='1'
+              machine='virt,gic-version=3,virtualization=on,secure=off,highmem-ecam=off,acpi=off'
+              args=[q,'-machine',machine,'-accel','tcg','-cpu','cortex-a57,cntfrq=19200000','-smp','6','-m','1024','-display','none','-monitor','none','-nic','none','-serial','null','-L','/usr/share/qemu']
+              fdt=o/(name+'.dtb');subprocess.run(args[:2]+[machine+',dumpdtb='+str(fdt)]+args[3:],env=env,check=True,timeout=15,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+              gen=ns['parse'](fdt);pc=[(p,d) for p,d in gen.items() if 'interrupt-map' in d and 'pci' in strings(d.get('device_type',b''))]
+              need(len(pc)==1,'PCI FDT node')
+              p,d=pc[0];m=cells(d['interrupt-map']);need(len(m)==16*10,'PCI mapping shape')
+              ints=[m[i+8] for i in range(0,len(m),10)]
+              need(set(ints)==set(range(256,260) if remap else range(3,7)),'actual PCI routing')
+              sock=pathlib.Path(name+'.sock');events=[];proc=None
+              try:
+                  with (o/(name+'.stderr')).open('wb') as err:
+                      proc=subprocess.Popen(args+['-S','-qmp','unix:'+str(sock)+',server=on,wait=off'],env=env,stdout=err,stderr=err)
+                      for _ in range(250):
+                          if proc.poll() is not None:raise RuntimeError('startup '+str(proc.returncode))
+                          if sock.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);events.append({'direction':'recv','message':z});return z
+                          def cmd(op,args=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if args is not None:v['arguments']=args
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      need('return' in z,'QMP error');return z['return']
+                                  need('event' in z,'QMP unpaired reply')
+                          need('QMP' in recv(),'greeting')
+                          cmd('qmp_capabilities');need(not cmd('query-status')['running'],'must remain stopped')
+                          mt=cmd('human-monitor-command',{'command-line':'info mtree'}).replace('\r\n','\n')
+                          (o/(name+'.mtree')).write_text(mt)
+                          need(not cmd('query-status')['running'],'must remain stopped')
+                          cmd('quit')
+                      need(proc.wait(timeout=5)==0,'QEMU exit')
+              finally:
+                  if proc is not None and proc.poll() is None:proc.terminate();proc.wait(timeout=5)
+                  sock.unlink(missing_ok=True)
+                  (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              # Parse only the observed system address-space container's immediate children.
+              seg=mt.split('address-space: memory\n',1)
+              need(len(seg)==2,'memory address space missing')
+              section=seg[1].split('\n\n',1)[0]
+              entries=[{'lo':int(a,16),'hi':int(b,16)+1,'name':label} for a,b,label in re.findall(r'^    ([0-9a-f]+)-([0-9a-f]+) \(prio [^)]*\): (.+)$',section,re.M)]
+              need(len(entries)>10 and any(x['name']=='platform bus' for x in entries),'incomplete map')
+              witnesses=[]
+              for r in controllers:
+                  lo=r['selected_base'];hi=lo+r['aperture']
+                  hits=[e for e in entries if e['lo']<hi and e['hi']>lo]
+                  witnesses.append({'node':r['node'],'aperture':[lo,hi],'top_level_overlaps':hits,'pci_spi_collision':r['spi'] in ints,'register_access_allowed':False,'reason':'passive discovery only; unknown real register state and resource provenance'})
+              rows.append({'case':name,'pci_spis':sorted(set(ints)),'controllers':witnesses})
+              print(json.dumps(rows[-1],sort_keys=True),flush=True)
+          need(rows[1]['controllers']==rows[2]['controllers'],'repeat topology mismatch')
+          need(any(w['pci_spi_collision'] for w in rows[0]['controllers']) and not any(w['pci_spi_collision'] for w in rows[1]['controllers']),'PCI collision differential')
+          (o/'rsc-topology.json').write_text(json.dumps({'source_controller_demand':controllers,'observations':rows,'scope':'actual paused native emulator top-level reservations and PCI metadata, not leaf occupancy or RSC hardware behavior; no RSC MMIO access, register writes or execution'},indent=2)+'\n')
+          PY
+          python3 out/rsc-topology.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-rsc-topology-r32
+          path: |
+            out/
+            !out/qemu-system-aarch64
+          retention-days: 7
+          if-no-files-found: error
