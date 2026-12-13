@@ -1,0 +1,41 @@
+name: Quest 3 B0-E1 exact-source Eureka DTS census
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e1-eureka-census.yml'
+      - 'rdte/quest3/b0e1_eureka_source_census.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-census-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Python source syntax and independent negative oracle
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b0e1_eureka_source_census.py
+          python3 rdte/quest3/b0e1_eureka_source_census.py selftest
+  native-public-source-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Recover immutable official source bytes and verify Git blobs
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b0e1_eureka_source_census.py run --out out/quest3-eureka-b0e1
+      - name: Retain byte-verified source inventory and originals
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-eureka-b0e1-exact-source
+          path: out/quest3-eureka-b0e1/
+          retention-days: 7
+          if-no-files-found: warn
