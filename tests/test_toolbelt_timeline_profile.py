@@ -115,7 +115,7 @@ class ToolBeltProfileTests(unittest.TestCase):
         }
         with mock.patch.object(toolbelt, "GOLD_EVIDENCE_SHA256", digest):
             self.assertEqual(verify_assignment.evaluate(**options, workload_evidence=fixture)["classification"], "PASS")
-            with self.assertRaisesRegex(verify.VerdictError, "TOOLBELT_INTEGRITY_OR_RETIREMENT"):
+            with self.assertRaisesRegex(verify_assignment.base.VerdictError, "TOOLBELT_INTEGRITY_OR_RETIREMENT"):
                 verify_assignment.evaluate(**options)
 
 
