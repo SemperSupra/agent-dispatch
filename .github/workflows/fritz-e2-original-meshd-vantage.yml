@@ -1,0 +1,135 @@
+name: CRE FRITZ original meshd static and isolated QEMU entry vantages
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".github/workflows/fritz-e2-original-meshd-vantage.yml"
+      - "scripts/fritz_qemu_e2_meshd_vantage.py"
+      - "tests/test_fritz_qemu_e2_meshd_vantage.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v tests/test_fritz_qemu_e2_meshd_vantage.py
+      - run: python3 -m py_compile scripts/fritz_qemu_e2_meshd_vantage.py tests/test_fritz_qemu_e2_meshd_vantage.py
+
+  exact-static-elf:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install source-verification and read-only ELF tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl binutils squashfs-tools
+      - name: Inspect exact original named executable without disassembly export
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/meshd-static" "$RUNNER_TEMP/meshd-static-receipt"
+          python3 scripts/fritz_qemu_e2_meshd_vantage.py \
+            --mode static \
+            --source-class historical-exact-candidate \
+            --firmware-url 'https://avm.ottertel.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
+            --expected-size 42393600 \
+            --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
+            --work-dir "$RUNNER_TEMP/meshd-static" \
+            --receipt "$RUNNER_TEMP/meshd-static-receipt/receipt.json"
+          python3 - "$RUNNER_TEMP/meshd-static-receipt/receipt.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert r["oracleSatisfied"] is True
+          assert r["target"]["sourceClass"]=="historical-exact-candidate"
+          assert r["target"]["observedBytes"]==42393600
+          assert r["target"]["observedSha256"]=="267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d"
+          assert r["target"]["acceptedForProductSource"] is False
+          assert r["classification"]=="ORIGINAL_MESHD_ELF_STRUCTURE_OBSERVED"
+          assert r["static"]["neededLibraryCount"]>=0
+          assert r["static"]["rawSymbolsPublished"] is False
+          assert r["safety"]["rawVendorBytesPublished"] is False
+          assert r["nativeMeshServiceReady"] is False
+          print("ORIGINAL_MESHD_STATIC_QUALIFIED",
+                r["static"]["neededLibraryCount"],
+                r["static"]["undefinedDynamicSymbols"],
+                r["static"]["loadProgramHeaders"])
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-fritz-original-meshd-static
+          path: ${{ runner.temp }}/meshd-static-receipt/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/meshd-static"
+
+  exact-isolated-entry:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install qualified QEMU userspace and namespace primitives
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl binutils squashfs-tools qemu-user-static util-linux iproute2
+          sudo -n true
+      - name: Instrument exact original meshd only in disposable namespace, no network route
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/meshd-entry" "$RUNNER_TEMP/meshd-entry-receipt"
+          python3 scripts/fritz_qemu_e2_meshd_vantage.py \
+            --mode entry \
+            --source-class historical-exact-candidate \
+            --firmware-url 'https://avm.ottertel.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
+            --expected-size 42393600 \
+            --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
+            --work-dir "$RUNNER_TEMP/meshd-entry" \
+            --receipt "$RUNNER_TEMP/meshd-entry-receipt/receipt.json"
+          python3 - "$RUNNER_TEMP/meshd-entry-receipt/receipt.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert r["target"]["sourceClass"]=="historical-exact-candidate"
+          assert r["target"]["observedSha256"]=="267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d"
+          assert r["oracleSatisfied"] is True
+          assert r["entry"]["namespaceOnlyLoopback"] is True
+          assert r["entry"]["namespaceNoDefaultRoute"] is True
+          assert r["entry"]["networkLoopbackLeftDown"] is True
+          assert r["entry"]["originalNamedBinaryQemuInvoked"] is True
+          assert r["entry"]["rawStderrRetained"] is False
+          assert r["entry"]["guestSyscallSummary"]["syscallArgumentsPublished"] is False
+          assert r["nativeMeshServiceReady"] is False
+          assert r["nativeMeshProtocolRecovered"] is False
+          assert r["safety"]["networkExternalAvailableToGuest"] is False
+          print("ORIGINAL_MESHD_ISOLATED_ENTRY_OBSERVED",
+                 r["classification"],
+                 r["entry"]["guestSyscallSummary"]["guestSyscallLinesObserved"],
+                 r["entry"]["exitClass"])
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-fritz-original-meshd-isolated-entry
+          path: ${{ runner.temp }}/meshd-entry-receipt/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/meshd-entry"
