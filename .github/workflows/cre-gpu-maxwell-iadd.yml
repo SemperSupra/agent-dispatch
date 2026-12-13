@@ -1,0 +1,35 @@
+name: CRE GPU Maxwell IADD
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-maxwell-iadd.yml'
+      - 'qualification/cre_gpu_r01/isa/**'
+permissions:
+  contents: read
+jobs:
+  maxwell-iadd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: qualification/cre_gpu_r01/isa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: qualification/cre_gpu_r01/isa/go.mod
+          cache: false
+      - name: Check source hashes, assembly and disassembly
+        run: |
+          set -o pipefail
+          python3 check_encodings.py | tee maxwell-encodings.json
+      - name: Check register effects and refusals
+        run: |
+          go test -race -count=1 -v ./...
+          go vet ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maxwell-iadd-encodings
+          path: qualification/cre_gpu_r01/isa/maxwell-encodings.json
+          if-no-files-found: error
+          retention-days: 7
