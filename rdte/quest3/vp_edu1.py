@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Public-only QEMU ARM64 virt + EDU PCI MMIO/IRQ/DMA instrumented CRE experiment.
 
-The EDU PCI device is an upstream QEMU educational fixture. No Meta firmware,
+The EDU PCI device is an upstream QEMU educational fixture. Only the bounded
+positive transfer path runs here; potentially fatal DMA range probes belong
+to separately isolated fault/protector workcells. No Meta firmware,
 Quest device, hardware identity or private input is involved. QTest actuates;
 QMP separately reads guest RAM; neither is an independent physical device.
 """
@@ -20,7 +22,7 @@ import time
 SCHEMA = "quest3-vp-edu1/v1"
 SCOPE = "synthetic-arm64-virt-edu-pci"
 EVENTS = ("PCI_ID", "BAR_IDENT", "LIVENESS", "IRQ_RAISE", "IRQ_ACK",
-          "RAM_SOURCE", "DMA_TO_DEVICE", "DMA_TO_RAM", "DMA_BAD_RANGE",
+          "RAM_SOURCE", "DMA_TO_DEVICE", "DMA_TO_RAM",
           "QMP_INDEPENDENT_READBACK", "OWNER_RETIREMENT")
 QTEST_EVENTS = set(EVENTS) - {"QMP_INDEPENDENT_READBACK", "OWNER_RETIREMENT"}
 BAR = 0x10000000     # QEMU ARM virt PCI MMIO aperture; not Meta SoC mapping
@@ -57,12 +59,12 @@ def validate(d):
     effect = d["effect"]
     if not isinstance(effect, dict) or set(effect) != {
         "source", "qtest_destination", "qmp_destination", "qmp_source",
-        "bad_range_guard", "transfer_size"
+        "pristine_guard", "transfer_size"
     } or effect["transfer_size"] != len(PAYLOAD):
         raise ValueError("invalid effect envelope")
     if any(effect[k] != sha(PAYLOAD) for k in (
             "source", "qtest_destination", "qmp_destination", "qmp_source")) or (
-            effect["bad_range_guard"] != sha(ZERO)):
+            effect["pristine_guard"] != sha(ZERO)):
         raise ValueError("missing independent DMA effect or changed guard")
     h = d["qemu_binary_sha256"]
     if not isinstance(h, str) or len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
@@ -79,7 +81,7 @@ def example():
         "device": {"vendor": 0x1234, "device": 0x11e8, "bar": BAR},
         "effect": {"source": sha(PAYLOAD), "qtest_destination": sha(PAYLOAD),
                    "qmp_destination": sha(PAYLOAD), "qmp_source": sha(PAYLOAD),
-                   "bad_range_guard": sha(ZERO), "transfer_size": len(PAYLOAD)},
+                   "pristine_guard": sha(ZERO), "transfer_size": len(PAYLOAD)},
         "process": {"exit_code": 0, "retired": True, "network_enabled": False},
         "qemu_binary_sha256": "a" * 64
     }
@@ -99,7 +101,7 @@ def selftest():
         m = copy.deepcopy(baseline)
         m["events"][i]["pass"] = False
         mutated.append(m)
-    for k in ("source", "qtest_destination", "qmp_destination", "qmp_source", "bad_range_guard"):
+    for k in ("source", "qtest_destination", "qmp_destination", "qmp_source", "pristine_guard"):
         m = copy.deepcopy(baseline)
         m["effect"][k] = "0" * 64
         mutated.append(m)
@@ -332,13 +334,6 @@ def run(out):
             seen = qt.get(DST, len(PAYLOAD))
             require(seen, PAYLOAD, "DMA RAM effect differs")
             observed("DMA_TO_RAM")
-            for register, value in ((0x80, 0x40000), (0x88, GUARD),
-                                    (0x90, 4097), (0x98, 3)):
-                qt.wr64(BAR + register, value)
-            advance_virtual(qm)
-            require(qt.rd64(BAR + 0x98) & 1, 0, "invalid DMA command pending")
-            require(qt.get(GUARD, len(PAYLOAD)), ZERO, "invalid DMA corrupted guard")
-            observed("DMA_BAD_RANGE")
             results = {}
             for name, addr in (("source", SRC), ("destination", DST), ("guard", GUARD)):
                 filename = scratch / f"qmp-{name}.bin"
@@ -358,7 +353,7 @@ def run(out):
                 "effect": {"source": sha(PAYLOAD), "qtest_destination": sha(seen),
                            "qmp_destination": sha(results["destination"]),
                            "qmp_source": sha(results["source"]),
-                           "bad_range_guard": sha(results["guard"]),
+                           "pristine_guard": sha(results["guard"]),
                            "transfer_size": len(PAYLOAD)},
                 "process": {"exit_code": ret, "retired": True, "network_enabled": False},
                 "qemu_binary_sha256": binary_hash}
