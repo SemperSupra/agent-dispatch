@@ -45,13 +45,14 @@ def validate(record, digest, symbols):
     functions = record.get("functions")
     need(type(functions) is list and 4 <= len(functions) <= 10000,
          "function inventory cardinality")
-    found, intervals = {}, []
+    found, intervals, seen = {}, [], set()
     base = record["image_base"]
     for fn in functions:
         need(type(fn) is dict, "malformed function")
         name, entry, ranges = fn.get("name"), fn.get("entry_rva"), fn.get("ranges")
-        need(type(name) is str and name and name not in found,
-             "duplicate/unnamed function")
+        need(type(name) is str and name, "unnamed function")
+        need((name, entry) not in seen, "duplicate exact function identity")
+        seen.add((name, entry))
         need(type(entry) is int and entry >= 0, "function entry")
         need(type(ranges) is list and ranges and len(ranges) <= 1000,
              "function ranges")
@@ -64,13 +65,14 @@ def validate(record, digest, symbols):
             inside = inside or start <= entry < end
             intervals.append((start, end, name))
         need(inside, "entry not covered by Ghidra function body")
-        found[name] = entry
+        found.setdefault(name, []).append(entry)
     intervals.sort()
     for prev, cur in zip(intervals, intervals[1:]):
         need(prev[1] <= cur[0], "overlapping static function ranges")
     for sym in REQUIRED:
-        need(sym in found and sym in symbols, "missing source-known function "+sym)
-        need(found[sym] + base == symbols[sym], "nm/Ghidra entry differs for "+sym)
+        need(sym in found and len(found[sym]) == 1 and sym in symbols,
+             "missing/ambiguous source-known function "+sym)
+        need(found[sym][0] + base == symbols[sym], "nm/Ghidra entry differs for "+sym)
     return {"functions": len(functions), "covered_symbols": len(REQUIRED),
             "intervals": len(intervals), "source_sha256": digest,
             "scope": "STATIC_GHIDRA_ONLY"}
@@ -98,6 +100,11 @@ def synthetic():
 
 def selftest():
     src = synthetic()
+    # Native Ghidra imports both PLT and external function stubs with the
+    # same display name (e.g. printf), but at distinct nonoverlapping RVAs.
+    src["functions"].extend([{"name":"printf","entry_rva":r,
+        "ranges":[{"start_rva":r,"end_exclusive_rva":r+8}]}
+        for r in (0x2000,0x5000)])
     symbols = {n: 0x400000 + 0x1000+i*0x20 for i,n in enumerate(REQUIRED)}
     verdict = validate(src, "a"*64, symbols)
     need(verdict["covered_symbols"] == 4, "positive selftest")
@@ -112,6 +119,7 @@ def selftest():
     m=copy.deepcopy(src);m["functions"][0]["ranges"][0]["end_exclusive_rva"]=0;mutations.append(("inverted range", m))
     m=copy.deepcopy(src);m["functions"][0]["entry_rva"]+=1;mutations.append(("entry mismatch", m))
     m=copy.deepcopy(src);m["scope"]="NATIVE_GHIDRA_QEMU";mutations.append(("false scope",m))
+    m=copy.deepcopy(src);m["functions"].append(copy.deepcopy(m["functions"][-1]));mutations.append(("duplicate exact function identity",m))
     refused = 0
     for name, bad in mutations:
         try:
@@ -128,7 +136,7 @@ def selftest():
             refused += 1
         else:
             raise RuntimeError("bad JSON accepted")
-    need(refused == 12, "invalid JSON count")
+    need(refused == 13, "invalid JSON count")
     print(json.dumps({"result":"PASS","valid":1,"refused_mutations":refused,
                       "scope":"synthetic reference oracle ONLY"},sort_keys=True))
 
