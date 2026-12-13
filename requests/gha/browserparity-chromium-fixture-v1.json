@@ -1,0 +1,1 @@
+{"assignment_id": "browserparity-chromium-fixture-v1", "data_class": "public-synthetic", "max_attempts": 1, "max_cost_usd": 0, "runner": "ubuntu-24.04", "schema": "gha-workload-request/v1", "timeout_seconds": 240, "workload": "browserparity-chromium-fixture"}

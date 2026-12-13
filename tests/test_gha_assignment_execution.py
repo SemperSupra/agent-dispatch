@@ -236,7 +236,8 @@ class AssignmentExecutionTests(unittest.TestCase):
                     self.assertEqual(fields.get("request_path"), request_path)
 
     def test_native_two_shapes_have_independent_v2_oracle(self):
-        for profile_id in contract.PROFILES:
+        # BrowserParity has a separate protected executor and paired-evidence oracle.
+        for profile_id in contract.PROFILES.keys() - {execute.BROWSER_PROFILE}:
             with self.subTest(profile=profile_id):
                 raw, p, receipt, encoded = built(profile_id)
                 self.assertEqual(receipt["schema"], execute.RECEIPT_V2)
@@ -254,6 +255,23 @@ class AssignmentExecutionTests(unittest.TestCase):
                 self.assertEqual(v["assignment_sha256"], p["assignment_sha256"])
                 self.assertEqual(v["receipt_sha256"], hashlib.sha256(encoded).hexdigest())
                 self.assertEqual(v["native_run_id"], RUN_ID)
+
+    def test_browser_profile_stays_held_in_generic_executor(self):
+        raw = json.dumps(fresh(execute.BROWSER_PROFILE), sort_keys=True)
+        admitted = execute.plan(raw, SOURCE)
+        self.assertEqual(admitted["profile_path"], "requests/gha/browserparity-chromium-fixture-v1.json")
+        self.assertEqual(admitted["runner"], "ubuntu-24.04")
+        self.assertEqual(admitted["timeout_seconds"], 240)
+        with patch.object(profile.platform, "system", return_value="Linux"), \
+             patch.object(profile.platform, "machine", return_value="x86_64"), \
+             patch.dict(os.environ, {"RUNNER_ARCH": "X64", "GITHUB_SHA": SOURCE,
+                                     "GITHUB_RUN_ID": RUN_ID, "GITHUB_RUN_ATTEMPT": "1"}), \
+             patch.object(profile, "_execute") as cpu, \
+             patch.object(execute, "browser_capture_candidate") as browser:
+            with self.assertRaisesRegex(contract.Denied, "^BROWSER_DEPENDENCY_CUSTODY_NOT_QUALIFIED$"):
+                execute.run(raw, SOURCE, admitted["assignment_sha256"])
+        cpu.assert_not_called()
+        browser.assert_not_called()
 
     def test_digest_drift_rejected_before_cpu_execution(self):
         raw, p, receipt, encoded = built()
