@@ -1,0 +1,103 @@
+name: CRE source-built QEMU 8.2.2 Linux-user plugin MIPS witness
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-mips-qemu822-sourcebuild.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sourcebuilt-mips-tcg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pinned source-safe synthetic candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Verify unchanged source-built synthetic witness and official QEMU plugin header
+        run: |
+          set -euo pipefail
+          test "$(git hash-object rdte/quest3/vendor/qemu-8.2.2/qemu-plugin.h)" = "4daab6efd291214fab935ee3d44fad95f28152ee"
+          python3 -m py_compile rdte/cre-mips/mips_tcg_vantage.py
+          python3 rdte/cre-mips/mips_tcg_vantage.py selftest
+
+      - name: Install public QEMU build dependencies and MIPS/GDB toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build meson python3-venv pkg-config \
+            libglib2.0-dev libpixman-1-dev binutils-mips-linux-gnu \
+            gdb-multiarch curl xz-utils ca-certificates
+
+      - name: Acquire EXACT public QEMU 8.2.2 archive and source-build plugin-enabled MIPS userspace
+        timeout-minutes: 24
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-source
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 2 \
+            --connect-timeout 20 --max-time 180 \
+            'https://download.qemu.org/qemu-8.2.2.tar.xz' \
+            --output .scratch/cre-mips-source/qemu-8.2.2.tar.xz
+          test "$(stat -c '%s' .scratch/cre-mips-source/qemu-8.2.2.tar.xz)" -eq 129398020
+          echo '847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  .scratch/cre-mips-source/qemu-8.2.2.tar.xz' | sha256sum --check
+          tar --extract --xz --file .scratch/cre-mips-source/qemu-8.2.2.tar.xz \
+            --directory .scratch/cre-mips-source --no-same-owner
+          cd .scratch/cre-mips-source/qemu-8.2.2
+          ./configure \
+            --target-list=mips-linux-user,mipsel-linux-user \
+            --enable-plugins --disable-system --disable-docs \
+            --disable-tools --disable-guest-agent --disable-sdl \
+            --disable-gtk --disable-werror
+          ninja -C build -j 2 qemu-mips qemu-mipsel
+          test -x build/qemu-mips
+          test -x build/qemu-mipsel
+          build/qemu-mips --version
+          test "$(build/qemu-mips --version | head -n 1 | grep -c '8.2.2')" -eq 1
+          printf 'CRE_SOURCEBUILT_QEMU822_MIPS_PLUGIN_BUILD_PASS\n'
+
+      - name: Actually execute read-only MIPS TCG executed-PC and successful-memory callback witness
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="$GITHUB_WORKSPACE/.scratch/cre-mips-source/qemu-8.2.2/build:$PATH"
+          test "$(command -v qemu-mips)" = "$GITHUB_WORKSPACE/.scratch/cre-mips-source/qemu-8.2.2/build/qemu-mips"
+          mkdir -p .scratch/cre-mips-tcg-srcout
+          python3 rdte/cre-mips/mips_tcg_vantage.py native \
+            --receipt .scratch/cre-mips-tcg-srcout/receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path(".scratch/cre-mips-tcg-srcout/receipt.json").read_text())
+          assert r["status"]=="EXECUTED_PASSED"
+          assert r["claimCeiling"]=="NATIVE_PUBLIC_SYNTHETIC_MIPS_TCG_MEMORY_GDB_ONLY"
+          assert r["tcg"]["entry_executions"]==1
+          assert r["tcg"]["successful_word_loads"]==1
+          assert r["tcg"]["successful_word_stores"]==1
+          assert r["sameProcessGdbEntryMatchesStatic"]
+          assert r["badEntryBindingRefused"] and r["wrongEndianRefused"]
+          assert not r["originalFritzBinaryExecuted"] and not r["nativeMeshMembership"]
+          assert r["mutationAuthority"]=="NONE"
+          print("CRE_SOURCEBUILT_MIPS_TCG_MEMORY_CROSS_VANTAGE_NATIVE_PASS")
+          PY
+
+      - name: Preserve only derived public synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-sourcebuilt-qemu822-mips-tcg
+          path: .scratch/cre-mips-tcg-srcout/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove scratch source/build and receipt
+        if: always()
+        run: |
+          rm -rf .scratch/cre-mips-source .scratch/cre-mips-tcg-srcout
