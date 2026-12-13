@@ -142,7 +142,7 @@ def run(args):
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     cmd = ['qemu-system-aarch64', '-machine', 'virt', '-cpu', 'cortex-a57',
-           '-smp', '1', '-m', '1024', '-accel', 'tcg', '-no-reboot',
+           '-smp', '1', '-m', '1024', '-accel', 'tcg', '-no-reboot', '-nodefaults',
            '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
            '-kernel', str(pathlib.Path(args.kernel).resolve()),
            '-initrd', str(pathlib.Path(args.initramfs).resolve()),
@@ -212,6 +212,8 @@ def run(args):
             verdict = 'EXECUTED_PASSED'
         except Exception as exc:
             error = str(exc)
+            if proc.poll() is not None:
+                error += f'; qemu_exit={proc.returncode}; uart_tail={''.join(raw_lines)[-250:]!r}'
             verdict = 'EXECUTED_FAILED' if any('B04A2_BEGIN' in x for x in raw_lines) else 'NOT_EXECUTED_UNCLASSIFIED'
         finally:
             if qmp is not None:
