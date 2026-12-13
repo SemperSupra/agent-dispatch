@@ -1,0 +1,440 @@
+name: ARM64 integrated admission durable transactions and profiles R37
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-integrated-durable-profile-r37.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  combined-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact geometry IRQ and native observation inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15842778785 geometry.zip a181036a457e07202548ebf84580e93c973cf03b99b63c2a5e91fcdeae66e89d
+          fetch 15844877986 alloc.zip 3ea7cdb009427deff865e668169242caa678cf2ec890dac866973687c7bb0da2
+          fetch 15847495869 power.zip 3e1497553a47504f35279a1d7950de214829586d0cd39e26b6be8da84d733703
+          fetch 15844734050 ns.zip 89eadfe5d6616eb3e64fa2d09e5140f578d624f0af5f762c5b97733c9d71959d
+          fetch 15849730303 irq.zip 841e37726fcbace7ce7158ab318efcaec6c47144740f42afbe106481677a3986
+          fetch 15813641053 native.zip 8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078
+          fetch 15847865206 qtree.zip ceaa948de07022f515f8e1410d51ea856a726286c17842d6f942293f4e5a062f
+          fetch 15847094685 ref.zip d6fbcc9589a8ada90f10f675e7163c6d855fc67f3454bf7922695cdea7ca9071
+          unzip -q geometry.zip geometry-r33.json -d out
+          unzip -q alloc.zip allocation-r34.json -d out
+          unzip -q power.zip power-source-r34.json -d out
+          unzip -q ns.zip namespaces-r35.json -d out
+          unzip -q irq.zip irq-r36.json -d out
+          unzip -q native.zip normal.dtb remap.dtb remap-repeat.dtb vendor-probe.py -d out
+          unzip -q qtree.zip normal.qtree -d out
+          unzip -q ref.zip protector-r35.py -d out
+          echo '6f985bbba1b3fcdf8477f7ec31e6eea1cea5ca5f232c6c0dc09eb54d1b42d105  out/irq-r36.json' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+      - name: Recompute both exclusion sets and compare native generated IRQ descriptions
+        run: |
+          set -euo pipefail
+          cat > out/combined-r37.py <<'PY'
+          import hashlib,json,pathlib
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def load(n):return json.loads((o/n).read_text())
+          def digest(v):return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+          def overlap(a,b,c,d):return a<d and c<b
+          g=load('geometry-r33.json');a=load('allocation-r34.json')
+          n=load('namespaces-r35.json');p=load('power-source-r34.json');i=load('irq-r36.json')
+          base=a['bus_base'];width=a['bus_size'];end=base+width
+          need((base,width)==(0x14000000,0x2000000),'geometry')
+          original=[(max(base,r['lo']),min(end,r['hi'])) for r in g['translated_intervals'] if overlap(r['lo'],r['hi'],base,end)]
+          need(len(original)==44,'original intersection count')
+          # Every previously unresolved namespace must have a typed disposition.
+          remaining={r['node'] for r in a['unresolved_input_nodes']}
+          classified={r['node'] for r in p['translation_classification'] if r['classification'].startswith('SOURCE_BACKED')}
+          classified|={r['node'] for r in n['classifications']}
+          need(remaining==classified and len(remaining)==10,'namespace completeness')
+          extra=n['source_defined_mmio_windows'];need(len(extra)==4,'source windows')
+          for lo,hi in extra:
+              need(lo<hi,'source window')
+              if overlap(lo,hi,base,end):original.append((max(base,lo),min(end,hi)))
+          merged=[]
+          for lo,hi in sorted(original):
+              if merged and lo<=merged[-1][1]:merged[-1][1]=max(merged[-1][1],hi)
+              else:merged.append([lo,hi])
+          need(merged==a['merged_exclusions'],'independent exclusion union')
+          need(sum(hi-lo for lo,hi in merged)==1316784 and len(merged)==19,'excluded size')
+          pool=set(range(112,176))
+          records=i['records'];need(len(records)==439,'IRQ rows')
+          direct={r['spi'] for r in records if r['kind']=='GIC_SPI'}
+          pci={r['spi'] for r in i['pci_advertised_routes']}
+          need(pci=={r['source_resolved_parent_spi'] for r in records if r['kind']=='PCI_NEXUS_SPECIFIER'},'PCI witness')
+          pdc={spi+off for pin,spi,count in i['pdc_ranges'] for off in range(count)}
+          potential={r['potential_wake_spi'] for r in records if r.get('potential_wake_spi') is not None}
+          shared={t['spi'] for r in records for t in r.get('shared_transport',[])}
+          hierarchical={r['parent_spi'] for r in records if r.get('parent_spi') is not None}
+          need(potential|hierarchical<=pdc,'PDC route containment')
+          known=(direct|pci|pdc|shared|potential|hierarchical)&pool
+          need(known==set(i['known_pool_exclusions']) and len(known)==20,'IRQ union')
+          ns={};exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns);cells=ns['cells']
+          native=[]
+          for name in ('normal','remap','remap-repeat'):
+              dt=ns['parse'](o/(name+'.dtb'));root='/' if '/' in dt else ''
+              buses=[(k,v) for k,v in dt.items() if b'qemu,platform\0' in v.get('compatible',b'')]
+              need(len(buses)==1 and cells(buses[0][1]['ranges'])==[0,0,base,width],'native bus')
+              gic=[(k,v) for k,v in dt.items() if b'arm,gic-v3\0' in v.get('compatible',b'')]
+              need(len(gic)==1,'native GIC')
+              gp=cells(gic[0][1]['phandle']);need(len(gp)==1,'native GIC phandle')
+              ph=gp[0];need(cells(dt[root]['interrupt-parent'])==[ph] and cells(buses[0][1]['interrupt-parent'])==[ph],'native parent')
+              directs=[]
+              for node,d in dt.items():
+                  need('interrupts-extended' not in d,'unclassified native extended IRQ')
+                  if 'interrupts' not in d:continue
+                  need(cells(d.get('interrupt-parent',dt[root]['interrupt-parent']))==[ph],'unclassified native IRQ parent')
+                  v=cells(d['interrupts']);need(len(v)%3==0,'native IRQ width')
+                  for t,num,flags in zip(v[::3],v[1::3],v[2::3]):
+                      need(t in (0,1),'native IRQ type')
+                      if t==0:directs.append({'node':node,'spi':num})
+              maps=[d for d in dt.values() if 'interrupt-map' in d];need(len(maps)==1,'native PCI map')
+              raw=cells(maps[0]['interrupt-map']);need(len(raw)==160,'native PCI cardinality')
+              routes=[raw[x:x+10] for x in range(0,len(raw),10)]
+              need(all(row[4]==ph and row[7]==0 and row[9]==4 for row in routes),'native PCI destination shape')
+              spis={row[8] for row in routes};need(spis==set(range(3,7) if name=='normal' else range(256,260)),'native PCI route')
+              nd={r['spi'] for r in directs}|spis
+              native.append({'profile':name,'dtb_sha256':hashlib.sha256((o/(name+'.dtb')).read_bytes()).hexdigest(),'direct_spi_rows':len(directs),'pci_rows':len(routes),'pci_spis':sorted(spis),'pool_overlaps':sorted(nd&pool),'source_guest_spi_overlaps':sorted(nd&direct)})
+              known|=nd&pool
+          need(len(known)==20,'native new pool conflicts')
+          q=(o/'normal.qtree').read_text()
+          need('num_irqs = 64 (0x40)' in q and 'mmio_size = 33554432 (0x2000000)' in q,'native bus capacity')
+          ns={};exec((o/'protector-r35.py').read_text().split('# Exhaustive small-space comparison')[0],ns);Plan=ns['Plan']
+          excluded=[(lo-base,hi-base) for lo,hi in merged];free=sorted(pool-known)
+          actual=Plan(width,excluded,pool,known,False);before=actual.snapshot()
+          need(actual.allocate('actual',4096,1)[0]=='DENY_UNQUALIFIED' and actual.snapshot()==before,'actual gate')
+          rows=[]
+          for spec in a['sweep']:
+              size=spec['size']
+              for demand in (0,1,8,44,45,64):
+                  # Counterfactual independent synthetic request, not target admission.
+                  trial=Plan(width,excluded,pool,known,True);status,v=trial.allocate('counterfactual',size,demand);trial.validate()
+                  expected='DENY_IRQ_CAPACITY' if demand>len(free) else ('DENY_MMIO_CAPACITY' if spec['known_exclusion_first_fit'] is None else 'ALLOCATED')
+                  need(status==expected,'counterfactual result')
+                  if v:need(v['lo']+base==spec['known_exclusion_first_fit'] and v['irqs']==free[:demand],'independent oracle')
+                  rows.append({'size':size,'irq_demand':demand,'classification':status,'candidate':v})
+          manifest={'base':base,'width':width,'mmio_exclusions':merged,'known_irq_exclusions':sorted(known),'irq_pool':sorted(pool),'admission':False,'blockers':['native dynamic allocation and effect not qualified','production hardware/DT identity not qualified','generated FDT is not proof of IRQ delivery','actual power/DMA services not qualified']}
+          result={'policy':manifest,'policy_sha256':digest(manifest),'classified_namespaces':len(classified),'native_generated_fdt':native,'remaining_unqualified_irq_count':len(free),'what_if':rows,'what_if_count':len(rows),'actual_admission':'DENY_UNQUALIFIED','scope':'offline source and retained native descriptions plus counterfactual reference; no dynamic device allocation or hardware operation'}
+          (o/'combined-r37.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k!='what_if'}))
+          print(json.dumps({'allocated_counterfactuals':sum(r['classification']=='ALLOCATED' for r in rows),'irq_capacity_denials':sum(r['classification']=='DENY_IRQ_CAPACITY' for r in rows),'mmio_capacity_denials':sum(r['classification']=='DENY_MMIO_CAPACITY' for r in rows)}))
+          PY
+          python3 out/combined-r37.py
+          cp out/combined-r37.json out/normal.json
+          python3 -O out/combined-r37.py
+          cmp out/normal.json out/combined-r37.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-combined-policy-r37
+          path: out/combined-r37.*
+          retention-days: 7
+          if-no-files-found: error
+  durable-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact offline R36 reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15847559249/zip" -o prior.zip
+          echo '84c114c0335c9f238f08f6db78342ba0de508f467d2b4e5b0f3f6545cbe038ee  prior.zip' | sha256sum -c
+          unzip -q prior.zip protector-r35.py transaction-r36.py -d out
+          echo '1cf2950f432733f9569e201622d4a303072c4f060cb0413fa636a5ac42abc386  out/protector-r35.py' | sha256sum -c
+          echo 'b42da1a95773103cd60c8590328705ed107b07767586c5ebb4ff7f7aa6ff6dee  out/transaction-r36.py' | sha256sum -c
+      - name: Qualify SQLite atomic state and receipts with actual process death and contention
+        run: |
+          set -euo pipefail
+          cat > out/durable-r37.py <<'PY'
+          import json,os,pathlib,sqlite3,subprocess,sys,tempfile,multiprocessing,collections
+          o=pathlib.Path('out');ns={}
+          exec((o/'transaction-r36.py').read_text().split('l=Ledger(policy);before=l.snapshot()')[0],ns)
+          Ledger=ns['Ledger'];policy=ns['policy'];digest=ns['digest'];canonical=ns['canonical']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def connect(path):
+              c=sqlite3.connect(path,timeout=10,isolation_level=None)
+              c.execute('PRAGMA busy_timeout=10000')
+              c.execute('PRAGMA synchronous=FULL')
+              need(c.execute('PRAGMA journal_mode').fetchone()[0]=='wal','WAL mode')
+              return c
+          def init(path):
+              c=sqlite3.connect(path,isolation_level=None)
+              need(c.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal','WAL init')
+              c.execute('PRAGMA synchronous=FULL')
+              c.execute('CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, sha TEXT NOT NULL)')
+              c.execute('CREATE TABLE receipts (revision INTEGER PRIMARY KEY, body TEXT NOT NULL, effect_sha TEXT NOT NULL)')
+              s=Ledger(policy).snapshot();c.execute('INSERT INTO state VALUES(1,?,?)',(canonical(s),digest(s)));c.close()
+          def read(c):
+              body,sha=c.execute('SELECT body,sha FROM state WHERE id=1').fetchone()
+              s=json.loads(body);need(digest(s)==sha,'stored snapshot digest')
+              l=Ledger.recover(policy,s,sha);l.inc=s['incarnation']
+              need(l.snapshot()==s,'snapshot round trip')
+              receipts=c.execute('SELECT revision,body,effect_sha FROM receipts ORDER BY revision').fetchall()
+              need([r[0] for r in receipts]==list(range(1,s['revision']+1)),'receipt revisions')
+              if receipts:need(receipts[-1][2]==digest(s['state']),'head effect')
+              return l,receipts
+          def inspect(path):
+              c=connect(path)
+              try:
+                  c.execute('BEGIN')
+                  need(c.execute('PRAGMA quick_check').fetchone()[0]=='ok','SQLite check')
+                  l,r=read(c);return l.snapshot(),r
+              finally:c.close()
+          def prepare(path,req):
+              c=connect(path)
+              try:
+                  c.execute('BEGIN');l,_=read(c);ticket,_=l.prepare(req);return ticket
+              finally:c.close()
+          def apply(path,ticket,fault=None):
+              c=connect(path)
+              try:
+                  c.execute('BEGIN IMMEDIATE')
+                  l,_=read(c);before=l.snapshot()
+                  status,value=l.commit(ticket)
+                  after=l.snapshot()
+                  if status in ('ALLOCATED','RELEASED'):
+                      if fault=='before-write':os._exit(77)
+                      c.execute('UPDATE state SET body=?,sha=? WHERE id=1',(canonical(after),digest(after)))
+                      if fault=='after-state':os._exit(77)
+                      c.execute('INSERT INTO receipts VALUES(?,?,?)',(after['revision'],canonical({'request':ticket['request'],'decision':status,'effect':value}),digest(after['state'])))
+                      if fault=='after-receipt':os._exit(77)
+                      if fault=='rollback':
+                          c.execute('ROLLBACK');return 'ROLLBACK'
+                  else:need(after==before,'noncommit state')
+                  c.execute('COMMIT')
+                  if fault=='after-commit':os._exit(77)
+                  return status
+              except BaseException:
+                  if c.in_transaction:c.execute('ROLLBACK')
+                  raise
+              finally:c.close()
+          def recover(path):
+              c=connect(path)
+              try:
+                  c.execute('BEGIN IMMEDIATE');l,_=read(c);s=l.snapshot()
+                  r=Ledger.recover(policy,s,digest(s));new=r.snapshot()
+                  c.execute('UPDATE state SET body=?,sha=? WHERE id=1',(canonical(new),digest(new)))
+                  c.execute('COMMIT');return new
+              finally:c.close()
+          def contender(path,ticket,barrier,q):
+              barrier.wait(timeout=20)
+              q.put(apply(path,ticket))
+          def main():
+              rows=[];cohorts=[];rollback_checks=0
+              with tempfile.TemporaryDirectory() as d:
+                  root=pathlib.Path(d)
+                  for mode in ('allocate','release'):
+                      for stage in ('before-write','after-state','after-receipt','after-commit'):
+                          for rep in range(2):
+                              db=root/(mode+'-'+stage+'-'+str(rep)+'.db');init(db)
+                              if mode=='release':need(apply(db,prepare(db,['allocate','a',4,2]))=='ALLOCATED','release seed')
+                              req=['allocate','a',4,2] if mode=='allocate' else ['release','a']
+                              base,base_receipts=inspect(db);ticket=prepare(db,req)
+                              target=Ledger.recover(policy,base,digest(base));target.inc=base['incarnation'];expect,_=target.commit(ticket);wanted=target.snapshot()
+                              need(expect in ('ALLOCATED','RELEASED'),'expected effect')
+                              r=subprocess.run([sys.executable,str(pathlib.Path(__file__).resolve()),'--child',str(db),canonical(ticket),stage],timeout=30)
+                              need(r.returncode==77,'abrupt exit')
+                              after,receipts=inspect(db);committed=stage=='after-commit'
+                              need(after==(wanted if committed else base),'crash atomic state')
+                              need(len(receipts)==len(base_receipts)+int(committed),'crash atomic receipt')
+                              restored=recover(db);need(restored['incarnation']==after['incarnation']+1 and restored['state']==after['state'] and restored['revision']==after['revision'],'recovery')
+                              now=inspect(db);need(apply(db,ticket)=='DENY_STALE' and inspect(db)==now,'stale recovery ticket')
+                              retry=apply(db,prepare(db,req))
+                              need(retry==({'allocate':'REPLAY','release':'REPLAY_RELEASE'}[mode] if committed else expect),'lost response replay')
+                              final,fr=inspect(db);need(final['state']==wanted['state'] and final['revision']==wanted['revision'] and len(fr)==wanted['revision'],'retry final state')
+                              rows.append({'operation':mode,'fault':stage,'repeat':rep,'child_exit':r.returncode,'committed_before_recovery':committed,'retry':retry,'final_revision':final['revision'],'receipt_count':len(fr)})
+                  for mode in ('allocate','release'):
+                      db=root/('rollback-'+mode+'.db');init(db)
+                      if mode=='release':need(apply(db,prepare(db,['allocate','a',4,2]))=='ALLOCATED','rollback seed')
+                      req=['allocate','a',4,2] if mode=='allocate' else ['release','a']
+                      before=inspect(db);need(apply(db,prepare(db,req),'rollback')=='ROLLBACK' and inspect(db)==before,'explicit rollback');rollback_checks+=1
+                  ctx=multiprocessing.get_context('spawn')
+                  for rep in range(8):
+                      db=root/('concurrent-'+str(rep)+'.db');init(db)
+                      reqs=[['allocate','c'+str(i),2,1] for i in range(4)]
+                      tickets=[prepare(db,r) for r in reqs];need(len({t['base'] for t in tickets})==1,'same revision')
+                      barrier=ctx.Barrier(4);q=ctx.Queue()
+                      ps=[ctx.Process(target=contender,args=(str(db),t,barrier,q)) for t in tickets]
+                      try:
+                          for p in ps:p.start()
+                          statuses=[q.get(timeout=30) for _ in ps]
+                          for p in ps:p.join(15)
+                          need(all(p.exitcode==0 for p in ps),'contender exit')
+                      finally:
+                          for p in ps:
+                              if p.is_alive():p.terminate();p.join()
+                          q.close();q.join_thread()
+                      need(collections.Counter(statuses)=={'ALLOCATED':1,'DENY_STALE':3},'single commit per base')
+                      first,rr=inspect(db);need(first['revision']==len(rr)==1 and len(first['state']['live'])==1,'winner state')
+                      for req in reqs:
+                          status=apply(db,prepare(db,req));need(status in ('ALLOCATED','REPLAY'),'fresh retry')
+                      final,rr=inspect(db);need(final['revision']==len(rr)==4 and len(final['state']['live'])==4,'contender convergence')
+                      cohorts.append({'repeat':rep,'initial':dict(sorted(collections.Counter(statuses).items())),'final_revision':final['revision'],'receipts':len(rr)})
+              result={'sqlite_version':sqlite3.sqlite_version,'abrupt_exit_cases':rows,'explicit_rollback_checks':rollback_checks,'concurrent_cohorts':cohorts,'worker_contenders':4*len(cohorts),'actual_target_admission':'NOT_APPLICABLE_SYNTHETIC_ONLY','scope':'actual local SQLite process crashes and independent contenders on disposable synthetic policy; no power-loss, distributed, security/authentication or QEMU-effect qualification'}
+              (o/'durable-r37.json').write_text(json.dumps(result,indent=2)+'\n')
+              print(json.dumps({'sqlite_version':result['sqlite_version'],'abrupt_exit_cases':len(rows),'explicit_rollback_checks':rollback_checks,'concurrent_cohorts':len(cohorts),'worker_contenders':result['worker_contenders'],'stale_contender_denials':3*len(cohorts),'crash_before_commit_rollbacks':sum(not r['committed_before_recovery'] for r in rows),'crash_after_commit_replays':sum(r['committed_before_recovery'] for r in rows)}))
+          if __name__=='__main__':
+              if len(sys.argv)>1:
+                  need(sys.argv[1]=='--child' and len(sys.argv)==5,'child invocation')
+                  apply(sys.argv[2],json.loads(sys.argv[3]),sys.argv[4]);raise SystemExit(99)
+              main()
+          PY
+          python3 -O out/durable-r37.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-durable-reference-r37
+          path: out/durable-r37.*
+          retention-days: 7
+          if-no-files-found: error
+  evidence-profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact R36 validator and two retained native profiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out r32 r35
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15849380106 cli.zip 2e57a9f8441c4affc7a6c8e7dc9f9984b4351d2f89dcd308c62074202f033140
+          fetch 15813641053 r32.zip 8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078
+          fetch 15847865206 r35.zip ceaa948de07022f515f8e1410d51ea856a726286c17842d6f942293f4e5a062f
+          unzip -q cli.zip paused_profile.py witness_cli.py -d out
+          unzip -q r32.zip '*.mtree' '*.qmp.json' -d r32
+          unzip -q r35.zip '*.mtree' '*.qmp.json' '*.flatview' '*.qtree' -d r35
+          echo 'e7a911057e82a2482be3fb07501fa94b0bff40758c7337d08fe7b3755bc4998f  out/paused_profile.py' | sha256sum -c
+          echo '774b368f0ac18a6dda644c7de58a09fda3eb8ed3b643a828f44b4cc4d5e009ba  out/witness_cli.py' | sha256sum -c
+      - name: Extract shared strict profile verifier and qualify a second real retained profile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/paused_profile.py');s=p.read_text()
+          edits=[
+          ("def verify(records):","def verify_profile(records,profile):\n    if profile=='paused-arm64-r35-v1':\n        expected=['qmp_capabilities','query-status','human-monitor-command','human-monitor-command','human-monitor-command','query-status','quit']\n        hmp=['info mtree','info mtree -f','info qtree']\n    elif profile=='paused-arm64-mtree-r32-v1':\n        expected=['qmp_capabilities','query-status','human-monitor-command','query-status','quit']\n        hmp=['info mtree']\n    else:raise ValueError('unsupported profile')\n    outputs=[]"),
+          ("len(records)==16","len(records)==2+2*len(expected)"),
+          ("if 2<=i<=4 else","if op=='human-monitor-command' else"),
+          ("if 2<=i<=4:need(m['arguments']=={'command-line':hmp[i-2]},'HMP scope')","if op=='human-monitor-command':need(m['arguments']=={'command-line':hmp[len(outputs)]},'HMP scope')"),
+          ("if i in (0,6):need(r=={},'empty result expected')","if op in ('qmp_capabilities','quit'):need(r=={},'empty result expected')"),
+          ("elif i in (1,5):need(","elif op=='query-status':need(")]
+          t=s
+          for a,b in edits:
+              if t.count(a)!=1:raise ValueError(a)
+              t=t.replace(a,b)
+          t=t.replace('def canonical_mtree(s):',"def verify(records):return verify_profile(records,'paused-arm64-r35-v1')\ndef canonical_mtree(s):",1)
+          pathlib.Path('out/profiles_r37.py').write_text(t)
+          PY
+          cat > out/profile_cli_r37.py <<'PY'
+          import argparse,hashlib,json,pathlib,sys
+          from profiles_r37 import verify_profile,canonical_mtree,canonical_flat
+          from witness_cli import unique,invalid_number,read
+          PROFILES={'paused-arm64-r35-v1':('mtree','flatview','qtree'),'paused-arm64-mtree-r32-v1':('mtree',)}
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def validate(directory,name,profile):
+              if profile not in PROFILES:raise ValueError('unsupported profile')
+              raw=read(directory/(name+'.qmp.json'))
+              q=json.loads(raw,object_pairs_hook=unique,parse_constant=invalid_number)
+              values=verify_profile(q,profile);kinds=PROFILES[profile]
+              if len(values)!=len(kinds):raise ValueError('witness cardinality')
+              hashes={}
+              for kind,value in zip(kinds,values):
+                  b=read(directory/(name+'.'+kind))
+                  if b.decode()!=value:raise ValueError('raw witness mismatch '+kind)
+                  hashes[kind]=sha(b)
+              if 'platform bus' not in values[0]:raise ValueError('profile bus absent')
+              if len(values)==3 and 'platform-bus-device' not in values[2]:raise ValueError('profile device absent')
+              result={'status':'PASS','profile':profile,'name':name,'paired_commands':len(kinds)+4,'transcript_sha256':sha(raw),'raw_sha256':hashes,'canonical_mtree_sha256':sha(canonical_mtree(values[0]).encode()),'canonical_flat_sha256':None,'unobserved':[]}
+              if len(values)==3:result['canonical_flat_sha256']=sha(canonical_flat(values[1]).encode())
+              else:result['unobserved']=['flatview','qtree']
+              return result
+          def main():
+              p=argparse.ArgumentParser(description='Read-only exact paused ARM64 evidence profiles; no runtime connection')
+              p.add_argument('--profile',required=True,choices=sorted(PROFILES))
+              p.add_argument('--directory',required=True,type=pathlib.Path)
+              p.add_argument('--name',required=True,choices=['normal','remap','remap-repeat'])
+              a=p.parse_args()
+              try:r=validate(a.directory,a.name,a.profile);code=0
+              except OSError as e:r={'status':'INPUT_UNAVAILABLE','detail':str(e)};code=3
+              except (ValueError,TypeError,KeyError,IndexError) as e:r={'status':'INVALID_EVIDENCE','detail':str(e)};code=2
+              print(json.dumps(r,sort_keys=True));return code
+          if __name__=='__main__':sys.exit(main())
+          PY
+          cat > out/profile-test-r37.py <<'PY'
+          import json,pathlib,shutil,subprocess,sys,tempfile
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def run(d,n,profile):
+              r=subprocess.run([sys.executable,'-O',str(o/'profile_cli_r37.py'),'--directory',str(d),'--name',n,'--profile',profile],capture_output=True,text=True)
+              return r.returncode,json.loads(r.stdout) if r.stdout else None
+          rows=[]
+          for d,profile,want in [('r32','paused-arm64-mtree-r32-v1',5),('r35','paused-arm64-r35-v1',7)]:
+              for n in ('normal','remap','remap-repeat'):
+                  rc,v=run(d,n,profile);need(rc==0 and v['status']=='PASS' and v['paired_commands']==want,'positive '+d)
+                  if d=='r32':need(v['canonical_flat_sha256'] is None and v['unobserved']==['flatview','qtree'],'do not fabricate witnesses')
+                  else:
+                      old=subprocess.run([sys.executable,'-O',str(o/'witness_cli.py'),'--directory',d,'--name',n,'--profile',profile],capture_output=True,text=True)
+                      need(old.returncode==0,'baseline CLI')
+                      old=json.loads(old.stdout);need(all(v[k]==val for k,val in old.items()),'R36 projection equality')
+                  rows.append({'dataset':d,**v})
+          # Keep R32 and R35 as distinct profile identities; same topology hash is
+          # useful only where actually observed, not proof of unobserved evidence.
+          need(len({r['canonical_mtree_sha256'] for r in rows})==1,'mtree concordance')
+          negatives=[]
+          for d,profile in [('r32','paused-arm64-mtree-r32-v1'),('r35','paused-arm64-r35-v1')]:
+              other='paused-arm64-r35-v1' if d=='r32' else 'paused-arm64-mtree-r32-v1'
+              rc,v=run(d,'normal',other);need(rc==2 and v['status']=='INVALID_EVIDENCE','wrong profile')
+              negatives.append({'dataset':d,'case':'wrong_profile','exit':rc})
+              with tempfile.TemporaryDirectory() as tmp:
+                  t=pathlib.Path(tmp)
+                  for case in ('mutating','duplicate_id','bad_timestamp','raw_change','missing','duplicate_key'):
+                      for f in pathlib.Path(d).glob('normal.*'):
+                          if f.suffix in ('.json','.mtree','.flatview','.qtree'):shutil.copyfile(f,t/f.name)
+                      qp=t/'normal.qmp.json';q=json.loads(qp.read_text())
+                      send=[e['message'] for e in q if e['direction']=='send']
+                      recv=[e['message'] for e in q if e['direction']=='recv' and 'id' in e['message']]
+                      if case=='mutating':send[2]['execute']='cont';qp.write_text(json.dumps(q))
+                      elif case=='duplicate_id':send[1]['id']=send[0]['id'];recv[1]['id']=send[0]['id'];qp.write_text(json.dumps(q))
+                      elif case=='bad_timestamp':next(e['message'] for e in q if 'event' in e['message'])['timestamp']['microseconds']=1000000;qp.write_text(json.dumps(q))
+                      elif case=='raw_change':(t/'normal.mtree').write_text('tampered\n')
+                      elif case=='missing':(t/'normal.mtree').unlink()
+                      elif case=='duplicate_key':qp.write_text(qp.read_text().replace('"direction":','"direction":"recv","direction":',1))
+                      rc,v=run(t,'normal',profile);need(rc==(3 if case=='missing' else 2),'negative '+case)
+                      negatives.append({'dataset':d,'case':case,'exit':rc})
+          result={'validated':rows,'negative_controls':negatives,'new_native_runs':0,'profile_count':2,'scope':'two retained actual paused diagnostic profiles; read-only evidence validator, no connected runtime or generic QMP qualification'}
+          (o/'profiles-r37.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({'profiles':2,'records':len(rows),'paired_commands':sum(r['paired_commands'] for r in rows),'negative_controls':len(negatives),'baseline_full_projection':'UNCHANGED','missing_witnesses':'EXPLICIT'}))
+          PY
+          python3 -m py_compile out/profiles_r37.py out/profile_cli_r37.py
+          python3 out/profile_cli_r37.py --help
+          python3 -O out/profile-test-r37.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-evidence-profiles-r37
+          path: |
+            out/profiles_r37.py
+            out/profile_cli_r37.py
+            out/profile-test-r37.py
+            out/profiles-r37.json
+            out/paused_profile.py
+            out/witness_cli.py
+          retention-days: 7
+          if-no-files-found: error
