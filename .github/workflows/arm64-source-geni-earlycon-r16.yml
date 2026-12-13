@@ -1,0 +1,400 @@
+name: ARM64 source-backed polled GENI and kernel earlycon R16
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-source-geni-earlycon-r16.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-polled-tx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Reconstruct exact public source baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out qemu
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15486582493/zip" -o prior.zip
+          echo 'd46039876afb2246f349c635ea553e726a86934f009481aeba362caf25553f3a  prior.zip' | sha256sum -c
+          unzip -p prior.zip gic-affinity-pdc-spmi-aoss-tsens.patch > out/prior.patch
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/tty/serial/msm_geni_serial_earlycon.c -o out/earlycon-source.c
+          test "$(git hash-object out/earlycon-source.c)" = 3c214fa5738dafb460e68f271519ba1e30f17ff0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev binutils-aarch64-linux-gnu qemu-system-arm
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp qemu/COPYING out/
+          git -C qemu apply --check ../out/prior.patch
+          git -C qemu apply ../out/prior.patch
+      - name: Implement bounded polled UART TX
+        run: |
+          set -euo pipefail
+          cat > out/geni.inc <<'EOF'
+          /* SPDX-License-Identifier: GPL-2.0-or-later
+           * Source-backed diagnostic polled TX subset. No real GENI firmware,
+           * clock, interrupt, DMA, RX, baud-rate, migration or physical fidelity.
+           */
+          #define TYPE_RDTE_GENI_TX "rdte-geni-tx"
+          typedef struct RDTEGeniTX {
+              SysBusDevice parent_obj;
+              MemoryRegion mmio;
+              CharBackend chr;
+              uint32_t regs[0x4000 / 4];
+              uint32_t remaining, status;
+          } RDTEGeniTX;
+          
+          static MemTxResult rdte_geni_bad(hwaddr off, const char *why)
+          {
+              qemu_log_mask(LOG_GUEST_ERROR, "rdte-geni-tx: %s at 0x%" HWADDR_PRIx "\n", why, off);
+              return MEMTX_ERROR;
+          }
+          static bool rdte_geni_config(hwaddr off)
+          {
+              switch (off) {
+              case 0x20: case 0x24: case 0x28: case 0x258:
+              case 0x25c: case 0x260: case 0x264: case 0x268:
+              case 0x26c: case 0x270: case 0x2a4: case 0x614:
+              case 0x80c: return true;
+              default: return false;
+              }
+          }
+          static MemTxResult rdte_geni_read(void *opaque, hwaddr off, uint64_t *val,
+                                            unsigned size, MemTxAttrs attrs)
+          {
+              RDTEGeniTX *s = opaque;
+              if (off == 0x68) { *val = 0x200; return MEMTX_OK; }
+              if (off == 0x610) {
+                  *val = s->status | (s->remaining ? (1U << 30) : 0);
+                  return MEMTX_OK;
+              }
+              if (rdte_geni_config(off)) { *val = s->regs[off/4]; return MEMTX_OK; }
+              return rdte_geni_bad(off, "unsupported read");
+          }
+          static MemTxResult rdte_geni_write(void *opaque, hwaddr off, uint64_t val,
+                                             unsigned size, MemTxAttrs attrs)
+          {
+              RDTEGeniTX *s = opaque;
+              uint32_t v = val;
+              if (off == 0x618) { s->status &= ~v; return MEMTX_OK; }
+              if (off == 0x604 && v == 2) {
+                  s->remaining = 0;
+                  s->status |= 1U << 5;
+                  return MEMTX_OK;
+              }
+              if (off == 0x600) {
+                  if (v != (1U << 27) || s->remaining ||
+                      !s->regs[0x270/4] || s->regs[0x270/4] > 65536 ||
+                      s->regs[0x260/4] != 15 || s->regs[0x264/4] != 0 ||
+                      s->regs[0x268/4] != 8 || (s->regs[0x258/4] & 1)) {
+                      s->status |= 1U << 2;
+                      return rdte_geni_bad(off, "unsupported command or configuration");
+                  }
+                  s->remaining = s->regs[0x270/4];
+                  s->status &= ~1U;
+                  return MEMTX_OK;
+              }
+              if (off == 0x700) {
+                  uint8_t byte = v;
+                  if (!s->remaining || v > 255) {
+                      s->status |= 1U << 29;
+                      return rdte_geni_bad(off, "invalid TX");
+                  }
+                  if (qemu_chr_fe_write(&s->chr, &byte, 1) != 1) {
+                      s->status |= 1U << 3;
+                      return rdte_geni_bad(off, "TX backend unavailable");
+                  }
+                  if (!--s->remaining) { s->status |= 1; }
+                  return MEMTX_OK;
+              }
+              if (rdte_geni_config(off)) { s->regs[off/4] = v; return MEMTX_OK; }
+              return rdte_geni_bad(off, "unsupported write");
+          }
+          static const MemoryRegionOps rdte_geni_ops = {
+              .read_with_attrs = rdte_geni_read, .write_with_attrs = rdte_geni_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static void rdte_geni_reset_enter(Object *obj, ResetType type)
+          {
+              RDTEGeniTX *s = (RDTEGeniTX *)obj;
+              memset(s->regs, 0, sizeof(s->regs));
+              s->remaining = s->status = 0;
+          }
+          static void rdte_geni_init(Object *obj)
+          {
+              RDTEGeniTX *s = (RDTEGeniTX *)obj;
+              memory_region_init_io(&s->mmio, obj, &rdte_geni_ops, s, "rdte-geni-tx", 0x4000);
+              sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+          }
+          static void rdte_geni_finalize(Object *obj)
+          {
+              RDTEGeniTX *s = (RDTEGeniTX *)obj;
+              qemu_chr_fe_deinit(&s->chr, false);
+          }
+          static void rdte_geni_class_init(ObjectClass *oc, void *data)
+          {
+              DEVICE_CLASS(oc)->user_creatable = false;
+              RESETTABLE_CLASS(oc)->phases.enter = rdte_geni_reset_enter;
+          }
+          static const TypeInfo rdte_geni_info = {
+              .name = TYPE_RDTE_GENI_TX, .parent = TYPE_SYS_BUS_DEVICE,
+              .instance_size = sizeof(RDTEGeniTX), .instance_init = rdte_geni_init,
+              .instance_finalize = rdte_geni_finalize, .class_init = rdte_geni_class_init,
+          };
+          static void rdte_geni_register(void) { type_register_static(&rdte_geni_info); }
+          type_init(rdte_geni_register);
+          static void rdte_create_geni_tx(VirtMachineState *vms)
+          {
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_GENI_TX"), "1") != 0) return;
+              if (vms->secure || !tcg_enabled() || !serial_hd(1)) {
+                  error_report("RDTE polled GENI requires nonsecure TCG and separate serial backend");
+                  exit(EXIT_FAILURE);
+              }
+              DeviceState *dev = qdev_new(TYPE_RDTE_GENI_TX);
+              RDTEGeniTX *s = (RDTEGeniTX *)dev;
+              object_property_add_child(OBJECT(vms), "rdte-geni-tx", OBJECT(dev));
+              qemu_chr_fe_init(&s->chr, serial_hd(1), &error_fatal);
+              sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+              /* Explicit diagnostic overlay on generic virt's flash aperture;
+               * never use as a flash/ROM or full board profile. */
+              sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, 0x998000, 1);
+          }
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('qemu/hw/arm/virt.c');s=p.read_text()
+          a='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          assert s.count(a)==1
+          s=s.replace(a,Path('out/geni.inc').read_text()+'\n'+a)
+          a='#include "hw/char/pl011.h"'
+          assert s.count(a)==1
+          s=s.replace(a,a+'\n#include "chardev/char-fe.h"')
+          a='    create_uart(vms, VIRT_UART, sysmem, serial_hd(0));'
+          assert s.count(a)==1
+          s=s.replace(a,a+'\n    rdte_create_geni_tx(vms);')
+          p.write_text(s)
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c > out/geni.patch
+      - name: Build QEMU
+        run: |
+          set -euo pipefail
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Assemble original guest and run native positive and negative controls
+        run: |
+          set -euo pipefail
+          cat > out/tx.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          .text
+          .global _start
+          _start:
+            ldr x19,=0x40400000
+            ldr x20,=0x998000
+            ldr w0,[x20,#0x68]
+            str w0,[x19,#8]
+            cmp w0,#0x200
+            b.ne bad
+            mov w0,#15
+            str w0,[x20,#0x260]
+            str wzr,[x20,#0x264]
+            mov w0,#8
+            str w0,[x20,#0x268]
+            mov w0,#5
+            str w0,[x20,#0x270]
+            mov w0,#0x8000000
+            str w0,[x20,#0x600]
+            adr x21,message
+            mov w22,#5
+          loop:
+            ldr w0,[x20,#0x610]
+            tbz w0,#30,bad
+            ldrb w0,[x21],#1
+            str w0,[x20,#0x700]
+            mov w0,#0x40000000
+            str w0,[x20,#0x618]
+            subs w22,w22,#1
+            b.ne loop
+            ldr w0,[x20,#0x610]
+            str w0,[x19,#12]
+            tbz w0,#0,bad
+            mov w0,#1
+            str w0,[x20,#0x618]
+            ldr w0,[x20,#0x610]
+            str w0,[x19,#16]
+            cbnz w0,bad
+            ldr x0,=0x47454e4954584f4b
+            b done
+          bad:
+            ldr x0,=0x42414447454e4931
+          done:
+            str x0,[x19]
+            b .
+          message:
+            .ascii "GENI\n"
+          
+          EOF
+          aarch64-linux-gnu-as out/tx.S -o out/tx.o
+          aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/tx.o -o out/tx.elf
+          sha256sum out/tx.elf > out/tx.sha256
+          cat > out/probe.py <<'PY'
+          import json,os,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out')
+          q=str((o/'qemu-system-aarch64').resolve())
+          rows=[]
+          for name,enabled in [('tx',True),('tx-repeat',True),('no-model',False)]:
+              env=os.environ.copy()
+              if enabled: env['RDTE_EUREKA_GENI_TX']='1'
+              else: env.pop('RDTE_EUREKA_GENI_TX',None)
+              sock=pathlib.Path(name+'.sock')
+              output=o/(name+'.uart')
+              dest=(o/(name+'.bin')).resolve()
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-cpu','cortex-a76','-accel','tcg','-smp','1','-m','512','-display','none','-monitor','none','-serial','null','-serial','file:'+str(output),'-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/tx.elf,cpu-num=0','-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              events=[]; row={'name':name,'enabled':enabled,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if p.poll() is not None: raise RuntimeError('startup exit '+str(p.returncode))
+                          if sock.exists(): break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw: raise EOFError('QMP disconnected')
+                              v=json.loads(raw);events.append({'direction':'recv','message':v});return v
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          for _ in range(10):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40400000,'size':24,'filename':str(dest)})
+                              magic,proto,status,cleared=struct.unpack_from('<QIII',dest.read_bytes())
+                              if magic in (0x47454e4954584f4b,0x42414447454e4931):break
+                          row.update(magic=magic,protocol=proto,status=status,cleared=cleared)
+                          cmd('quit')
+                      row['exit']=p.wait(timeout=5)
+                  except Exception as e:
+                      row['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              data=output.read_bytes() if output.exists() else b''
+              row['output_hex']=data.hex()
+              row['pass']=row.get('exit')==0 and (row.get('magic')==0x47454e4954584f4b and row.get('protocol')==0x200 and row.get('status')==1 and row.get('cleared')==0 and data==b'GENI\n' if enabled else row.get('magic')==0x42414447454e4931 and data==b'')
+              rows.append(row);print(json.dumps(row),flush=True)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+          (o/'tx-results.json').write_text(json.dumps({'cases':rows,'scope':'Original bare-metal fixture; real bytes at independent host character sink. Polled TX only, no vendor kernel bind, IRQ, DMA, real firmware or stock boot.'},indent=2)+'\n')
+          assert all(r['pass'] for r in rows),rows
+          
+          PY
+          python3 -m py_compile out/probe.py
+          python3 out/probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-geni-polled-tx-r16
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+  kernel-earlycon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Reproduce pinned source and enable vendor earlycon only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15489812123/zip" -o prior.zip
+          echo '1c0f8e5b32aaaa15360e6a5dd4716cd41099331430325628dafa69e7f508ce9a  prior.zip' | sha256sum -c
+          unzip -q prior.zip kernel.config compat.patch -d out
+          mv out/kernel.config out/baseline.config
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          cp out/baseline.config upstream/.config
+          upstream/scripts/config --file upstream/.config -e SERIAL_MSM_GENI_EARLY_CONSOLE
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cp upstream/.config out/kernel.config
+          grep -Fx CONFIG_SERIAL_MSM_GENI_EARLY_CONSOLE=y out/kernel.config
+          grep -Fx CONFIG_QCOM_PDC=y out/kernel.config
+          python3 - <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          def parse(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1]]='n'
+              return d
+          a,b=map(parse,[o/'baseline.config',o/'kernel.config'])
+          diff=[{'key':k,'before':a.get(k),'after':b.get(k)} for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)]
+          (o/'config-difference.json').write_text(json.dumps(diff,indent=2)+'\n')
+          assert any(x['key']=='CONFIG_SERIAL_MSM_GENI_EARLY_CONSOLE' and x['after']=='y' for x in diff),diff
+          print(diff)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-geni-earlycon-config-r16
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build exact diagnostic Image with vendor earlycon
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cp upstream/arch/arm64/boot/Image out/kernel
+          cp upstream/System.map out/
+          sha256sum out/kernel > out/kernel.sha256
+          grep -E ' (msm_geni_serial_earlycon_setup|msm_geni_serial_early_console_write)$' out/System.map | tee out/earlycon-symbols.txt
+          test -s out/earlycon-symbols.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-geni-earlycon-image-r16
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
