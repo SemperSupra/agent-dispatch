@@ -96,7 +96,9 @@ jobs:
           assert d['verdict'] == 'EXECUTED_PASSED'
           assert d['target_entry_tb_events'] >= 1
           for name, key in [('qemu-executed-tbs.log','qemu_raw_trace_sha256'),
-                            ('ghidra-export.json','ghidra_export_sha256')]:
+                            ('ghidra-export.json','ghidra_export_sha256'),
+                            ('synthetic-arm64.elf','elf_sha256'),
+                            ('nm.txt','nm_original_sha256')]:
               assert hashlib.sha256((p/name).read_bytes()).hexdigest() == d[key]
           assert (p/'guest-stdout.txt').read_text().strip() == 'VPGH1:RUN:PASS'
           print('VP-GH1 SECOND PROCESS RAW-RECEIPT HASH CHECK:PASS')
