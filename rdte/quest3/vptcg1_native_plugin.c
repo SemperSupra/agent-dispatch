@@ -23,7 +23,13 @@ static uint64_t per_vcpu_tbs[4];
 static void tb_exec(unsigned int cpu, void *arg)
 {
     (void)arg;
-    __atomic_fetch_add(&executed_tbs, 1, __ATOMIC_RELAXED);
+    uint64_t count = __atomic_add_fetch(&executed_tbs, 1, __ATOMIC_RELAXED);
+    if (count == 1 || count == UINT64_C(100000)) {
+        fprintf(stderr, "VP_TCG1_TB_EXEC:{\"executed_tbs\":%" PRIu64
+                ",\"translated_tbs\":%" PRIu64 "}\n",
+                count, __atomic_load_n(&translated_tbs, __ATOMIC_RELAXED));
+        fflush(stderr);
+    }
     if (cpu < 4) {
         __atomic_fetch_add(&per_vcpu_tbs[cpu], 1, __ATOMIC_RELAXED);
     }
@@ -34,9 +40,17 @@ static void selected_insn_exec(unsigned int cpu, void *arg)
     (void)cpu;
     uint64_t pc = (uint64_t)(uintptr_t)arg;
     if (pc == UINT64_C(0x40000000)) {
-        __atomic_fetch_add(&executed_initial_pc, 1, __ATOMIC_RELAXED);
+        uint64_t prior = __atomic_fetch_add(&executed_initial_pc, 1, __ATOMIC_RELAXED);
+        if (prior == 0) {
+            fprintf(stderr, "VP_TCG1_PC_EXEC:0x40000000\n");
+            fflush(stderr);
+        }
     } else if (pc == UINT64_C(0x40000004)) {
-        __atomic_fetch_add(&executed_following_pc, 1, __ATOMIC_RELAXED);
+        uint64_t prior = __atomic_fetch_add(&executed_following_pc, 1, __ATOMIC_RELAXED);
+        if (prior == 0) {
+            fprintf(stderr, "VP_TCG1_PC_EXEC:0x40000004\n");
+            fflush(stderr);
+        }
     }
 }
 
@@ -79,7 +93,8 @@ static void vp_plugin_atexit(qemu_plugin_id_t id, void *userdata)
         __atomic_load_n(&per_vcpu_tbs[0], __ATOMIC_RELAXED),
         __atomic_load_n(&per_vcpu_tbs[1], __ATOMIC_RELAXED));
     if (n > 0 && (size_t)n < sizeof(line)) {
-        qemu_plugin_outs(line);
+        fprintf(stderr, "%s", line);
+        fflush(stderr);
     }
 }
 
@@ -90,6 +105,9 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
     if (!info || !info->system_emulation) {
         return -1;
     }
+    fprintf(stderr, "VP_TCG1_PLUGIN_INSTALL:PASS arch=%s vcpus=%d\n",
+            info->target_name ? info->target_name : "unknown", info->system.smp_vcpus);
+    fflush(stderr);
     qemu_plugin_register_vcpu_tb_trans_cb(id, tb_trans);
     qemu_plugin_register_atexit_cb(id, vp_plugin_atexit, NULL);
     return 0;
