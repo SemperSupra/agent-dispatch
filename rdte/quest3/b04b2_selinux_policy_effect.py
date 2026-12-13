@@ -26,6 +26,14 @@ DONORS = {
     "policycap_names.h": "security/selinux/include/policycap_names.h",
     "policycap.h": "security/selinux/include/policycap.h",
 }
+DONOR_SHA256 = {
+    "scripts/selinux/mdp/mdp.c": "a1715c7ecb5eb9bf3150adad03521d2d4039243f80bb03c751a985a8cd5c4274",
+    "security/selinux/include/classmap.h": "e150546ef575faea24f4c3f97e611e5e4ebb8ba954de8b281aa6b955e32991f5",
+    "security/selinux/include/initial_sid_to_string.h": "162ef7ffa773cd3cfbba9e11503aecb6242dd4284744087b686bd5e5f8ba3f25",
+    "security/selinux/include/policycap_names.h": "8190c0ea91d1337980d2965e7ef97a63353be2e9ad559b2337d37ba58d173461",
+    "security/selinux/include/policycap.h": "6ad014832d0f54052ca6d48e3e5dba184f00058f5622649301a13117234dd71d",
+}
+# These are source-exact GPL donors retained in this public fixture branch.
 KERNEL_URL = "https://deb.debian.org/debian/dists/trixie/main/installer-arm64/current/images/netboot/debian-installer/arm64/linux"
 KERNEL_SHA = "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65"
 MARKERS = (
@@ -190,8 +198,17 @@ def generate_policy(root):
     src.mkdir(exist_ok=True)
     donor_hashes = {}
     for filename, relative in DONORS.items():
+        # Deterministic local public donor; never re-fetch rate-limited GitHub
+        # on R0. Original source contents + SPDX preserved in the same commit.
+        donor = pathlib.Path(__file__).parent / "upstream" / "linux-v6.12" / filename
+        if not donor.is_file():
+            raise RuntimeError("pinned public upstream donor not staged: " + filename)
         dest = src / filename
-        donor_hashes[relative] = exact_download(UPSTREAM + relative, dest)
+        dest.write_bytes(donor.read_bytes())
+        observed = digest(dest)
+        if observed != DONOR_SHA256[relative]:
+            raise RuntimeError("pinned public donor SHA256 mismatch: " + relative)
+        donor_hashes[relative] = observed
     inc = src / "linux"
     inc.mkdir(exist_ok=True)
     # This is an explicit tiny synthetic Kconfig projection, never a target config.
