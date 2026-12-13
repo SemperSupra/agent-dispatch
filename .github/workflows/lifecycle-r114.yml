@@ -1,0 +1,178 @@
+name: Bounded stock lifecycle and entry continuation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lifecycle-r114.yml'
+      - 'qualification/lifecycle_r114/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lifecycle-r114-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d78e128ddffad66207847c78dd162833f75b63bc
+          path: r110
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 70b0797fb8177df0b667d43f7a8a83132d43ade1
+          path: r111
+          persist-credentials: false
+      - name: Run independent emulator controls and verify exact adapter transformation
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=qualification/lifecycle_r114
+          test "$(git hash-object "$p/null_lifecycle.py")" = eeeeb94c6f073ce3a4b1122e6f756c7c3d881864
+          test "$(git hash-object "$p/arm_continuation.py")" = 0a1c6950317d99356c3655e9bde240dfd928bcd0
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C r110 rev-parse HEAD)" = d78e128ddffad66207847c78dd162833f75b63bc
+          test "$(git -C r111 rev-parse HEAD)" = 70b0797fb8177df0b667d43f7a8a83132d43ade1
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: unicorn==2.1.4
+          "$RUNNER_TEMP/venv/bin/python" "$p/null_lifecycle.py" selftest
+          d=harness/qualification/federated_mesh_census
+          python3 r110/qualification/debug_observer_r110/debug_r110.py augment "$d"
+          python3 r111/qualification/native_path_r111/native_path_r111.py augment "$d"
+          python3 "$p/arm_continuation.py" augment "$d/guest_debug_script.py"
+          python3 -m py_compile "$d/guest_debug_script.py"
+          set +e
+          python3 "$p/arm_continuation.py" augment "$d/guest_debug_script.py" > "$RUNNER_TEMP/repeat.txt" 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 1
+          grep -q 'source pin mismatch' "$RUNNER_TEMP/repeat.txt"
+  null-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ['7590','3000']
+    env:
+      DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install public tools and pinned emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: unicorn==2.1.4
+      - name: Verify source pins and execute bounded original null lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/lifecycle_r114/null_lifecycle.py
+          test "$(git hash-object "$p")" = eeeeb94c6f073ce3a4b1122e6f756c7c3d881864
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          "$RUNNER_TEMP/venv/bin/python" "$p" selftest
+          mkdir -p "$RUNNER_TEMP/lifecycle-facts"
+          PYTHONPATH="$PWD/harness/qualification/federated_mesh_census" "$RUNNER_TEMP/venv/bin/python" "$p" "$DEVICE" "$RUNNER_TEMP/lifecycle-facts/receipt.json" "$PWD/donor"
+          sha256sum "$RUNNER_TEMP/lifecycle-facts/receipt.json"
+      - name: Retain derived fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: null-lifecycle-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/lifecycle-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  arm-entry-continuation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d78e128ddffad66207847c78dd162833f75b63bc
+          path: r110
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 70b0797fb8177df0b667d43f7a8a83132d43ade1
+          path: r111
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install public QEMU and debugger tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static iproute2 strace llvm gdb-multiarch
+      - name: Pin and adapt existing isolated observer
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/lifecycle_r114/arm_continuation.py
+          d=harness/qualification/federated_mesh_census
+          test "$(git hash-object "$p")" = 0a1c6950317d99356c3655e9bde240dfd928bcd0
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C r110 rev-parse HEAD)" = d78e128ddffad66207847c78dd162833f75b63bc
+          test "$(git -C r111 rev-parse HEAD)" = 70b0797fb8177df0b667d43f7a8a83132d43ade1
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          python3 r110/qualification/debug_observer_r110/debug_r110.py augment "$d"
+          python3 r111/qualification/native_path_r111/native_path_r111.py augment "$d"
+          python3 "$p" augment "$d/guest_debug_script.py"
+      - name: Execute stock ARM entry observation in isolated namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/arm-facts"
+          python3 harness/qualification/federated_mesh_census/debug_startup.py 3000 "$RUNNER_TEMP/arm-facts/receipt.json" "$PWD/donor"
+          python3 qualification/lifecycle_r114/arm_continuation.py validate "$RUNNER_TEMP/arm-facts/receipt.json"
+          sha256sum "$RUNNER_TEMP/arm-facts/receipt.json"
+      - name: Retain derived fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arm-entry-continuation-facts
+          path: ${{ runner.temp }}/arm-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
