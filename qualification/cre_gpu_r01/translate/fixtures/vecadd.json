@@ -1,0 +1,1 @@
+{"schema":"cre.gpu.semantic-request/1","profile":"virtual-nvidia-maxwell","operation":"vecadd.u32","a":[0,1,4294967295,77],"b":[0,2,2,99]}
