@@ -1,0 +1,236 @@
+name: ARM64 command database sensing and resource provenance R31
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-cmd-db-provenance-r31.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-sensing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - factor: gcc
+            artifact: 15792635130
+            archive_sha: 1f156e3bd74315a207cbc7f41db991a756431d9785e88b71d37ec3ee98a4bef4
+            image_sha: 8a6e7dae92e9fc9cab222251f3cfbda4cc8ea8f3a57dd3fea468e1ea3d126b56
+          - factor: icc
+            artifact: 15800370277
+            archive_sha: 605496d957847b587b0be687cf3f79fbf89aab994aefe44b80a45a6b17263627
+            image_sha: a9f60f601b4a367eb4d36e30782213dc1caa2e2c25c63a651abb41ae294db7a4
+    steps:
+      - name: Materialize exact public synthetic emulator and existing kernels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          ARCHIVE_SHA: ${{ matrix.archive_sha }}
+          IMAGE_SHA: ${{ matrix.image_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15790127220 emu.zip
+          fetch 15570267106 vendor.zip
+          fetch 15800370277 observer.zip
+          fetch "$ARTIFACT" candidate.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          echo '605496d957847b587b0be687cf3f79fbf89aab994aefe44b80a45a6b17263627  observer.zip' | sha256sum -c
+          echo "$ARCHIVE_SHA  candidate.zip" | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          unzip -q observer.zip composed.dtb console-only.dtb no-uart.dtb vendor-probe.py probe-initramfs.cpio.gz -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -p candidate.zip candidate.kernel > out/candidate.kernel
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo "$IMAGE_SHA  out/candidate.kernel" | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo 'cbc27f438427727cc98b6c569bba50444880cbe298aa780a7f6f95fe410857dd  out/console-only.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          echo '56bd763f7521e22c7b0cdc862534d76a0e0d66cb5cae57fe7eef01334712b2ca  out/probe-initramfs.cpio.gz' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Add read-only bounded preboot and post-shutdown memory sensing
+        run: |
+          set -euo pipefail
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          o=pathlib.Path('out');p=o/'vendor-probe.py';s=p.read_text();ns={}
+          exec(s.split('base=parse(')[0],ns)
+          for dt in ('composed','console-only','no-uart'):
+              n=ns['parse'](o/(dt+'.dtb'))
+              d=n['/reserved-memory/aop_cmd_db_region@81c60000']
+              assert ns['cells'](n['/reserved-memory']['#address-cells'])==[2]
+              assert ns['cells'](n['/reserved-memory']['#size-cells'])==[2]
+              assert ns['cells'](d['reg'])==[0,0x81c60000,0,0x20000]
+              assert d['compatible']==b'qcom,cmd-db\0' and d['no-map']==b''
+          edits=[
+            ("def cmd(op):","def cmd(op,arguments=None):"),
+            ("ident='q'+str(len(events));v={'execute':op,'id':ident}\n                    events.append", "ident='q'+str(len(events));v={'execute':op,'id':ident}\n                    if arguments is not None:v['arguments']=arguments\n                    events.append"),
+            ("cmd('qmp_capabilities');assert not cmd('query-status')['running'];cmd('cont')",
+             "cmd('qmp_capabilities');assert not cmd('query-status')['running']\n                cmd('pmemsave',{'val':0x81c60000,'size':0x20000,'filename':str((o/(name+'.cmd-db-before.bin')).resolve())})\n                cmd('cont')"),
+            ("                cmd('quit')","                assert not cmd('query-status')['running']\n                cmd('pmemsave',{'val':0x81c60000,'size':0x20000,'filename':str((o/(name+'.cmd-db-after.bin')).resolve())})\n                cmd('quit')")
+          ]
+          t=s
+          for a,b in edits:
+              assert t.count(a)==1,a
+              t=t.replace(a,b)
+          back=t
+          for a,b in reversed(edits):
+              assert back.count(b)==1,b
+              back=back.replace(b,a)
+          assert back==s
+          p.write_text(t)
+          (o/'sensing-source.json').write_text(json.dumps({'base':hashlib.sha256(s.encode()).hexdigest(),'candidate':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True,'scope':'QMP pmemsave only, exact bounded synthetic reserved-memory aperture; no memory writes'},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/vendor-probe.py
+      - name: Execute native boot differential and classify actual database evidence
+        env:
+          FACTOR: ${{ matrix.factor }}
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          cat > out/qualify.py <<'PY'
+          import hashlib,json,os,pathlib,re,struct
+          o=pathlib.Path('out')
+          def need(v,msg):
+              if not v:raise ValueError(msg)
+          def inspect(b):
+              need(len(b)==0x20000,'wrong aperture')
+              return {'sha256':hashlib.sha256(b).hexdigest(),'version_word':struct.unpack_from('<I',b)[0],'magic_hex':b[4:8].hex(),'magic_matches':b[4:8]==bytes.fromhex('db30030c'),'nonzero_bytes':sum(x!=0 for x in b),'all_zero':not any(b),'header_sha256':hashlib.sha256(b[:144]).hexdigest()}
+          cases=json.loads((o/'vendor-probe-results.json').read_text())['cases'];rows=[]
+          need([c['name'] for c in cases]==['baseline','candidate','candidate-repeat'],'wrong case identities')
+          for c in cases:
+              n=c['name'];need(c['boot_pass'] and c['guest_shutdown'] and c['ready'] and c['direct_pl011'] and not c['panic'],'boot evidence missing '+n)
+              ev=json.loads((o/(n+'.qmp.json')).read_text())
+              send=[e['message'] for e in ev if e['direction']=='send']
+              recv=[e['message'] for e in ev if e['direction']=='recv' and 'id' in e['message']]
+              need([x['id'] for x in send]==[x['id'] for x in recv] and all('return' in x for x in recv),'QMP pairing')
+              need(len({x['id'] for x in send})==len(send),'duplicate IDs')
+              snaps=[(i,x) for i,x in enumerate(send) if x['execute']=='pmemsave']
+              need(len(snaps)==2,'snapshot count')
+              for (_,x),stage in zip(snaps,('before','after')):
+                  args=x['arguments']
+                  need(args['val']==0x81c60000 and args['size']==0x20000 and pathlib.Path(args['filename']).name==n+'.cmd-db-'+stage+'.bin','snapshot scope')
+              need(snaps[0][0]<next(i for i,x in enumerate(send) if x['execute']=='cont')<snaps[1][0]<len(send)-1,'snapshot order')
+              need({x['execute'] for x in send}<={'qmp_capabilities','query-status','cont','stop','pmemsave','quit'},'unexpected actuator')
+              need(any(e['message'].get('event')=='SHUTDOWN' and e['message'].get('data',{}).get('reason')=='guest-shutdown' for e in ev),'no guest shutdown')
+              a=(o/(n+'.cmd-db-before.bin')).read_bytes();b=(o/(n+'.cmd-db-after.bin')).read_bytes()
+              pre,post=inspect(a),inspect(b)
+              logs=(o/(n+'.pl011')).read_text(errors='replace')+'\n'+(o/(n+'.geni')).read_text(errors='replace')
+              need('RDTE_R12_INIT_READY' in (o/(n+'.pl011')).read_text(errors='replace'),'no raw READY')
+              errors=sorted(set(re.findall(r'[^\r\n]*Invalid Command DB Magic[^\r\n]*',logs)))
+              deferred=sorted(set(re.findall(r'RDTE_R24_DEFER ((?:17a00000|af20000|15720000)\.rsc)\b',logs)))
+              if n!='baseline':
+                  need(len(errors)>=1 and len(deferred)==3,'prior runtime frontier not reproduced')
+              row={'case':n,'factor':os.environ['FACTOR'],'before':pre,'after':post,'byte_identical_at_endpoints':a==b,'qmp_pairs':len(send),'invalid_magic_messages':errors,'deferred_rsc':deferred,'classification':'ZERO_APERTURE_AT_BOTH_ENDPOINTS' if pre['all_zero'] and post['all_zero'] else 'NONZERO_OR_CHANGED_NEEDS_PROVENANCE'}
+              rows.append(row);print(json.dumps(row),flush=True)
+          (o/'cmd-db-sensing.json').write_text(json.dumps({'cases':rows,'scope':'read-only synthetic preboot and post-shutdown observations, not proof of all intermediate states or authentic DB contents'},indent=2)+'\n')
+          PY
+          python3 -O out/qualify.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-cmd-db-sensing-${{ matrix.factor }}-r31
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+            !out/candidate.kernel
+          retention-days: 7
+          if-no-files-found: error
+  source-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Pin public source and original compiled tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15800370277/zip" -o observer.zip
+          echo '605496d957847b587b0be687cf3f79fbf89aab994aefe44b80a45a6b17263627  observer.zip' | sha256sum -c
+          unzip -q observer.zip composed.dtb vendor-probe.py -d out
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          src=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          for item in drivers/clk/qcom/clk-rpmh.c drivers/interconnect/qcom/anorak.c drivers/soc/qcom/cmd-db.c include/soc/qcom/cmd-db.h; do
+            curl -fLsS --retry 2 "$src/$item" -o "out/$(basename "$item")"
+          done
+          test "$(git hash-object out/clk-rpmh.c)" = d37c96805ad61310465e04207884b4c5755a4f64
+          test "$(git hash-object out/anorak.c)" = f95b259eac2ebdf0aa11dad9386ea163129bb07e
+          test "$(git hash-object out/cmd-db.c)" = 56357c1d10b6a439b10aaa9d7fdfb8df600fed3f
+          test "$(git hash-object out/cmd-db.h)" = 4340ace78e0c0a30019a620514561a3e057bc22a
+      - name: Enumerate source-backed resource identifiers without inventing addresses
+        run: |
+          set -euo pipefail
+          cat > out/resource-census.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb')
+          def need(v,msg):
+              if not v:raise ValueError(msg)
+          def strings(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          def enabled(p):
+              while p:
+                  if dt.get(p,{}).get('status',b'okay\0') not in (b'okay\0',b'ok\0'):return False
+                  p=p.rsplit('/',1)[0]
+              return True
+          def lookup_one(pat,s):
+              r=re.findall(pat,s,re.S);need(len(r)==1,pat);return r[0]
+          c=(o/'clk-rpmh.c').read_text()
+          clk=lookup_one(r'static struct clk_hw \*anorak_rpmh_clocks\[\] = \{(.*?)\n\};',c)
+          macro={}
+          for kind,args in re.findall(r'^\s*DEFINE_CLK_RPMH_(ARC|VRM_OPT|VRM|BCM)\(([^;\n]+)\);',c,re.M):
+              parts=[x.strip() for x in args.split(',')]
+              key=parts[0]+'_'+parts[1];resource=next((x.strip('"') for x in parts if x.startswith('"')),None)
+              need(resource is not None and key not in macro,'duplicate or malformed clock definition')
+              macro[key]=(resource,kind)
+              if kind!='BCM':macro[parts[0]+'_'+parts[2]]=(resource,kind)
+          clocks=[]
+          for idx,sym in re.findall(r'\[(RPMH_\w+)\]\s*=\s*&(\w+)\.hw',clk):
+              resource,kind=macro[sym]
+              clocks.append({'index':idx,'source_symbol':sym,'resource':resource,'kind':kind})
+          need(len(clocks)==11 and len({x['resource'] for x in clocks})==6,'unexpected Anorak clock census')
+          regs=[]
+          for p,d in sorted(dt.items()):
+              if 'qcom,resource-name' in d and '/rsc@' in p:
+                  resource,=strings(d['qcom,resource-name'])
+                  regs.append({'node':p,'resource':resource,'compatible':strings(d.get('compatible',b'')),'enabled':enabled(p)})
+          need({'cx.lvl','mx.lvl'}<={r['resource'] for r in regs if r['enabled']},'GCC ARC supplies missing')
+          a=(o/'anorak.c').read_text()
+          bcms={sym:lookup_one(r'\.name\s*=\s*"([^"]+)"',body) for sym,body in re.findall(r'static struct qcom_icc_bcm (bcm_\w+)\s*=\s*\{(.*?)\n\};',a,re.S)}
+          arrays={sym:re.findall(r'&(bcm_\w+)',body) for sym,body in re.findall(r'static struct qcom_icc_bcm \*(\w+)\[\]\s*=\s*\{(.*?)\};',a,re.S)}
+          descs={sym:lookup_one(r'\.bcms\s*=\s*(\w+)',body) for sym,body in re.findall(r'static struct qcom_icc_desc (anorak_\w+)\s*=\s*\{(.*?)\n\};',a,re.S)}
+          matches=dict(re.findall(r'\.compatible\s*=\s*"(qcom,anorak-[^"]+)",\s*\.data\s*=\s*&(anorak_\w+)',a))
+          icc=[]
+          for p,d in sorted(dt.items()):
+              names=[x for x in strings(d.get('compatible',b'')) if x in matches]
+              if not names:continue
+              need(len(names)==1,'ambiguous ICC compatible')
+              desc=matches[names[0]];symbols=arrays[descs[desc]]
+              icc.append({'node':p,'compatible':names[0],'descriptor':desc,'enabled':enabled(p),'resources':[{'symbol':s,'resource':bcms[s]} for s in symbols]})
+          need(len(icc)==11,'unexpected ICC DT matches')
+          active={'clock':sorted({x['resource'] for x in clocks}),'regulator':sorted({x['resource'] for x in regs if x['enabled']}),'interconnect':sorted({v['resource'] for x in icc if x['enabled'] for v in x['resources']})}
+          resources=sorted(set().union(*map(set,active.values())))
+          result={'clocks':clocks,'regulators':regs,'interconnect':icc,'active_resource_names_by_consumer':active,'unique_requested_names':resources,'count':len(resources),'resource_address_and_auxiliary_data':'UNRESOLVED — no authentic database bytes','scope':'source and DT demand only, not runtime lookup success or a synthesized database'}
+          (o/'resource-census.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({'clock_entries':len(clocks),'regulator_nodes':len(regs),'icc_nodes':len(icc),'unique_resource_names':len(resources),'counts_by_consumer':{k:len(v) for k,v in active.items()}},sort_keys=True))
+          PY
+          python3 out/resource-census.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-cmd-db-source-census-r31
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
