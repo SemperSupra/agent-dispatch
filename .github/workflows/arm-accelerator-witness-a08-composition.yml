@@ -1,0 +1,398 @@
+name: ARM accelerator witness A08 composition
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a08-composition.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Execute generic ARM shared-RAM guests and host notification gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libfdt1 libpixman-1-0 libglib2.0-0t64 unzip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15790127220/zip" -o arm.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  arm.zip' | sha256sum -c
+          unzip -p arm.zip qemu-system-aarch64 > arm-cre
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  arm-cre' | sha256sum -c
+          chmod 755 arm-cre
+          ./arm-cre --version > out/version.txt
+          cat > out/composition.py <<'PY'
+          import contextlib, errno, json, os, pathlib, select, socket, struct, subprocess, sys, tempfile, time
+          OUT=pathlib.Path('out').resolve(); EXE=pathlib.Path('arm-cre').resolve()
+          BASE=0x40200000; GUARD=[0x5a5a5a5a]*4
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          def compile_guest(name,addr,asm):
+              src=OUT/(name+'.s'); obj=OUT/(name+'.o'); elf=OUT/(name+'.elf')
+              src.write_text('.text\n.global _start\n_start:\n'+asm+'\n')
+              subprocess.run(['clang-18','--target=aarch64-linux-gnu','-c',str(src),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-e','_start',f'-Ttext={addr:#x}','-o',str(elf),str(obj)],check=True)
+              with (OUT/(name+'.disasm')).open('w') as f: subprocess.run(['llvm-objdump-18','-d',str(elf)],stdout=f,check=True)
+              return elf
+          def producer(g,s,a,b):
+              return f"""
+              ldr x20, ={BASE}
+              mov w0, #{g}
+              mov w1, #{s}
+              ldr w2, ={a}
+              ldr w3, ={b}
+              stp w0,w1,[x20,#4]
+              stp w2,w3,[x20,#12]
+              dmb sy
+              mov w0,#1
+              str w0,[x20]
+          wait_ack:
+              ldr w0,[x20,#20]
+              cbz w0,wait_ack
+              dmb sy
+              ldr w1,[x20,#28]
+              ldr w2,[x20,#24]
+              stp w1,w2,[x20,#40]
+              dmb sy
+              mov w0,#1
+              str w0,[x20,#36]
+          finished:
+              b finished
+          """
+          def consumer(g,last):
+              return f"""
+              ldr x20, ={BASE}
+          wait_request:
+              ldr w0,[x20]
+              cbz w0,wait_request
+              dmb sy
+              ldp w0,w1,[x20,#4]
+              cmp w0,#{g}
+              b.ne reject
+              cmp w1,#{last}
+              b.ls reject
+              ldp w2,w3,[x20,#12]
+              add w4,w2,w3
+              mov w5,#1
+              stp w5,w4,[x20,#24]
+              str w5,[x20,#32]
+              b reply
+          reject:
+              stp wzr,wzr,[x20,#24]
+              str wzr,[x20,#32]
+          reply:
+              dmb sy
+              mov w0,#1
+              str w0,[x20,#20]
+          finished:
+              b finished
+          """
+          @contextlib.contextmanager
+          def vm(td,name,file,share,elf):
+              qp=td/(name+'.qmp'); tp=td/(name+'.qtest')
+              with (OUT/(name+'.stderr')).open('w') as err:
+                  p=subprocess.Popen([str(EXE),'-machine','virt,memory-backend=mem','-object',f'memory-backend-file,id=mem,size=64M,mem-path={file},share={share}','-m','64M','-cpu','cortex-a57','-smp','1','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-device',f'loader,file={elf},cpu-num=0','-qmp',f'unix:{qp},server=on,wait=off','-qtest',f'unix:{tp},server=on,wait=off','-d','in_asm','-D',str(OUT/(name+'.trace'))],stdout=subprocess.DEVNULL,stderr=err)
+                  try:
+                      for _ in range(200):
+                          if qp.exists() and tp.exists(): break
+                          need(p.poll() is None,'startup '+name); time.sleep(.025)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as t,(OUT/(name+'.jsonl')).open('w') as log:
+                          s.settimeout(4); t.settimeout(4); s.connect(str(qp)); t.connect(str(tp)); f=s.makefile('rb'); tf=t.makefile('rb')
+                          need('QMP' in json.loads(f.readline()),'greeting')
+                          i=0
+                          def q(c,args=None):
+                              nonlocal i
+                              i+=1; cmd={'execute':c,'id':i}
+                              if args is not None: cmd['arguments']=args
+                              s.sendall((json.dumps(cmd)+'\n').encode())
+                              while True:
+                                  r=json.loads(f.readline())
+                                  if 'event' in r:
+                                      log.write(json.dumps({'event':r})+'\n'); continue
+                                  log.write(json.dumps({'tx':cmd,'rx':r})+'\n'); log.flush()
+                                  need(r.get('id')==i and 'return' in r and 'error' not in r,str(r)); return r['return']
+                          q('qmp_capabilities')
+                          def paused(): need(not q('query-status')['running'],'running unexpectedly')
+                          def snap(name2):
+                              paused(); path=OUT/(name+'.'+name2+'.bin'); q('pmemsave',{'val':BASE,'size':64,'filename':str(path)})
+                              b=path.read_bytes(); need(len(b)==64,'snapshot length'); return list(struct.unpack('<16I',b))
+                          def guard():
+                              paused(); cmd=f'write {BASE+48:#x} 16 0x'+struct.pack('<4I',*GUARD).hex()
+                              t.sendall((cmd+'\n').encode()); r=tf.readline().decode().strip()
+                              log.write(json.dumps({'qtest_tx':cmd,'qtest_rx':r})+'\n'); log.flush(); need(r=='OK','QTest refused')
+                          yield q,snap,guard
+                          q('quit')
+                      p.wait(timeout=5); need(p.returncode==0,'QEMU exit')
+                  finally:
+                      if p.poll() is None: p.kill(); p.wait(timeout=5)
+          def no_notification(fd):
+              need(not select.select([fd],[],[],0)[0],'unexpected host event')
+              try: os.eventfd_read(fd)
+              except BlockingIOError as e: need(e.errno==errno.EAGAIN,'unexpected errno'); return
+              raise RuntimeError('empty read succeeded')
+          def notify(fd,writes,semaphore):
+              p=subprocess.run([sys.executable,'-c','import os,sys; f=int(sys.argv[1]); [os.eventfd_write(f,int(x)) for x in sys.argv[2:]]',str(fd),*map(str,writes)],pass_fds=(fd,),capture_output=True,timeout=5)
+              need(p.returncode==0,p.stderr.decode())
+              expected=[1]*sum(writes) if semaphore else [sum(writes)]
+              actual=[]
+              for _ in expected:
+                  need(bool(select.select([fd],[],[],1)[0]),'missing host event'); actual.append(os.eventfd_read(fd))
+              need(actual==expected,'event aggregation'); no_notification(fd); return actual
+          # Each case is a fresh independent two-process incarnation.
+          # The host gates peer resume on eventfd; eventfd is not delivered as a guest IRQ.
+          # No private input, actual DSP, running host writes, target bus or DMA.
+          cases=[
+              ('valid',7,4,19,23,7,3,'on',(1,),False,True),
+              ('duplicate-notify',7,4,0xffffffff,2,7,3,'on',(1,1,1),True,True),
+              ('coalesced-notify',7,5,11,8,7,3,'on',(2,3),False,True),
+              ('withheld-notify',7,6,9,2,7,3,'on',(1,),False,True),
+              ('old-generation',7,6,9,2,8,3,'on',(1,),False,False),
+              ('equal-sequence',7,3,9,2,7,3,'on',(1,),False,False),
+              ('older-sequence',7,2,9,2,7,3,'on',(1,),False,False),
+              ('new-generation',8,4,7,9,8,3,'on',(1,),False,True),
+              ('private-control',7,4,19,23,7,3,'off',(1,),False,False)]
+          rows=[]
+          for name,g,s,a,b,epoch,last,share,writes,sem,accept in cases:
+              with tempfile.TemporaryDirectory(prefix='a08-') as tmp:
+                  td=pathlib.Path(tmp); backing=td/'ram'
+                  with backing.open('wb') as f: f.truncate(64*1024*1024)
+                  apelf=compile_guest(name+'-ap',0x40010000,producer(g,s,a,b))
+                  peerelf=compile_guest(name+'-peer',0x40030000,consumer(epoch,last))
+                  with vm(td,name+'-ap',backing,share,apelf) as ap,vm(td,name+'-peer',backing,share,peerelf) as peer:
+                      need(ap[1]('zero')==peer[1]('zero')==[0]*16,'initial state')
+                      ap[2]()
+                      if share=='off': peer[2]()
+                      initial=[0]*12+GUARD
+                      need(ap[1]('initial')==peer[1]('initial')==initial,'guard staging')
+                      ap[0]('cont')
+                      for i in range(8):
+                          time.sleep(.05); ap[0]('stop'); pub=ap[1](f'publish-{i}')
+                          if pub[0]==1: break
+                          ap[0]('cont')
+                      else: raise RuntimeError('producer did not publish')
+                      req=[1,g,s,a,b]+[0]*7+GUARD
+                      need(pub==req,'request bytes')
+                      expected_peer=req if share=='on' else initial
+                      need(peer[1]('published-view')==expected_peer,'peer visibility')
+                      fd=os.eventfd(0,os.EFD_NONBLOCK|os.EFD_CLOEXEC|(os.EFD_SEMAPHORE if sem else 0))
+                      try:
+                          no_notification(fd)
+                          # Withholding the host notification leaves peer stopped, no reply.
+                          ap[0]('cont'); time.sleep(.08); ap[0]('stop')
+                          need(ap[1]('withheld')==req and peer[1]('withheld')==expected_peer,'effect before host gate')
+                          observed=notify(fd,writes,sem)
+                      finally: os.close(fd)
+                      # Let both independent guest CPUs execute together.
+                      for i in range(8 if share=='on' else 2):
+                          peer[0]('cont'); ap[0]('cont'); time.sleep(.075)
+                          ap[0]('stop'); peer[0]('stop')
+                          av=ap[1](f'after-{i}'); pv=peer[1](f'after-{i}')
+                          if share=='on' and av[9]==1: break
+                      if share=='on':
+                          value=(a+b)&0xffffffff if accept else 0
+                          exp=[1,g,s,a,b,1,int(accept),value,int(accept),1,value,int(accept)]+GUARD
+                          need(av==pv==exp,'guest response/state '+str((av,pv,exp)))
+                      else:
+                          need(av==req and pv==initial,'private mapping effect')
+                      rows.append({'case':name,'share':share,'request':[g,s,a,b],'peer_generation':epoch,'peer_last_sequence':last,'notifications':observed,'withheld_no_effect':True,'accepted':accept,'ap_consumed':share=='on','ap_after':av,'peer_after':pv,'guards':True})
+                      (OUT/'results.json').write_text(json.dumps(rows,indent=2))
+                  for side in ('ap','peer'):
+                      need((OUT/(name+'-'+side+'.trace')).stat().st_size>0,'missing executed trace')
+          need(len(rows)==9 and sum(r['accepted'] for r in rows)==5,'cohort')
+          print(json.dumps({'cases':len(rows),'accepted':sum(r['accepted'] for r in rows),'shared_guest_responses':sum(r['ap_consumed'] for r in rows),'withheld_no_effect':sum(r['withheld_no_effect'] for r in rows),'scope':'generic ARM peers and host eventfd; not native DSP IRQ or coherent DMA'}))
+          PY
+          python3 out/composition.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a08-native-composition
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  source-feasibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Independently resolve ARM versus Hexagon machine RAM attachment
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,pathlib,urllib.request
+          rev='4fc49f46dc95d4a27de2509e7fceb2931e91faeb'
+          specs=[
+            ('hw/hexagon/virt.c','b75047250260c3fd1a21c9a0fb745c65e96f188c',['memory_region_init_ram(&vms->parent_obj.ram','ms->ram_size','load_elf_ram_sym']),
+            ('hw/hexagon/hexagon_dsp.c','aa493993229c106461ba456c566249a0e90e40a9',['memory_region_init_ram(&hms->ram','memory_region_add_subregion(address_space, 0x0, &hms->ram)','machine->ram_size']),
+            ('target/hexagon/cpu.c','12d27ce1381dc25263c0c00352a8568a18758880',['hexagon_cpu_set_irq','qdev_init_gpio_in']),
+            ('backends/hostmem-file.c','8e3219c06172dbf67e9fc9776b525c500eea0857',['memory_region_init_ram_from_file','host_memory_backend_get_name']),
+            ('hw/arm/virt.c','219597cabd0b8ea017b37f149747bc541c237962',['machine->ram);','default_ram_id']),
+            ('hw/core/generic-loader.c','66a24f7b2ace7329f3de9ff0536768b373b1e105',['cpu_set_pc(s->cpu, s->addr)','load_elf_as']),
+            ('hw/core/machine.c','73b4d82b4a1d91343af69b402d991350e27e7c46',['machine->ram = machine_consume_memdev(machine, machine->memdev)','host_memory_backend_set_mapped'])]
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          rows=[]
+          for path,pin,tokens in specs:
+              raw=urllib.request.urlopen(f'https://raw.githubusercontent.com/qemu/qemu/{rev}/{path}',timeout=30).read()
+              blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest(); need(blob==pin,'source identity '+path)
+              lines=raw.decode().splitlines(); anchors={t:[i+1 for i,l in enumerate(lines) if t in l] for t in tokens}; need(all(anchors.values()),'missing anchor '+path)
+              words=('default_ram_id','machine->memdev','ms->memdev','machine->ram','ms->ram','memory_region_init_ram','memory_region_add_subregion')
+              related={w:[i+1 for i,l in enumerate(lines) if w in l] for w in words}
+              rows.append({'path':path,'blob':blob,'sha256':hashlib.sha256(raw).hexdigest(),'anchors':anchors,'related_lines':related})
+          result={'source_pin':rev,'sources':rows,'finding':'ARM virt maps machine RAM; Hexagon source visibly creates board-owned DDR. Generic machine memory backend and CPU GPIO inputs are donor seams, not evidence that the Hexagon board consumes external RAM or exposes a qualified IRQ path.','hexagon_external_ram_admitted':False,'native_irq_admitted':False,'next':'compare explicit backend wiring under a separate source-owned machine candidate and native negative controls; no guessed target mapping'}
+          pathlib.Path('out/sources.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps({'source_blobs':len(rows),'anchors':sum(len(v) for r in rows for v in r['anchors'].values()),'scope':'source only'}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a08-source-feasibility
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  adversarial-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Replay A07 audit and strengthen per-session evidence validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15853084969/zip" -o a06.zip
+          echo '0ceb6be01562d88ba98ed9b8868bced9df44de49f5445d83943186d887ff8cef  a06.zip' | sha256sum -c
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15876374345/zip" -o a07.zip
+          echo '2504ba6279d1f00870f974710667738bab150fa7381519de8739e697b49721d3  a07.zip' | sha256sum -c
+          unzip -p a07.zip audit.py > out/prior-audit.py
+          python3 -O out/prior-audit.py
+          unzip -p a07.zip audit.json > prior-receipt.json
+          cmp prior-receipt.json out/audit.json
+          cat > out/strict.py <<'PY'
+          import collections, copy, json, pathlib, posixpath, re, zipfile
+          def need(c,m):
+              if not c: raise ValueError(m)
+          def expected_names(rows,side,done):
+              result=['initial.bin']
+              for row in rows:
+                  i=row['case']; n=f'{i:02}'; a,b,c,d=row['rounds']
+                  def phase(p,k): return [f'{n}-{p}-{j}.bin' for j in range(k)]
+                  if side=='ap':
+                      result+=phase('publish',a)
+                      if row['withheld']: result+=[f'{n}-withheld.bin']
+                      result+=[f'{n}-staged.bin']+phase('consume',c)
+                      if not row['corrupt']: result+=[f'{n}-host-clear.bin']
+                  else:
+                      result+=[f'{n}-before.bin',f'{n}-armed.bin']+phase('ack',b)+phase('drain',d)
+              return result+done
+          def strict(events,label,side,captures):
+              need(events and events[0]['vantage']=='qmp-rx' and 'QMP' in events[0]['message'],'greeting')
+              next_id=1; pending=None; state='stopped'; witness=False; active=False; seen=[]; qp=qt=0; event=None; qt_pending=False; ended=False
+              addr,size=(0x40200000,80) if side=='ap' else (0x20000,64)
+              wraddr,wrsize=(0x40200014,24) if side=='ap' else (0x20000,20)
+              for e in events[1:]:
+                  need(not ended,'after quit')
+                  k=e['vantage']; m=e['message']
+                  if k=='qmp-tx':
+                      need(pending is None and not qt_pending and m['id']==next_id,'QMP ordering')
+                      c=m['execute']; need(c in ('qmp_capabilities','query-status','cont','stop','pmemsave','quit'),'command')
+                      if c=='qmp_capabilities': need(not active and next_id==1,'capabilities')
+                      else: need(active,'capabilities absent')
+                      if c=='cont': need(state=='stopped','resume while running'); witness=False
+                      if c=='stop': need(state=='running','stop while stopped')
+                      if c=='pmemsave':
+                          need(state=='stopped' and witness,'capture not observed stopped')
+                          a=m['arguments']; name=posixpath.basename(a['filename'])
+                          need(a['val']==addr and a['size']==size and name.startswith(label+'.'),'capture identity')
+                          seen.append(name[len(label)+1:]); witness=False
+                      if c=='quit': need(state=='stopped','quit running')
+                      pending=m; event=None
+                  elif k=='qmp-rx' and 'event' in m:
+                      need(pending is not None and event is None,'orphan/duplicate event')
+                      event=m['event']; need({'cont':'RESUME','stop':'STOP','quit':'SHUTDOWN'}.get(pending['execute'])==event,'event mismatch')
+                  elif k=='qmp-rx':
+                      need(pending is not None and m.get('id')==next_id and 'return' in m and 'error' not in m,'reply identity')
+                      c=pending['execute']; expected={'cont':'RESUME','stop':'STOP','quit':'SHUTDOWN'}.get(c)
+                      need(event==expected,'missing or unexpected event')
+                      if c=='qmp_capabilities': active=True
+                      elif c=='query-status':
+                          r=m['return']; need(r['running']==(state=='running') and r['status'] in (('running',) if state=='running' else ('paused','prelaunch')),'status contradiction')
+                          witness=state=='stopped'
+                      elif c=='cont': state='running'
+                      elif c=='stop': state='stopped'; witness=False
+                      elif c=='quit': ended=True
+                      pending=None; event=None; next_id+=1; qp+=1
+                  elif k=='qtest-tx':
+                      need(pending is None and not qt_pending and active and state=='stopped' and witness,'unadmitted QTest')
+                      match=re.fullmatch(r'write (0x[0-9a-f]+) ([0-9]+) 0x([0-9a-f]+)',m)
+                      need(match is not None and int(match[1],16)==wraddr and int(match[2])==wrsize and len(match[3])==2*wrsize,'QTest bounds')
+                      qt_pending=True; witness=False
+                  elif k=='qtest-rx':
+                      need(qt_pending and m=='OK','QTest refusal/ordering'); qt_pending=False; qt+=1
+                  else: raise ValueError('unknown vantage')
+              need(ended and pending is None and not qt_pending and seen==captures,'snapshot order/coverage')
+              return qp,qt,seen
+          with zipfile.ZipFile('a06.zip') as z:
+              need(z.testzip() is None,'CRC')
+              names=z.namelist(); need(len(names)==len(set(names)),'duplicate member')
+              rows=json.loads(z.read('results.json'))['rows']; by=collections.defaultdict(list)
+              for r in rows: by[r['pair']].append(r)
+              qmp=qtest=0; allcaps=[]; sessions=[]
+              for label in sorted(n[:-len('.events.jsonl')] for n in names if n.endswith('.events.jsonl')):
+                  pair,side=label.rsplit('-',1); rr=sorted(by[pair],key=lambda r:r['case'])
+                  done=sorted(n[len(label)+1:] for n in names if n.startswith(label+'.06-done-') and n.endswith('.bin'))
+                  need((side=='ap' and not rr[0]['corrupt'])==bool(done),'done presence')
+                  caps=expected_names(rr,side,done)
+                  e=[json.loads(l) for l in z.read(label+'.events.jsonl').splitlines()]
+                  a,b,c=strict(e,label,side,caps); qmp+=a; qtest+=b; allcaps += [label+'.'+n for n in c]; sessions.append((label,side,caps,e))
+              need(len(sessions)==18 and sorted(allcaps)==sorted(n for n in names if n.endswith('.bin')),'archive coverage')
+              need((qmp,qtest,len(allcaps))==(1233,153,342),'evidence totals')
+              # Each mutation has the original raw binary evidence held fixed.
+              label,side,caps,base=next(t for t in sessions if t[0]=='v68-epoch1-normal-ap')
+              def find(e,k,c=None):
+                  return next(i for i,v in enumerate(e) if v['vantage']==k and (c is None or v['message'].get('execute')==c))
+              def change(e,name):
+                  if name=='relabel-pair-id':
+                      i=find(e,'qmp-tx','query-status'); e[i]['message']['id']=900; e[i+1]['message']['id']=900
+                  elif name=='status-contradiction':
+                      i=find(e,'qmp-tx','query-status'); e[i+1]['message']['return']['running']=True
+                  elif name=='foreign-capture':
+                      i=find(e,'qmp-tx','pmemsave'); e[i]['message']['arguments']['filename']=e[i]['message']['arguments']['filename'].replace(label,'v69-epoch1-normal-ap')
+                  elif name=='capture-order':
+                      ids=[i for i,v in enumerate(e) if v['vantage']=='qmp-tx' and v['message']['execute']=='pmemsave']; a=e[ids[0]]['message']['arguments']; b=e[ids[1]]['message']['arguments']; a['filename'],b['filename']=b['filename'],a['filename']
+                  elif name=='capture-size':
+                      i=find(e,'qmp-tx','pmemsave'); e[i]['message']['arguments']['size']=64
+                  elif name=='missing-resume-event':
+                      i=next(i for i,v in enumerate(e) if v['vantage']=='qmp-rx' and v['message'].get('event')=='RESUME'); e.pop(i)
+                  elif name=='duplicate-stop-event':
+                      i=next(i for i,v in enumerate(e) if v['vantage']=='qmp-rx' and v['message'].get('event')=='STOP'); e.insert(i,copy.deepcopy(e[i]))
+                  elif name=='unbounded-write':
+                      i=find(e,'qtest-tx'); e[i]['message']=e[i]['message'].replace('0x40200014','0x40200018',1)
+                  elif name=='orphan-response':
+                      i=find(e,'qtest-rx'); e.insert(i,copy.deepcopy(e[i]))
+                  elif name=='missing-quit':
+                      i=find(e,'qmp-tx','quit'); del e[i:]
+              mutations=[]
+              for name in ('relabel-pair-id','status-contradiction','foreign-capture','capture-order','capture-size','missing-resume-event','duplicate-stop-event','unbounded-write','orphan-response','missing-quit'):
+                  e=copy.deepcopy(base); change(e,name)
+                  try: strict(e,label,side,caps)
+                  except ValueError as ex: mutations.append({'mutation':name,'refused':True,'reason':str(ex)})
+                  else: raise RuntimeError('accepted mutation '+name)
+              result={'profile':'synthetic-arm-hexagon-session-order-v1','sessions':len(sessions),'qmp_pairs':qmp,'qtest_pairs':qtest,'captured_snapshots':len(allcaps),'mutations':mutations,'mutation_authority':'NONE','cross_process_total_order':False,'connected_runtime':False,'physical_equivalence':False}
+              pathlib.Path('out/strict.json').write_text(json.dumps(result,indent=2))
+              print(json.dumps({'sessions':len(sessions),'qmp_pairs':qmp,'qtest_pairs':qtest,'snapshots':len(allcaps),'mutations_refused':len(mutations)}))
+          PY
+          python3 out/strict.py
+          cp out/strict.json out/normal.json
+          python3 -O out/strict.py
+          cmp out/strict.json out/normal.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a08-adversarial-audit
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
