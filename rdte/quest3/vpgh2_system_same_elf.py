@@ -301,11 +301,14 @@ class QMP(SocketLine):
         self.socket.sendall((json.dumps(msg)+"\n").encode())
         for _ in range(32):
             answer=self.line()
-            self.records.append({"tx":{**msg,"arguments":{
-                k:(Path(v).name if k=="filename" else v) for k,v in (args or {}).items()}},
-                "rx":answer})
             if "event" in answer:
+                self.records.append({"kind":"async-event","event":answer})
                 continue
+            self.records.append({"kind":"command-reply",
+                "tx":{**msg,"arguments":{
+                    k:(Path(v).name if k=="filename" else v)
+                    for k,v in (args or {}).items()}},
+                "rx":answer})
             must(answer.get("id")==msg["id"] and "return" in answer and
                  "error" not in answer, "QMP command failed or unmatched")
             return answer["return"]
