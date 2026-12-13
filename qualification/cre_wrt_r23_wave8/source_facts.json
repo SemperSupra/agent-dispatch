@@ -1,0 +1,49 @@
+{
+  "schema": "rdte.mwlwifi.public-source-facts/1",
+  "upstream": "kaloz/mwlwifi",
+  "ref": "db97edf20fadea2617805006f5230665fadc6a8c",
+  "identity_method": "Exact public source declarations inspected through GitHub connector, reported blob identities matched. Native CI consumes derived facts only.",
+  "blobs": {
+    "hif/hostcmd.h": "8d54bc32fd10ed76007470eae8487f9128f1e732",
+    "hif/fwcmd.c": "aa8df6ac7652e53fceda3845dec6db569b3fbfb3",
+    "hif/pcie/pcie.c": "81dbfe53857cd78d11abeac194834568ebb2a214",
+    "sysadpt.h": "a7d72c15dddeaee05026c3624e933a6b09a78eb6"
+  },
+  "facts": {
+    "command": 3,
+    "header_size": 8,
+    "wire_size": 120,
+    "queue_count": 20,
+    "offsets": {
+      "cmd": 0,
+      "len": 2,
+      "seq_num": 4,
+      "macid": 5,
+      "result": 6,
+      "version": 8,
+      "host_if": 9,
+      "num_wcb": 10,
+      "num_mcast_addr": 12,
+      "permanent_addr": 14,
+      "region_code": 20,
+      "num_antenna": 22,
+      "fw_release_num": 24,
+      "wcb_base0": 28,
+      "rxpd_wr_ptr": 32,
+      "rxpd_rd_ptr": 36,
+      "fw_awake_cookie": 40,
+      "wcb_base": 44
+    },
+    "request_broadcast_mac": true,
+    "request_zero_initialized": true,
+    "request_awake_cookie": true,
+    "w8964_ndp_path": true,
+    "ndp_get_consumers": [
+      "permanent_addr",
+      "fw_release_num",
+      "version"
+    ],
+    "ndp_distinct_set_hw_spec": true
+  },
+  "claim_ceiling": "PUBLIC_DRIVER_SOURCE_FACTS_ONLY"
+}
