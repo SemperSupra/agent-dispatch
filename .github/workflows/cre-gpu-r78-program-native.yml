@@ -1,0 +1,232 @@
+name: CRE GPU R78 composed program and native compare-store
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r78-program-native.yml'
+      - 'qualification/cre_gpu_r78_program/**'
+      - 'qualification/cre_gpu_r78_native/**'
+permissions:
+  contents: read
+jobs:
+  masked-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 12330dceb23091d204ccc3d8f17abfcfadd5dc7c
+          path: pinned-isa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f27f019af15c98b17e638465b61f5cf23ad7f03d
+          path: pinned-predicate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ae3818fbbe472b8d91b43317a3194dd61f2019d9
+          path: pinned-compare
+          persist-credentials: false
+      - name: Compose exact qualified source and original program
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-isa rev-parse HEAD)" = 12330dceb23091d204ccc3d8f17abfcfadd5dc7c
+          test "$(git -C pinned-predicate rev-parse HEAD)" = f27f019af15c98b17e638465b61f5cf23ad7f03d
+          test "$(git -C pinned-compare rev-parse HEAD)" = ae3818fbbe472b8d91b43317a3194dd61f2019d9
+          src="$GITHUB_WORKSPACE/pinned-isa/qualification/cre_gpu_r01/isa"
+          pred="$GITHUB_WORKSPACE/pinned-predicate/qualification/cre_gpu_r76_predicate/predicated_iadd.go"
+          compare="$GITHUB_WORKSPACE/pinned-compare/qualification/cre_gpu_r77_compare/compare_predicate.go"
+          test "$(git hash-object "$src/iadd.go")" = 46200d605763e717f85f03c2c6ef463f88e89c7b
+          test "$(git hash-object "$src/check_encodings.py")" = 6ffc8bd4a195f70843a77b3c17bfad4cec92b709
+          test "$(git hash-object "$pred")" = ca1b70f63b77257cc142300a3be5360d563fe570
+          mkdir -p "$RUNNER_TEMP/r78-ref/isa" "$RUNNER_TEMP/r78-ref/evidence"
+          cp "$src/"*.go "$src/go.mod" "$src/check_encodings.py" "$pred" "$compare" "$RUNNER_TEMP/r78-ref/isa/"
+          cp qualification/cre_gpu_r78_program/*.go "$RUNNER_TEMP/r78-ref/isa/"
+          git rev-parse HEAD > "$RUNNER_TEMP/r78-ref/evidence/executing-source.txt"
+      - name: Independently assemble and disassemble the predicated destination alias
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r78-ref/isa"
+          python3 -B - <<'PY' | tee ../evidence/encodings.json
+          import check_encodings as c
+          c.CASES=(("@P0 IADD R2, R2, R3;","5c10000000300202","$p0 iadd $r2 $r2 $r3"),)
+          c.main()
+          PY
+      - name: Run original 32-lane numerical workload and full-memory DOE
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r78-ref/isa"
+          export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+          go version | tee ../evidence/go-version.txt
+          go test -race -count=1 -v ./... | tee ../evidence/tests.txt
+          go vet ./...
+          grep -q 'MASKED_PROGRAM cases=3552 lane_slots=113664' ../evidence/tests.txt
+          grep -q 'MASKED_REFUSALS cases=326' ../evidence/tests.txt
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path("../evidence")
+          lines=[s.split("ORIGINAL_WORKLOAD ",1)[1] for s in (p/"tests.txt").read_text().splitlines() if "ORIGINAL_WORKLOAD " in s]
+          assert len(lines)==1
+          workload=json.loads(lines[0])
+          assert len(workload["rows"])==32
+          (p/"original-workload.json").write_text(json.dumps(workload,indent=2,sort_keys=True)+"\n")
+          result={"classification":"PASS","matrix_cases":3552,"lane_slots":113664,"malformed_refusals":326,
+                  "scope":"fixed five-word CPU reference with external active and permission masks",
+                  "actual_warp_scheduler":False,"physical_gpu":False,"native_qemu":False,
+                  "real_gmmu":False,"effects":workload["effects"]}
+          (p/"result.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("R78_REFERENCE",json.dumps(result,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r78-reference
+          path: ${{ runner.temp }}/r78-ref/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  native-r05-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d17e91f97136f3b515919f42c214975484e88e3a
+          path: pinned-r05
+          persist-credentials: false
+      - name: Prepare exact disposable R05 donor and new default-off route
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r78-native"
+          mkdir -p "$root/evidence"
+          src="$GITHUB_WORKSPACE/pinned-r05"
+          test "$(git -C "$src" rev-parse HEAD)" = d17e91f97136f3b515919f42c214975484e88e3a
+          qemu="$src/qualification/cre_gpu_r01/qemu"
+          r05="$src/qualification/cre_gpu_r05/native_store"
+          patch="$src/qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch"
+          test "$(git hash-object "$qemu/pcas_baseline.py")" = a96af6e9daccfcfc345720484506485567565e6e
+          test "$(git hash-object "$qemu/pcas_fixture.inc")" = 00aefda17413dd092952b16c73367a922b601e91
+          test "$(git hash-object "$qemu/prepare_compute_donor.py")" = 81b478c26e6f2c64c683358d5c2a474be50a9d2a
+          test "$(git hash-object "$r05/instrument_native_store.py")" = d7d032c7764bac3774b3bbdb798132feaf0b1690
+          test "$(git hash-object "$r05/native_store_probe.py")" = b750e9ca5ed0751c59d326bb1a64bb7c56ec252f
+          test "$(git hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git rev-parse HEAD > "$root/evidence/executing-source.txt"
+          cd "$root"
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/yellows8/tegra_qemu.git 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C donor checkout -q --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          python3 -B "$qemu/prepare_compute_donor.py" donor | tee evidence/base-overlay.txt
+          python3 -B "$r05/instrument_native_store.py" donor | tee evidence/r05-overlay.txt
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r78_native/apply.py" donor | tee evidence/r78-overlay.txt
+          git -C donor apply --check "$patch"
+          git -C donor apply "$patch"
+          git -C donor diff --check
+          sha256sum donor/hw/arm/tegra2/ahb/gpu/gpu.c donor/hw/arm/tegra2/ahb/gpu/cre_pcas_fixture.inc > evidence/source-sha256.txt
+          git -C donor rev-parse HEAD > evidence/donor-revision.txt
+          git -C donor diff > evidence/donor.diff
+          cp donor/LICENSE evidence/QEMU-LICENSE.txt
+      - name: Build once on standard public runner
+        run: |
+          set -euo pipefail
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+          root="$RUNNER_TEMP/r78-native"
+          mkdir "$root/donor/build"
+          cd "$root/donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers 2>&1 | tee "$root/evidence/configure.log"
+          ninja -j4 qemu-system-aarch64 2>&1 | tee "$root/evidence/build.log"
+          test -x qemu-system-aarch64
+          sha256sum qemu-system-aarch64 > "$root/evidence/binary-sha256.txt"
+          readelf -hW qemu-system-aarch64 > "$root/evidence/elf-header.txt"
+          { cat /etc/os-release; cc --version; ld --version; getconf GNU_LIBC_VERSION; } > "$root/evidence/build-environment.txt"
+      - name: Run bounded paused native R05 regression and R78 QTest arms
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r78-native"
+          python3 -B "$GITHUB_WORKSPACE/qualification/cre_gpu_r78_native/probe.py" "$root/donor/build/qemu-system-aarch64" "$root/evidence/qtest" "$GITHUB_WORKSPACE/pinned-r05/qualification/cre_gpu_r05/native_store/native_store_probe.py" | tee "$root/evidence/probe.log"
+          cd "$root/evidence"
+          python3 - <<'PY'
+          import json,pathlib,re,hashlib
+          p=pathlib.Path("qtest")
+          result=json.loads((p/"result.json").read_text())
+          assert result["classification"]=="PASS" and result["native_r75"]=="NOT_RUN"
+          assert result["binary_sha256"]==pathlib.Path("binary-sha256.txt").read_text().split()[0]
+          expected={"legacy_default_off":1,"true_small":3,"true_wrap":0x7fffffff,
+              **{name:0xd15ca4d0 for name in ("false_unsigned","false_equal","true_readonly","false_readonly","bad_compare","bad_qmd","plain_pcas","all_disabled")}}
+          assert set(result["arms"])==set(expected)
+          addresses=(0x80007000,0x80009ffc,0x8000a000,0x8000a004,0x8000a008,0x8000a00c,0x58000088)
+          for name,expect in expected.items():
+              raw=(p/(name+"-qtest.json")).read_bytes()
+              stderr=(p/(name+"-qtest.stderr")).read_bytes()
+              arm=result["arms"][name]
+              assert hashlib.sha256(raw).hexdigest()==arm["trace_sha256"]
+              assert hashlib.sha256(stderr).hexdigest()==arm["stderr_sha256"]
+              trace=json.loads(raw)
+              events=trace["qtest_events"][-7:]
+              assert [row["command"] for row in events]==[f"readl 0x{x:08x}" for x in addresses]
+              values=[int(row["response"].split()[1],16) for row in events]
+              assert values[0]==0xbeefcafe and values[1]==values[5]==0xd15ca4d0 and values[4]==expect and values[6]==1
+              assert arm["exit"]==0 and arm["qtest_closed"] is True
+              assert re.fullmatch(r"\[I \+\d+\.\d+\] CLOSED",stderr.decode().splitlines()[-1])
+          print("R78_INDEPENDENT_NATIVE_READBACK_PASS arms=11; native_r75=NOT_RUN")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r78-native-evidence
+          path: ${{ runner.temp }}/r78-native/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  source-merge-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare exact old stack to current pinned main without ref changes
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r78-merge"
+          mkdir -p "$root"
+          main=4ca40e735b522212fa3a5fda4df2ded66683719f
+          parent=12330dceb23091d204ccc3d8f17abfcfadd5dc7c
+          child=d17e91f97136f3b515919f42c214975484e88e3a
+          git fetch --no-tags origin "$parent" "$child"
+          git cat-file -e "$main^{commit}"
+          git merge-base --is-ancestor "$parent" "$child"
+          for label in parent child; do
+            if [ "$label" = parent ]; then ref="$parent"; else ref="$child"; fi
+            rc=0
+            git merge-tree --write-tree "$main" "$ref" > "$root/$label.txt" 2>&1 || rc=$?
+            test "$rc" -le 1
+            printf '%s\n' "$rc" > "$root/$label.exit"
+          done
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"r78-merge"
+          result={"scope":"read-only ref reconciliation, no branch merge or publication",
+                  "main":"4ca40e735b522212fa3a5fda4df2ded66683719f",
+                  "parent":"12330dceb23091d204ccc3d8f17abfcfadd5dc7c",
+                  "child":"d17e91f97136f3b515919f42c214975484e88e3a",
+                  "parent_merge_tree":int((p/"parent.exit").read_text()),
+                  "child_merge_tree":int((p/"child.exit").read_text())}
+          (p/"result.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("R78_MERGE_PREFLIGHT",json.dumps(result,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r78-merge-preflight
+          path: ${{ runner.temp }}/r78-merge/
+          retention-days: 7
+          if-no-files-found: warn
