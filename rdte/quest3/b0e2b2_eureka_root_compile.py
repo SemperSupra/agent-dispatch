@@ -105,7 +105,7 @@ def native(out):
             command(fetch_cmd,cwd=source,timeout=240,env=env)
             command(["git","sparse-checkout","init","--cone"],cwd=source,timeout=20,env=env)
             command(["git","sparse-checkout","set","arch/arm64/boot/dts/oculus",
-                     "include/dt-bindings"],cwd=source,timeout=45,env=env)
+                     "arch/arm64/boot/dts/vendor","include/dt-bindings"],cwd=source,timeout=45,env=env)
             command(["git","checkout","-q","--detach","FETCH_HEAD"],cwd=source,
                     timeout=240,env=env)
             checked=command(["git","rev-parse","HEAD"],cwd=source).decode().strip()
