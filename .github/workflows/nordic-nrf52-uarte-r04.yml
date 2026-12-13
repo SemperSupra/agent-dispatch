@@ -1,0 +1,199 @@
+name: Nordic nRF52 UARTE EasyDMA binary qualification R04
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nordic-nrf52-uarte-r04.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire pinned public tools and exact Nordic source receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out renode
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15483995902/zip" -o nrfx.zip
+          echo 'e6b14754d86876f4f9c9fc02141d14c0f08afa108d7a033b0601d9ecccfb2ea9  nrfx.zip' | sha256sum -c
+          curl -fLsS --retry 2 https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz -o renode.tar.gz
+          echo 'ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c  renode.tar.gz' | sha256sum -c
+          tar -xzf renode.tar.gz -C renode --strip-components=1
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/renode/renode/e91f8232b77f0b73d8f0804da6d2b231be4af046/platforms/cpus/nrf52840.repl -o out/upstream-platform.repl
+          test "$(git hash-object out/upstream-platform.repl)" = fc1b82925341cf3ffc81f0bb35b75192ea8e6361
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
+          ./renode/renode --version > out/renode-version.txt
+          arm-none-eabi-gcc --version > out/compiler-version.txt
+          python3 -m venv .venv
+          .venv/bin/pip install -r renode/tests/requirements.txt > out/test-tool-install.log 2>&1
+          .venv/bin/pip freeze > out/test-tools.txt
+          sha256sum renode.tar.gz nrfx.zip > out/input-archives.sha256
+      - name: Derive UARTE register contract from exact Nordic headers
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,pathlib,re,tarfile,zipfile
+          o=pathlib.Path('out')
+          with zipfile.ZipFile('nrfx.zip') as z:
+              r=json.loads(z.read('source-receipt.json'));assert r['exact_commit']=='5822caf07442042310103c391dd91cbcaaaa1beb'
+              files={x['path']:x for x in map(json.loads,z.read('archive-files.jsonl').splitlines())}
+              tar=z.read('source.tar.gz');assert hashlib.sha256(tar).hexdigest()==r['source_archive_sha256']
+          with tarfile.open(fileobj=io.BytesIO(tar),mode='r:gz') as t:
+              def source(path):
+                  b=t.extractfile('source/'+path).read();assert hashlib.sha256(b).hexdigest()==files[path]['sha256']
+                  return b.decode()
+              generic=source('bsp/stable/mdk/nrf52/nrf52.h')
+              def offsets(typ,sizes):
+                  e=generic.index('} '+typ+';');s=generic.rfind('typedef struct',0,e)
+                  pos=0;out={}
+                  for ty,k,n in re.findall(r'\b(uint32_t|UARTE_(?:RXD|TXD|PSEL)_Type)\s+(\w+)(?:\[(\d+)\])?\s*;',generic[s:e]):
+                      out[k]=pos;pos+=sizes[ty]*int(n or 1)
+                  return out,pos
+              sizes={'uint32_t':4};sub={}
+              for kind in ('PSEL','RXD','TXD'):
+                  typ='UARTE_'+kind+'_Type';sub[kind],sizes[typ]=offsets(typ,sizes)
+              u,_=offsets('NRF_UARTE_Type',sizes)
+              keys=['TASKS_STARTTX','TASKS_STOPTX','EVENTS_ENDTX','INTENSET','INTENCLR','ENABLE','PSEL','BAUDRATE','RXD','TXD','CONFIG']
+              assert [u[k] for k in keys]==[8,12,0x120,0x304,0x308,0x500,0x508,0x524,0x534,0x544,0x56c]
+              def val(s,k):return int(re.search(r'(?m)^#define\s+'+k+r'\s+\(?(0x[0-9a-fA-F]+|\d+)',s).group(1),0)
+              base=val(generic,'NRF_UARTE0_BASE')
+              irq=int(re.search(r'UARTE0_UART0_IRQn\s*=\s*(\d+)',generic).group(1));assert (base,irq)==(0x40002000,2)
+              platform=(o/'upstream-platform.repl').read_text()
+              def block(name):return re.search(r'(?m)^'+name+r':.*(?:\n[ \t]+[^\n]+)*',platform).group(0)+'\n'
+              common='\n'.join(block(n) for n in ('nvic','cpu','uart0'))
+              assert 'easyDMA: true' in common and 'nvic@2' in common
+              profiles=[]
+              for chip in ('52820','52833'):
+                  root='bsp/stable/mdk/nrf52/nrf'+chip+'/nrf'+chip
+                  memory=source(root+'_xxaa_memory.h');periph=source(root+'_peripherals.h');bits=source(root+'_bitfields.h')
+                  flash=val(memory,'NRF_MEMORY_FLASH_SIZE');ram=val(memory,'NRF_MEMORY_RAM_SIZE')
+                  count=val(periph,'UARTE_COUNT');width=val(periph,'UARTE0_EASYDMA_MAXCNT_SIZE')
+                  assert (flash,ram,count)==((0x40000,0x8000,1) if chip=='52820' else (0x80000,0x20000,2))
+                  h={'UART_BASE':base,'UART_IRQ':irq,'STACK_TOP':0x20000000+ram,'IRQ_MASK':1<<val(bits,'UARTE_INTENSET_ENDTX_Pos'),'UART_ENABLE':val(bits,'UARTE_ENABLE_ENABLE_Enabled'),'BAUD':val(bits,'UARTE_BAUDRATE_BAUDRATE_Baud115200')}
+                  assert h['IRQ_MASK']==256 and h['UART_ENABLE']==8
+                  h.update({'R_'+k:u[k] for k in keys})
+                  for kind,fields in sub.items():h.update({'R_'+kind+'_'+k:u[kind]+v for k,v in fields.items()})
+                  (o/(chip+'.h')).write_text(''.join('#define '+k+' '+hex(v)+'u\n' for k,v in h.items()))
+                  (o/(chip+'.repl')).write_text(common+'\nflash: Memory.MappedMemory @ sysbus 0x0\n    size: '+hex(flash)+'\nram: Memory.MappedMemory @ sysbus 0x20000000\n    size: '+hex(ram)+'\n')
+                  (o/(chip+'.ld')).write_text('ENTRY(Reset_Handler)\nSECTIONS { . = 0; .vectors : { KEEP(*(.vectors)) } .text : { *(.text*) *(.rodata*) } }\n')
+                  profiles.append({'chip':chip,'flash':flash,'ram':ram,'uarte_instances':count,'uarte0_maxcnt_bits':width,'base':base,'irq':irq,'register_offsets':h,'scope':'Shared UARTE0 TX EasyDMA functional subset. No UARTE1, RX, pin electrical behavior, precise baud timing or full device identity.'})
+              (o/'profiles.json').write_text(json.dumps(profiles,indent=2)+'\n')
+          PY
+      - name: Build original EasyDMA TX firmware and independent interrupt controls
+        run: |
+          set -euo pipefail
+          cat > out/fixture.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #include <stdint.h>
+          #include PROFILE
+          #define R(o) (*(volatile uint32_t *)(UART_BASE+(o)))
+          #define ISER (*(volatile uint32_t *)(0xe000e100u+4u*(UART_IRQ/32u)))
+          #define ICER (*(volatile uint32_t *)(0xe000e180u+4u*(UART_IRQ/32u)))
+          #define ICPR (*(volatile uint32_t *)(0xe000e280u+4u*(UART_IRQ/32u)))
+          #define BIT (1u<<(UART_IRQ%32u))
+          static volatile uint32_t *const res=(volatile uint32_t *)0x20000000u;
+          static volatile unsigned char *const buf=(volatile unsigned char *)0x20000100u;
+          static const unsigned char message[]="RDTE_UARTE_TX_29F7\n";
+          void Reset_Handler(void);void IRQ_Handler(void);void Fault_Handler(void);
+          __attribute__((section(".vectors"),used))
+          const uintptr_t vectors[16+UART_IRQ+1]={[0]=STACK_TOP,[1]=(uintptr_t)Reset_Handler,[2]=(uintptr_t)Fault_Handler,[3]=(uintptr_t)Fault_Handler,[4]=(uintptr_t)Fault_Handler,[5]=(uintptr_t)Fault_Handler,[6]=(uintptr_t)Fault_Handler,[16+UART_IRQ]=(uintptr_t)IRQ_Handler};
+          void Fault_Handler(void){res[0]=0xbadf0001u;for(;;)__asm volatile("wfi");}
+          void IRQ_Handler(void){
+              res[1]++;
+              res[2]=R(R_EVENTS_ENDTX);
+              res[5]=R(R_TXD_AMOUNT);
+              R(R_EVENTS_ENDTX)=0;(void)R(R_EVENTS_ENDTX);
+              __asm volatile("dsb");
+          }
+          void Reset_Handler(void){
+              for(unsigned i=0;i<8;i++)res[i]=0;
+              for(unsigned i=0;i<sizeof message-1;i++)buf[i]=message[i];
+              ICER=BIT;ICPR=BIT;
+              R(R_ENABLE)=UART_ENABLE;R(R_CONFIG)=0;
+              R(R_PSEL_TXD)=6;R(R_PSEL_RXD)=8;
+              R(R_BAUDRATE)=BAUD;R(R_EVENTS_ENDTX)=0;R(R_INTENCLR)=IRQ_MASK;
+              R(R_TXD_PTR)=0x20000100u;R(R_TXD_MAXCNT)=sizeof message-1;
+          #if PERIPH_ENABLE
+              R(R_INTENSET)=IRQ_MASK;
+          #endif
+          #if NVIC_ENABLE
+              ISER=BIT;
+          #endif
+              __asm volatile("cpsie i");
+              res[0]=0x52445445u;
+              while(res[4]!=0x13572468u)__asm volatile("nop");
+          #if START_TX
+              R(R_TASKS_STARTTX)=1;
+          #endif
+              res[3]=0x53544152u;
+              for(;;)__asm volatile("nop");
+          }
+          EOF
+          for spec in 52820:positive:1:1:1 52833:positive:1:1:1 52833:repeat:1:1:1 52833:nvic-off:1:0:1 52820:periph-off:0:1:1 52820:not-started:1:1:0; do
+            IFS=: read -r chip name periph nvic start <<< "$spec"
+            arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Werror=shift-count-overflow -ffreestanding -fno-builtin -nostdlib -Os -Wl,--build-id=none -Wl,-T,out/"$chip".ld -Iout -DPROFILE="\"$chip.h\"" -DPERIPH_ENABLE="$periph" -DNVIC_ENABLE="$nvic" -DSTART_TX="$start" out/fixture.c -o out/"$chip"-"$name".elf
+            arm-none-eabi-objdump -d -h out/"$chip"-"$name".elf > out/"$chip"-"$name".disassembly
+          done
+          sha256sum out/*.elf > out/firmware.sha256
+          python3 - <<'PY'
+          import pathlib,json
+          o=pathlib.Path('out').resolve()
+          header='*** Settings ***\nResource    '+str(pathlib.Path('renode/tests/renode-keywords.robot').resolve())+'\n\n*** Test Cases ***\n'
+          tests=[]
+          for chip,name,want,event,tx in [('52820','positive',1,0,1),('52833','positive',1,0,1),('52833','repeat',1,0,1),('52833','nvic-off',0,1,1),('52820','periph-off',0,1,1),('52820','not-started',0,0,0)]:
+              lines=[chip+' UARTE0 '+name,'    Execute Command    mach create','    Execute Command    machine LoadPlatformDescription @'+str(o/(chip+'.repl')),'    Execute Command    sysbus LoadELF @'+str(o/(chip+'-'+name+'.elf')),'    Create Terminal Tester    sysbus.uart0','    Execute Command    emulation RunFor "0.01"']
+              def check(label,addr,expected):
+                  var='$'+'{'+label+'}'
+                  lines.extend(['    '+var+'=    Execute Command    sysbus ReadDoubleWord '+hex(addr),'    Should Be Equal As Integers    $'+'{'+label+'.strip()}    '+hex(expected)])
+              check('armed',0x20000000,0x52445445);check('before',0x20000004,0)
+              check('nvic_enable',0xe000e100,0 if name=='nvic-off' else 4)
+              check('tx_ptr',0x40002544,0x20000100);check('maxcnt',0x40002548,len('RDTE_UARTE_TX_29F7\n'))
+              lines.extend(['    Execute Command    sysbus WriteDoubleWord 0x20000010 0x13572468','    Execute Command    emulation RunFor "0.03"'])
+              if tx:lines.append('    Wait For Line On Uart    RDTE_UARTE_TX_29F7')
+              check('started',0x2000000c,0x53544152);check('count',0x20000004,want);check('seen',0x20000008,want);check('event',0x40002120,event);check('amount',0x4000254c,len('RDTE_UARTE_TX_29F7\n')*tx);check('guest_amount',0x20000014,len('RDTE_UARTE_TX_29F7\n')*want)
+              lines.append('    Log    RDTE_RESULT '+chip+' '+name+' count=$'+'{count} event=$'+'{event} amount=$'+'{amount}')
+              lines.append('    Execute Command    emulation RunFor "0.02"');check('repeat',0x20000004,want)
+              lines.append('    Execute Command    mach clear')
+              tests.append('\n'.join(lines))
+          (o/'nrf52.robot').write_text(header+'\n\n'.join(tests)+'\n')
+          PY
+      - name: Run actual Renode tests and retain native evidence
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.venv/bin:$PATH"
+          set +e
+          ./renode/renode-test out/nrf52.robot --results-dir out/results 2>&1 | tee out/qualification.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/native-test-exit.txt
+          mkdir -p out/results
+          for p in robot_output.xml log.html report.html; do
+            if [ -f "$p" ]; then cp "$p" out/results/; fi
+          done
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET,json
+          o=pathlib.Path('out')
+          paths=[o/'results/robot_output.xml'] if (o/'results/robot_output.xml').is_file() else list((o/'results').rglob('output.xml'))
+          assert paths, 'missing Robot result'
+          rows=[]
+          for p in paths:
+              root=ET.parse(p).getroot()
+              for t in root.iter('test'):
+                  s=t.find('status')
+                  rows.append({'test':t.attrib['name'],'status':s.attrib['status'],'messages':[m.text for m in t.iter('msg') if m.text and 'RDTE_RESULT ' in m.text]})
+          print(rows)
+          (o/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          assert len(rows)==6 and all(x['status']=='PASS' for x in rows)
+          assert (o/'native-test-exit.txt').read_text().strip()=='0'
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nordic-nrf52-uarte-r04
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
