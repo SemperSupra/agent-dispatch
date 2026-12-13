@@ -1,0 +1,86 @@
+name: RDTE WRT R23 independent combined ARM runtime qualification
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave10/**'
+      - '.github/workflows/rdte-wrt-r23-wave10.yml'
+permissions:
+  contents: read
+concurrency:
+  group: wrt-r23-wave10-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+jobs:
+  freestanding-arm-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize isolated ARM toolchain and emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld llvm python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w10"
+          "$RUNNER_TEMP/r23-w10/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - name: Execute actual combined freestanding ARM component
+        run: timeout 150 "$RUNNER_TEMP/r23-w10/bin/python" qualification/cre_wrt_r23_wave10/combined_arm.py
+      - name: Validate narrow qualification receipt
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-combined-arm/receipt.json"))
+          assert r["verdict"]=="PASS_COMBINED_ARM_RUNTIME_PREVIEW"
+          assert len(r["cases"])==22 and all(c["passed"] for c in r["cases"])
+          assert r["reproducible_build"] is True
+          assert all(not r[k] for k in ("original_firmware_executed","native_driver_executed","actual_hostcmd_response_generated","firmware_replaced","physical_device_accessed","radio_loader_compatible","f3_accepted","f4_accepted"))
+          PY
+          sha256sum out-combined-arm/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-combined-arm-runtime-receipt
+          path: out-combined-arm/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  independent-arm-linux-crosscheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize independent ARM Linux toolchain and QEMU
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+      - name: Compile and execute actual components under ARM Linux emulation
+        run: |
+          set -euo pipefail
+          mkdir -p out-arm-linux
+          d=qualification/cre_wrt_r23_wave10
+          arm-linux-gnueabihf-gcc -std=c11 -O2 -Wall -Wextra -Werror -mcpu=cortex-a9 -mfpu=vfpv3-d16 -marm -static "$d/arm_linux_crosscheck.c" "$d/hw_spec_preview.S" -o "$RUNNER_TEMP/crosscheck"
+          timeout 45 qemu-arm -cpu cortex-a9 "$RUNNER_TEMP/crosscheck" | tee out-arm-linux/tests.txt
+          python3 - "$RUNNER_TEMP/crosscheck" <<'PY'
+          import hashlib,json,pathlib,struct,subprocess,sys
+          p=pathlib.Path(sys.argv[1])
+          b=p.read_bytes()
+          assert b[:6]==b"\x7fELF\x01\x01" and struct.unpack_from("<H",b,18)[0]==40
+          log=pathlib.Path("out-arm-linux/tests.txt").read_text().splitlines()
+          cases=[line[5:] for line in log if line.startswith("PASS ")]
+          assert len(cases)==16 and log[-1]=="PASS_COUNT 16 actual_arm_preview=1 test_oracle=0"
+          d=pathlib.Path("qualification/cre_wrt_r23_wave10")
+          r={"schema":"rdte.independent-arm-linux-runtime-crosscheck/1","verdict":"PASS_ACTUAL_INDEPENDENT_ARM_LINUX_RUNTIME","compiler":subprocess.check_output(["arm-linux-gnueabihf-gcc","--version"],text=True).splitlines()[0],"emulator":subprocess.check_output(["qemu-arm","--version"],text=True).splitlines()[0],"elf_machine":"EM_ARM","elf_sha256":hashlib.sha256(b).hexdigest(),"elf_bytes":len(b),"source_sha256":{name:hashlib.sha256((d/name).read_bytes()).hexdigest() for name in ("runtime_arena.c","runtime_service.c","arm_linux_crosscheck.c","hw_spec_preview.S")},"cases":cases,"actual_preview_executed":True,"test_oracle_used":False,"original_firmware_executed":False,"native_driver_executed":False,"actual_hostcmd_response_generated":False,"physical_device_accessed":False,"firmware_replaced":False,"f3_accepted":False,"claim_ceiling":"INDEPENDENT_ARM_LINUX_USERSPACE_RUNTIME_CROSSCHECK_ONLY"}
+          pathlib.Path("out-arm-linux/receipt.json").write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(r,sort_keys=True))
+          PY
+          sha256sum out-arm-linux/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-arm-linux-runtime-crosscheck-receipt
+          path: out-arm-linux/
+          retention-days: 7
+          if-no-files-found: warn
