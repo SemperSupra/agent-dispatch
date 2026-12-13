@@ -1,0 +1,57 @@
+name: ARM64 pinned public source snapshot
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-source-snapshot-acquisition-20261130.yml'
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Acquire immutable public upstream source
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          git -C upstream ls-tree -r HEAD > out/source-tree.txt
+          cp upstream/COPYING out/
+          git -C upstream archive --format=tar.gz --prefix=oculus-linux-kernel/ HEAD > out/kernel-source-9667b255.tar.gz
+          sha256sum out/kernel-source-9667b255.tar.gz > out/source-sha256.txt
+          python3 - <<'PY'
+          import hashlib,json,pathlib,tarfile,collections
+          p=pathlib.Path('out/kernel-source-9667b255.tar.gz')
+          rows=[]; links=[]; seen=set()
+          with tarfile.open(p,'r:gz') as t:
+              for m in t:
+                  if m.name in seen:raise ValueError('duplicate tar path')
+                  seen.add(m.name)
+                  if m.isfile():
+                      f=t.extractfile(m);h=hashlib.sha256()
+                      for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+                      rows.append({'path':m.name,'size_bytes':m.size,'sha256':h.hexdigest()})
+                  elif m.issym():links.append({'path':m.name,'target':m.linkname})
+                  elif not m.isdir():raise ValueError('unexpected member type '+m.name)
+          assert any(x['path'].endswith('/COPYING') for x in rows)
+          assert any(x['path'].endswith('/eureka/eureka.dts') for x in rows)
+          # Full git archive from publicly published source, with file-specific license notices retained.
+          with open('out/source-files.jsonl','w') as f:
+              for r in rows:f.write(json.dumps(r,sort_keys=True)+'\n')
+          pathlib.Path('out/source-links.json').write_text(json.dumps(links,indent=2)+'\n')
+          print('regular files',len(rows),'symlinks',len(links),'compressed bytes',p.stat().st_size)
+          pathlib.Path('out/source-summary.json').write_text(json.dumps({'commit':'9667b2552f4ce199872b6f6cd7ae475ccc59c6ef','archive_bytes':p.stat().st_size,'regular_files':len(rows),'symlinks':len(links),'scope':'public upstream git archive, not stock firmware or approved content-manifest; individual license notices retained'},indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-pinned-public-source-snapshot
+          path: out/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
