@@ -2,10 +2,12 @@ import base64
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -89,6 +91,42 @@ class SealedExecutionContractTests(unittest.TestCase):
             capsule.write_bytes(raw)
             with self.assertRaises(worker.WorkerError):
                 worker.safe_extract(capsule, root / "work")
+
+    def test_capsule_receives_only_its_declared_environment(self):
+        raw = make_capsule([("run.sh", "echo ok\n", "file")])
+        revision = "a" * 40
+        ambient = {
+            "PATH": "/fixture/toolchain",
+            "WORKER_ONLY_FIXTURE": "kept in the parent",
+            "GITHUB_SHA": revision,
+        }
+        with tempfile.TemporaryDirectory() as td, \
+                patch.dict(os.environ, ambient, clear=True), \
+                patch.object(worker.subprocess, "run") as process, \
+                patch.object(worker, "seal_result") as seal:
+            process.return_value.returncode = 0
+            seal.side_effect = lambda _plain, _recipient, sealed: sealed.write_bytes(b"fixture")
+            output = Path(td) / "output"
+            self.assertEqual(worker.run_assignment(
+                assignment_id="rep-001",
+                capsule_b64=base64.b64encode(raw).decode(),
+                capsule_sha256=hashlib.sha256(raw).hexdigest(),
+                recipient=VALID_AGE_RECIPIENT,
+                timeout_seconds=30,
+                out_dir=output,
+            ), 0)
+            opts = process.call_args.kwargs
+            root = opts["cwd"].parent
+            self.assertEqual(opts["env"], {
+                "PATH": "/fixture/toolchain",
+                "LANG": "C.UTF-8",
+                "HOME": str(root / "home"),
+                "TMPDIR": str(root / "scratch"),
+                "SEALED_ASSIGNMENT_ID": "rep-001",
+                "SEALED_RESULT_DIR": str(root / "result" / "files"),
+            })
+            receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["worker_revision"], revision)
 
     def test_result_budget_truncates_streams_without_failing_small_results(self):
         with tempfile.TemporaryDirectory() as td:

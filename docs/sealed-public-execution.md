@@ -49,6 +49,10 @@ At runtime the worker sets:
 - `SEALED_ASSIGNMENT_ID` — opaque correlation identity;
 - `SEALED_RESULT_DIR` — directory for substantive result files.
 
+The capsule starts with the runner's `PATH`, the `C.UTF-8` locale, and fresh
+assignment-local `HOME` and `TMPDIR` directories. The worker reads GitHub
+metadata in the parent process when constructing its receipt.
+
 The capsule itself is public-observable execution material. Do not put information in it that the originating authority has not approved for public-runner exposure.
 
 ## Result contract
