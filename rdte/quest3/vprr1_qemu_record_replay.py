@@ -97,6 +97,10 @@ def validate_markers(serial):
 
 
 def validate_receipt(log_record, log_replay, receipt, rr_path=None):
+    # Raw UTF-8/ASCII serial bytes, including CRLF, must be identical.
+    # Ghidra/CRE evidence must not silently normalize producer bytes.
+    if log_record != log_replay:
+        return False
     if not validate_markers(log_record) or not validate_markers(log_replay):
         return False
     if receipt.get("scope") != "PUBLIC_SYNTHETIC_ARM64_RR":
@@ -177,6 +181,8 @@ def selftest():
         cases += 1
         rr_path.write_bytes(b"rr-source-known")
         assert not validate_receipt(marker, marker[:-1], base, rr_path)
+        cases += 1
+        assert not validate_receipt(marker, "noise\n" + marker, base, rr_path)
         cases += 1
         assert not validate_receipt(marker, marker, {"scope": "PUBLIC_SYNTHETIC_ARM64_RR"}, rr_path)
         cases += 1
@@ -315,8 +321,10 @@ def native(root):
             original_record_sha = sha(rrfile)
     if sha(rrfile) != original_record_sha:
         raise RuntimeError("replay mutated original record")
-    record = (root / "record/serial.log").read_text(errors="replace")
-    replay = (root / "replay/serial.log").read_text(errors="replace")
+    # read_text() applies universal-newline conversion and destroyed raw hash
+    # identity in first accepted-scope QEMU run; read original bytes instead.
+    record = (root / "record/serial.log").read_bytes().decode("ascii")
+    replay = (root / "replay/serial.log").read_bytes().decode("ascii")
     inputs = {"kernel": sha(kernel), "guest_elf": sha(exe),
               "initramfs": sha(image), "rrfile": sha(rrfile),
               "record_serial": hashlib.sha256(record.encode()).hexdigest(),
