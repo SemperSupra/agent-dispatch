@@ -1,0 +1,62 @@
+name: Quest 3 A11-B native Hexagon reset and incarnation fence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-a11b-native-reset.yml'
+      - 'rdte/quest3/a11b_hexagon_reset.py'
+permissions:
+  contents: read
+jobs:
+  receipt-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout public candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Offline positive and adversarial admission controls
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/a11b_hexagon_reset.py
+          python3 rdte/quest3/a11b_hexagon_reset.py --guard
+  native-reset:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [v68, v73]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout public candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build exact public Hexagon QEMU source
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1 clang-18 lld-18 llvm-18
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/qemu-source-pin.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 1100 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          ./qemu/build/qemu-system-hexagon --version > out/qemu-version.txt
+      - name: Qualify native QMP reset, guest re-ack, stale-fence and process replacement
+        env:
+          CPU: ${{ matrix.cpu }}
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/a11b_hexagon_reset.py
+      - name: Retain native inputs, QMP/QTest transcripts, first-failure traces and receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-a11b-${{ matrix.cpu }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
