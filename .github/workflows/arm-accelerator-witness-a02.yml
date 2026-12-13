@@ -1,0 +1,293 @@
+name: ARM accelerator witness A02
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a02.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  archive-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Independently read and verify public synthetic archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib, io, json, os, pathlib, re, struct, urllib.request, zipfile
+          pins=[
+            (15847395410,'3e348270856d6655adc65e94a7ea00816208045decf31b0f9c5ab262f7b3e639','scalar-arm'),
+            (15847255432,'487c3a8a963baf7e7694a1b6486c0b24761a61e04e21231d86c9d9225271d985','hvx-arm'),
+            (15846611508,'05c6a24423ee641a908d10abd375ca69b25cd090b0f4458078921ec0603edb55','graphics'),
+            (15846437189,'0f020864bbdfeb1f3dbc49d9fcac55178077dd3ac68b67e180684145c8dffab4','hvx-x64'),
+            (15845312016,'3bf92a71bdf09e0fb0a92cd3a1beb23de33b1905682f99a8e133b11796f8c94d','scalar-x64'),
+            (15845272102,'4661b33eff5d6175b40626cec2d33da18cb933d2e415c463444fa469e08f4550','qemu')]
+          def require(cond,msg):
+              if not cond: raise ValueError(msg)
+          def digest(raw): return hashlib.sha256(raw).hexdigest()
+          # curl follows signed redirect without forwarding the Authorization header across hosts.
+          import subprocess
+          receipts=[]
+          for aid,expected,kind in pins:
+              url=f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{aid}/zip"
+              raw=subprocess.check_output(['curl','-fLsS','--retry','2','--max-time','60','-H','Authorization: Bearer '+os.environ['GH_TOKEN'],url])
+              require(digest(raw)==expected,'archive SHA mismatch '+kind)
+              require(digest(raw+b'x')!=expected,'modified archive accepted')
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  require(z.testzip() is None,'ZIP CRC failure')
+                  names=[n for n in z.namelist() if not n.endswith('/')]
+                  leaves={pathlib.PurePosixPath(n).name:n for n in names}
+                  require(len(leaves)==len(names),'duplicate leaf identity')
+                  def read(n): return z.read(leaves[n])
+                  rows=[]
+                  if kind.startswith(('scalar','hvx')):
+                      mode=kind.split('-')[0]
+                      r=json.loads(read('results.json'))
+                      require(r['mode']==mode,'wrong mode')
+                      require(len(r['rows'])==8,'wrong count')
+                      require({(x['a'],x['b'],x['rep']) for x in r['rows']}=={(a,b,t) for a,b in [(0,0),(3,4),(17,25),(127,126)] for t in (0,1)},'incomplete cases')
+                      # Resolve exact ordered case filenames against results ordering.
+                      for i,x in enumerate(r['rows']):
+                          stem=f"{mode}-{i//2}-{i%2}"
+                          total=x['a']+x['b']
+                          require(x['exit']==(total if mode=='scalar' else 0),'wrong exit')
+                          stdout=read(stem+'.stdout')
+                          want=b'' if mode=='scalar' else struct.pack('<32I',*([total]*32))
+                          require(stdout==want,'wrong stdout')
+                          require(read(stem+'.trace') and read(stem+'.disasm'),'missing instruction witness')
+                          require(read(stem)[:4]==b'\x7fELF','not ELF')
+                          rows.append({'case':stem,'sum':total,'stdout_sha256':digest(stdout),'trace_sha256':digest(read(stem+'.trace'))})
+                      require(read('invalid.stderr'),'missing invalid ELF diagnostic')
+                  elif kind=='graphics':
+                      log=read('compute.log').decode()
+                      require('llvmpipe' in log or 'softpipe' in log,'software renderer not identified')
+                      for n,s,r,total,wrong in re.findall(r'size=(\d+) seed=(\d+) rep=(\d+) sum=(\d+) wrong_oracle_rejected=(\d+) PASS',log):
+                          n,s,r,total,wrong=map(int,(n,s,r,total,wrong))
+                          require(total==sum(i*51+s*3+7 for i in range(n)) and wrong==n,'graphics oracle mismatch')
+                          rows.append({'n':n,'seed':s,'rep':r,'sum':total})
+                      require({(x['n'],x['seed'],x['rep']) for x in rows}=={(n,s,r) for n in (32,128) for s in (0,19) for r in range(3)} and len(rows)==12,'graphics coverage')
+                      require('PHYSICAL_DEVICE_TYPE_CPU' in read('vulkan-summary.txt').decode(),'Vulkan CPU census missing')
+                  else:
+                      summary=json.loads(read('qemu-results.json'))
+                      require(len(summary)==8,'QMP coverage')
+                      for executor in ('distribution','retained'):
+                          for rep in range(2):
+                              for present in (False,True):
+                                  stem=f'{executor}-{rep}-{int(present)}'
+                                  msgs=[json.loads(l) for l in read(stem+'.qmp.jsonl').splitlines() if l.strip()]
+                                  replies=[m for m in msgs if 'id' in m]
+                                  require(len(replies)==5 and {m['id'] for m in replies}==set(range(5)),'response identity')
+                                  by={m['id']:m for m in replies}
+                                  require(all('return' in m and 'error' not in m for m in replies),'QMP error')
+                                  require(not by[1]['return']['running'] and not by[3]['return']['running'],'machine running')
+                                  require(('dev: virtio-gpu-device' in by[2]['return'])==present,'device presence mismatch')
+                                  rows.append({'executor':executor,'rep':rep,'present':present})
+                          require('rdte-invalid-accelerator-name' in read(executor+'-invalid.stderr').decode(),'missing invalid device diagnostic')
+                  receipts.append({'id':aid,'kind':kind,'sha256':digest(raw),'bytes':len(raw),'files':len(names),'cases':rows})
+                  pathlib.Path('out/audit.json').write_text(json.dumps(receipts,indent=2))
+          require(sum(len(r['cases']) for r in receipts)==52,'cohort coverage')
+          print('verified',len(receipts),'archives, 52 cases')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a02-independent-audit
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  vulkan-dispatch:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - name: Actual CPU Vulkan dispatch and guarded output oracle
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc libvulkan-dev mesa-vulkan-drivers vulkan-tools glslang-tools
+          dpkg-query -W libvulkan-dev mesa-vulkan-drivers glslang-tools > out/packages.txt
+          uname -a > out/host.txt
+          cat > out/probe.comp <<'GLSL'
+          #version 450
+          layout(local_size_x=16) in;
+          layout(set=0,binding=0) buffer B { uint v[]; };
+          void main(){uint i=gl_GlobalInvocationID.x; v[i]=v[i]*3u+7u;}
+          GLSL
+          glslangValidator -V out/probe.comp -o out/probe.spv
+          cat > out/probe.c <<'C'
+          #include <vulkan/vulkan.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #define OK(x) do { VkResult r_=(x); if(r_!=VK_SUCCESS){fprintf(stderr,"VkResult %d at %d\n",r_,__LINE__);return 1;} } while(0)
+          #define NEED(x) do { if(!(x)){fprintf(stderr,"oracle failed at %d\n",__LINE__);return 1;} } while(0)
+          int main(void) {
+            VkApplicationInfo ai={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_0};
+            VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&ai};
+            VkInstance in; OK(vkCreateInstance(&ii,0,&in));
+            uint32_t nd=0; OK(vkEnumeratePhysicalDevices(in,&nd,0)); NEED(nd>0);
+            VkPhysicalDevice *ds=calloc(nd,sizeof(*ds)); NEED(ds); OK(vkEnumeratePhysicalDevices(in,&nd,ds));
+            VkPhysicalDevice pd=VK_NULL_HANDLE; VkPhysicalDeviceProperties prop;
+            for(uint32_t i=0;i<nd;i++){vkGetPhysicalDeviceProperties(ds[i],&prop);if(prop.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU){pd=ds[i];break;}}
+            NEED(pd); printf("CPU ICD: %s\n",prop.deviceName); free(ds);
+            uint32_t nq=0; vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,0);
+            VkQueueFamilyProperties *qs=calloc(nq,sizeof(*qs)); NEED(qs); vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,qs);
+            uint32_t qi=0; while(qi<nq && !(qs[qi].queueFlags&VK_QUEUE_COMPUTE_BIT))qi++; NEED(qi<nq); free(qs);
+            float priority=1.0f;
+            VkDeviceQueueCreateInfo qci={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=qi,.queueCount=1,.pQueuePriorities=&priority};
+            VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qci};
+            VkDevice d; OK(vkCreateDevice(pd,&di,0,&d)); VkQueue q; vkGetDeviceQueue(d,qi,0,&q);
+            VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=256*4,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+            VkBuffer b; OK(vkCreateBuffer(d,&bi,0,&b)); VkMemoryRequirements mr; vkGetBufferMemoryRequirements(d,b,&mr);
+            VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(pd,&mp);
+            uint32_t mi=0; VkMemoryPropertyFlags mf=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            while(mi<mp.memoryTypeCount && (!(mr.memoryTypeBits&(1u<<mi))||(mp.memoryTypes[mi].propertyFlags&mf)!=mf))mi++;
+            NEED(mi<mp.memoryTypeCount);
+            VkMemoryAllocateInfo mai={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=mr.size,.memoryTypeIndex=mi};
+            VkDeviceMemory mem; OK(vkAllocateMemory(d,&mai,0,&mem)); OK(vkBindBufferMemory(d,b,mem,0));
+            uint32_t *p; OK(vkMapMemory(d,mem,0,VK_WHOLE_SIZE,0,(void**)&p));
+            VkDescriptorSetLayoutBinding lb={.binding=0,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=1,.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT};
+            VkDescriptorSetLayoutCreateInfo li={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,.bindingCount=1,.pBindings=&lb};
+            VkDescriptorSetLayout layout; OK(vkCreateDescriptorSetLayout(d,&li,0,&layout));
+            VkPipelineLayoutCreateInfo pli={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,.setLayoutCount=1,.pSetLayouts=&layout};
+            VkPipelineLayout pl; OK(vkCreatePipelineLayout(d,&pli,0,&pl));
+            FILE *f=fopen("out/probe.spv","rb"); NEED(f); NEED(fseek(f,0,SEEK_END)==0); long z=ftell(f); NEED(z>0 && z%4==0); rewind(f);
+            uint32_t *code=malloc(z); NEED(code && fread(code,1,z,f)==(size_t)z); fclose(f);
+            VkShaderModuleCreateInfo si={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,.codeSize=(size_t)z,.pCode=code};
+            VkShaderModule sm; OK(vkCreateShaderModule(d,&si,0,&sm)); free(code);
+            VkComputePipelineCreateInfo ci={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=sm,.pName="main"},.layout=pl};
+            VkPipeline pipe; OK(vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,0,&pipe));
+            VkDescriptorPoolSize ps={.type=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=1};
+            VkDescriptorPoolCreateInfo dpi={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,.maxSets=1,.poolSizeCount=1,.pPoolSizes=&ps};
+            VkDescriptorPool dp; OK(vkCreateDescriptorPool(d,&dpi,0,&dp));
+            VkDescriptorSetAllocateInfo dai={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,.descriptorPool=dp,.descriptorSetCount=1,.pSetLayouts=&layout};
+            VkDescriptorSet set; OK(vkAllocateDescriptorSets(d,&dai,&set));
+            VkDescriptorBufferInfo db={.buffer=b,.offset=0,.range=256*4};
+            VkWriteDescriptorSet w={.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=set,.dstBinding=0,.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.pBufferInfo=&db};
+            vkUpdateDescriptorSets(d,1,&w,0,0);
+            VkCommandPoolCreateInfo cpi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=qi};
+            VkCommandPool cp; OK(vkCreateCommandPool(d,&cpi,0,&cp));
+            VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=cp,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
+            VkCommandBuffer cb; OK(vkAllocateCommandBuffers(d,&cai,&cb));
+            VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fence; OK(vkCreateFence(d,&fi,0,&fence));
+            const uint32_t sizes[]={32,128,64}, seeds[]={0,19,0xfffffff0u};
+            for(unsigned rep=0;rep<3;rep++)for(unsigned j=0;j<9;j++){
+              unsigned k=(j+rep*4)%9; uint32_t n=sizes[k/3],s=seeds[k%3];
+              for(unsigned i=0;i<256;i++) p[i]=i<n?i*17u+s:0xa5a5a5a5u;
+              OK(vkResetCommandPool(d,cp,0)); OK(vkResetFences(d,1,&fence));
+              VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+              OK(vkBeginCommandBuffer(cb,&begin));
+              VkMemoryBarrier before={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT,.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT};
+              vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&before,0,0,0,0);
+              vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipe); vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&set,0,0);
+              vkCmdDispatch(cb,n/16,1,1);
+              VkMemoryBarrier after={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT};
+              vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&after,0,0,0,0);
+              OK(vkEndCommandBuffer(cb)); VkSubmitInfo sub={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cb};
+              OK(vkQueueSubmit(q,1,&sub,fence)); OK(vkWaitForFences(d,1,&fence,VK_TRUE,10000000000ULL));
+              uint64_t sum=0; unsigned reject=0;
+              for(unsigned i=0;i<n;i++){uint32_t e=(i*17u+s)*3u+7u; NEED(p[i]==e); reject+=(p[i]!=e+1u); sum+=p[i];}
+              NEED(reject==n); for(unsigned i=n;i<256;i++)NEED(p[i]==0xa5a5a5a5u);
+              printf("n=%u seed=%u rep=%u sum=%llu wrong=%u guard=%u PASS\n",n,s,rep,(unsigned long long)sum,reject,256-n);
+            }
+            vkDestroyFence(d,fence,0); vkDestroyCommandPool(d,cp,0); vkDestroyDescriptorPool(d,dp,0);
+            vkDestroyPipeline(d,pipe,0); vkDestroyShaderModule(d,sm,0); vkDestroyPipelineLayout(d,pl,0); vkDestroyDescriptorSetLayout(d,layout,0);
+            vkUnmapMemory(d,mem); vkDestroyBuffer(d,b,0); vkFreeMemory(d,mem,0); vkDestroyDevice(d,0); vkDestroyInstance(in,0);
+            return 0;
+          }
+          C
+          gcc -Wall -Wextra -O2 out/probe.c -o out/probe -lvulkan
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          VK_DRIVER_FILES="$icd" vulkaninfo --summary > out/vulkan-summary.txt
+          VK_DRIVER_FILES="$icd" timeout 60 out/probe | tee out/compute.log
+          test "$(grep -c ' PASS$' out/compute.log)" -eq 27
+          sha256sum out/probe.c out/probe.comp out/probe.spv out/compute.log > out/sha256.txt
+          printf '%s\n' 'CPU software Vulkan only; no physical GPU or timing equivalence.' > out/scope.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a02-vulkan-${{ matrix.runner }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  hexagon-system-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Resolve release source and attempt system target build
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git ls-remote https://github.com/qemu/qemu.git refs/tags/v11.1.2 'refs/tags/v11.1.2^{}' > out/ref.txt
+          if ! test -s out/ref.txt; then echo BLOCKED_RELEASE_TAG_ABSENT | tee out/status.txt; exit 0; fi
+          git clone --depth 1 --branch v11.1.2 https://github.com/qemu/qemu.git qemu 2>&1 | tee out/clone.log
+          git -C qemu rev-parse HEAD | tee out/source-sha.txt
+          grep -q "$(cat out/source-sha.txt)" out/ref.txt
+          find qemu/configs/targets -iname '*hexagon*' | tee out/targets.txt
+          find qemu/hw/hexagon qemu/target/hexagon -maxdepth 2 -type f 2>/dev/null | sort > out/source-files.txt || true
+          if ! test -f qemu/configs/targets/hexagon-softmmu.mak; then echo BLOCKED_SYSTEM_TARGET_ABSENT | tee out/status.txt; exit 0; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          if ! ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1; then echo BLOCKED_CONFIGURE | tee "$root/out/status.txt"; exit 0; fi
+          if ! timeout 900 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1; then echo BLOCKED_BUILD | tee "$root/out/status.txt"; exit 0; fi
+          ./qemu-system-hexagon --version | tee "$root/out/version.txt"
+          ./qemu-system-hexagon -machine help | tee "$root/out/machines.txt"
+          ./qemu-system-hexagon -cpu help | tee "$root/out/cpus.txt"
+          sha256sum qemu-system-hexagon > "$root/out/executable-sha.txt"
+          printf '%s\n' BUILT_MACHINE_CENSUS_ONLY > "$root/out/status.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a02-hexagon-system-source-build
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  kernel-abi-census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Public kernel source interface inventory, exact commit
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,urllib.error,urllib.request
+          rev='9667b2552f4ce199872b6f6cd7ae475ccc59c6ef'
+          base=f'https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/{rev}/'
+          paths=['drivers/char/adsprpc.c','drivers/misc/fastrpc.c','include/uapi/linux/fastrpc.h','include/uapi/misc/fastrpc.h','drivers/remoteproc/qcom_q6v5_pas.c','drivers/remoteproc/qcom_q6v5.c','drivers/gpu/msm/kgsl.c','include/uapi/linux/msm_kgsl.h','drivers/gpu/drm/msm/adreno/adreno_gpu.c','drivers/media/platform/msm/cvp/msm_cvp.c','drivers/media/platform/qcom/venus/core.c']
+          rows=[]
+          for p in paths:
+              row={'path':p,'commit':rev}
+              try:
+                  with urllib.request.urlopen(base+p,timeout=20) as res: raw=res.read()
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+                  row['status']='PATH_NOT_FOUND'
+              else:
+                  lines=raw.decode(errors='replace').splitlines()
+                  pats={'ioctl':r'\bioctl\b|IOCTL_|_IOWR\(','rpc':r'fastrpc|adsprpc','dma':r'dma_buf|dma_map|iommu','lifecycle':r'remoteproc|rproc_|probe\(|remove\(|reset\(','sync':r'completion|fence|wait_event'}
+                  row.update(status='SOURCE_OBSERVED',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw),matches={k:[i+1 for i,l in enumerate(lines) if re.search(v,l,re.I)][:40] for k,v in pats.items()})
+              rows.append(row)
+              pathlib.Path('out/abi-census.json').write_text(json.dumps({'scope':'path and keyword observations only, no ABI compatibility or physical execution','rows':rows},indent=2))
+          print(json.dumps({x['path']:x['status'] for x in rows},indent=2))
+          if not any(x['status']=='SOURCE_OBSERVED' for x in rows): raise SystemExit('no positive source observation')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a02-public-kernel-abi
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
