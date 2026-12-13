@@ -131,7 +131,7 @@ def native(out):
             dma_target_sha="c296c7107e7398724ce2ca242231388e9de7a54c"
             link_mode=command(["git","ls-tree","HEAD",dma_link],
                               cwd=source).decode().strip()
-            require(link_mode.startswith("120000 blob "+dma_link_sha+" "),
+            require(link_mode.split(maxsplit=3)[:3] == ["120000","blob",dma_link_sha] and link_mode.split(maxsplit=3)[-1] == dma_link,
                     "original DMA binding Git link mode/identity mismatch")
             require((source/dma_link).is_symlink() and
                     os.readlink(source/dma_link)==dma_link_text,
