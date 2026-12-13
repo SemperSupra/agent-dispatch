@@ -131,50 +131,59 @@ def validate_receipt(log_record, log_replay, receipt, rr_path=None):
 
 
 def selftest():
-    marker = "\n".join(("VP_RR1:BOOT:PASS",
-                        "VP_RR1:STATE:%016x" % expected_state(),
-                        "VP_RR1:END:PASS")) + "\n"
-    hashes = {"kernel": KERNEL_SHA,
-              "rrfile": hashlib.sha256(b"rr-source-known").hexdigest(),
-              "record_serial": hashlib.sha256(marker.encode()).hexdigest(),
-              "replay_serial": hashlib.sha256(marker.encode()).hexdigest()}
-    base = {"scope": "PUBLIC_SYNTHETIC_ARM64_RR", "sha256": hashes,
-            "passes": {
-                "record": {"qemu_exit": 0, "qmp_greeting": True,
-                           "qmp_paused": True, "qmp_resumed": True,
-                           "qmp_query_replay": True, "rr_mode": "record"},
-                "replay": {"qemu_exit": 0, "qmp_greeting": True,
-                           "qmp_paused": True, "qmp_resumed": True,
-                           "qmp_query_replay": True, "rr_mode": "play"}}}
-    assert validate_receipt(marker, marker, base)
-    cases = 0
-    for part in ("BOOT", "STATE", "END"):
-        for bad in (marker.replace("VP_RR1:" + part, "VP_RR1:CORRUPT", 1),
-                    marker + marker.splitlines()[0] + "\n"):
-            assert not validate_receipt(bad, marker, base)
-            cases += 1
-    for side in ("record", "replay"):
-        for k, v in (("qemu_exit", 1), ("qmp_greeting", False),
-                     ("qmp_paused", False), ("qmp_resumed", False),
-                     ("qmp_query_replay", False), ("rr_mode", "none")):
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vprr1-oracle-") as td:
+        rr_path = pathlib.Path(td) / "record.rr"
+        rr_path.write_bytes(b"rr-source-known")
+        marker = "\n".join(("VP_RR1:BOOT:PASS",
+                            "VP_RR1:STATE:%016x" % expected_state(),
+                            "VP_RR1:END:PASS")) + "\n"
+        hashes = {"kernel": KERNEL_SHA,
+                  "rrfile": sha(rr_path),
+                  "record_serial": hashlib.sha256(marker.encode()).hexdigest(),
+                  "replay_serial": hashlib.sha256(marker.encode()).hexdigest()}
+        base = {"scope": "PUBLIC_SYNTHETIC_ARM64_RR", "sha256": hashes,
+                "passes": {
+                    "record": {"qemu_exit": 0, "qmp_greeting": True,
+                               "qmp_paused": True, "qmp_resumed": True,
+                               "qmp_query_replay": True, "rr_mode": "record"},
+                    "replay": {"qemu_exit": 0, "qmp_greeting": True,
+                               "qmp_paused": True, "qmp_resumed": True,
+                               "qmp_query_replay": True, "rr_mode": "play"}}}
+        def accepts(r, rp=rr_path):
+            return validate_receipt(marker, marker, r, rp)
+        assert accepts(base)
+        cases = 0
+        for part in ("BOOT", "STATE", "END"):
+            for bad in (marker.replace("VP_RR1:" + part, "VP_RR1:CORRUPT", 1),
+                        marker + marker.splitlines()[0] + "\n"):
+                assert not validate_receipt(bad, marker, base, rr_path)
+                cases += 1
+        for side in ("record", "replay"):
+            for k, v in (("qemu_exit", 1), ("qmp_greeting", False),
+                         ("qmp_paused", False), ("qmp_resumed", False),
+                         ("qmp_query_replay", False), ("rr_mode", "none")):
+                changed = json.loads(json.dumps(base))
+                changed["passes"][side][k] = v
+                assert not accepts(changed)
+                cases += 1
+        for k in ("kernel", "record_serial", "replay_serial", "rrfile"):
             changed = json.loads(json.dumps(base))
-            changed["passes"][side][k] = v
-            assert not validate_receipt(marker, marker, changed)
+            changed["sha256"][k] = "f" * 64
+            assert not accepts(changed)
             cases += 1
-    for k in ("kernel", "record_serial", "replay_serial", "rrfile"):
-        changed = json.loads(json.dumps(base))
-        changed["sha256"][k] = "f" * 64
-        assert not validate_receipt(marker, marker, changed)
+        rr_path.write_bytes(b"record-corrupt")
+        assert not accepts(base)
         cases += 1
-    assert not validate_receipt(marker, marker[:-1], base)
-    cases += 1
-    assert not validate_receipt(marker, marker, {"scope": "PUBLIC_SYNTHETIC_ARM64_RR"})
-    cases += 1
-    print(json.dumps({"test": "VP-RR1", "result": "PASS",
-                      "positive": 1, "negative_refusals": cases,
-                      "expected_state": "%016x" % expected_state()},
-                     sort_keys=True))
-
+        rr_path.write_bytes(b"rr-source-known")
+        assert not validate_receipt(marker, marker[:-1], base, rr_path)
+        cases += 1
+        assert not validate_receipt(marker, marker, {"scope": "PUBLIC_SYNTHETIC_ARM64_RR"}, rr_path)
+        cases += 1
+        print(json.dumps({"test": "VP-RR1", "result": "PASS",
+                          "positive": 1, "negative_refusals": cases,
+                          "expected_state": "%016x" % expected_state()},
+                         sort_keys=True))
 
 def recv_json_line(s):
     buf = bytearray()
