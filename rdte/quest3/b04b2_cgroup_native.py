@@ -347,13 +347,28 @@ def run(root):
             qmp_receipt = {"greeting": bool(greeting.get("QMP")), "status": running.get("return")}
         remaining = max(1, deadline - time.monotonic())
         stdout, stderr = p.communicate(timeout=remaining)
-    except Exception:
-        p.kill()
+    except Exception as exc:
+        if p.poll() is None:
+            p.kill()
         stdout, stderr = p.communicate()
+        (root / "qmp.json").write_text(json.dumps(qmp_receipt, sort_keys=True, indent=2))
+        (root / "qemu.stderr").write_bytes(stderr)
+        (root / "qemu.stdout").write_bytes(stdout)
+        (root / "first-failure.json").write_text(json.dumps({
+            "classification": "NOT_EXECUTED_UNCLASSIFIED",
+            "error_type": type(exc).__name__, "error": str(exc),
+            "qemu_exit_code": p.returncode, "sha256": digests,
+            "qemu_args": cmd,
+        }, indent=2, sort_keys=True))
+        print("QEMU_FIRST_FAILURE: " + stderr.decode(errors="replace")[-4096:], flush=True)
+        if sockpath.exists():
+            sockpath.unlink()
         raise
     (root / "qmp.json").write_text(json.dumps(qmp_receipt, sort_keys=True, indent=2))
     (root / "qemu.stderr").write_bytes(stderr)
     (root / "qemu.stdout").write_bytes(stdout)
+    if sockpath.exists():
+        sockpath.unlink()
     log = serial.read_text(errors="replace") if serial.exists() else ""
     ok = verify_console(log, qmp_ok, p.returncode)
     receipt = {"class": "PUBLIC_SYNTHETIC_LINUX_COMPARATOR_ONLY", "test": "B04B2-CG1",
