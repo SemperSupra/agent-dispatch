@@ -107,8 +107,8 @@ def native(out):
         record = verify_overlay(name, original)
         (original_dir / name).write_bytes(original)
         prefix = out / name.removesuffix(".dts")
-        processed = prefix.with_suffix(".preprocessed.dts")
-        bytecode = prefix.with_suffix(".dtbo")
+        processed = Path(str(prefix) + ".preprocessed.dts")
+        bytecode = Path(str(prefix) + ".dtbo")
         command(["cpp", "-P", "-nostdinc", "-undef", "-D__DTS__",
                  "-I", str(include), "-I", str(source),
                  "-x", "assembler-with-cpp", str(source / name)], processed)
