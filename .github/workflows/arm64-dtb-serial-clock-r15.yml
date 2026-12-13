@@ -1,0 +1,100 @@
+name: ARM64 board serial census and virtual clock R15
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-dtb-serial-clock-r15.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  clock-rate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify and reuse exact relocated ELF and emulator bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15518970405/zip" -o prior.zip
+          echo '170ac65d5ef038dfafdc9fd46d0b5f845213de433709f5335bd79e5a572ac14e  prior.zip' | sha256sum -c
+          unzip -q prior.zip qemu-system-aarch64 clock-1000000.elf clock-2000000.elf clock.S clock-1000000.disasm clock-2000000.disasm -d out
+          echo 'c2d7a74251ece8f34d825ccf120118032872305689dcfee467c8ac9682ea93e3  out/qemu-system-aarch64' | sha256sum -c
+          echo '0e307bb55c4a4b0f1724a0ddeb1e9d16a986e69bcf820ebb55737c7af52cb336  out/clock-1000000.elf' | sha256sum -c
+          echo '3eecb1929c7ac79ce83cb5447a3bfb1e1b14ae1815e512f6e76105ea6d441cae  out/clock-2000000.elf' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Measure counter against fixed TCG instruction-count interval
+        run: |
+          set -euo pipefail
+          cat > out/probe.py <<'PY'
+          import os,json,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve());rows=[]
+          for name,n in [('short',1000000),('long',2000000),('repeat',2000000)]:
+              sock=pathlib.Path(name+'.qmp');dest=(o/(name+'.bin')).resolve()
+              env=os.environ.copy();env.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_MTIMER='1')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-cpu','cortex-a76,cntfrq=19200000','-accel','tcg','-icount','shift=0,sleep=off','-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/clock-'+str(n)+'.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'iterations':n,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);events.append({'direction':'recv','message':z});return z
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          for _ in range(10):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40400000,'size':64,'filename':str(dest)})
+                              vals=struct.unpack('<8Q',dest.read_bytes())
+                              if vals[0]==0x52445445434c4b31:break
+                          magic,cpu_freq,mmio_freq,it,cpu0,mm0,mm1,cpu1=vals
+                          cpu=cpu1-cpu0;mm=(mm1-mm0)&0xffffffff
+                          nominal=2*n*19200000/1e9;approx=2*n/52
+                          r.update(magic=magic,cpu_freq=cpu_freq,mmio_freq=mmio_freq,guest_iterations=it,cpu_delta=cpu,mmio_delta=mm,nominal_ticks=nominal,approx_ticks=approx,
+                                   observed_approximation=abs(mm-approx)<=8 and abs(cpu-approx)<=8,
+                                   observed_nominal=abs(mm-nominal)<=8 and abs(cpu-nominal)<=8)
+                          r['pass']=magic==0x52445445434c4b31 and cpu_freq==mmio_freq==19200000 and it==n and (r['observed_approximation'] or r['observed_nominal'])
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5);r['pass']=r['pass'] and r['exit']==0
+                  except Exception as e:
+                      r.update(error=repr(e),**{'pass':False})
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              r['stderr']=(o/(name+'.stderr')).read_text(errors='replace')[-4000:]
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'clock-results.json').write_text(json.dumps({'scope':'TCG icount shift=0 guest loop comparison, not calibrated physical or wall-clock timing. Eight-tick allowance for surrounding instructions and observation granularity. PASS means classifiable observation, not exact-rate qualification.','cases':rows},indent=2)+'\n')
+          raise SystemExit(0 if all(r.get('pass') for r in rows) else 1)
+          PY
+          python3 -m py_compile out/probe.py
+          python3 out/probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-clock-rate-exact-replay-r15
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
