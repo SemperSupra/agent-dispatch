@@ -1,0 +1,179 @@
+name: CRE MIPS native TCG static-vs-executed memory matrix
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-mips-native-memory-matrix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sourcebuilt-memory-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pinned source-safe substrate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Verify unchanged upstream sensor source
+        run: |
+          set -euo pipefail
+          test "$(git hash-object rdte/cre-mips/mips_tcg_plugin.c)" = "$(git rev-parse HEAD:rdte/cre-mips/mips_tcg_plugin.c)"
+          test "$(git hash-object rdte/quest3/vendor/qemu-8.2.2/qemu-plugin.h)" = "4daab6efd291214fab935ee3d44fad95f28152ee"
+          python3 rdte/cre-mips/mips_tcg_vantage.py selftest
+
+      - name: Install public QEMU build and MIPS assembly prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build meson python3-venv pkg-config \
+            libglib2.0-dev libpixman-1-dev binutils-mips-linux-gnu \
+            curl xz-utils ca-certificates
+
+      - name: Source-build exact QEMU 8.2.2 with MIPS TCG plugins
+        timeout-minutes: 24
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-matrix-src
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 2 \
+            --connect-timeout 20 --max-time 180 \
+            'https://download.qemu.org/qemu-8.2.2.tar.xz' \
+            --output .scratch/cre-mips-matrix-src/qemu-8.2.2.tar.xz
+          test "$(stat -c '%s' .scratch/cre-mips-matrix-src/qemu-8.2.2.tar.xz)" -eq 129398020
+          echo '847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  .scratch/cre-mips-matrix-src/qemu-8.2.2.tar.xz' | sha256sum --check
+          tar --extract --xz --file .scratch/cre-mips-matrix-src/qemu-8.2.2.tar.xz \
+            --directory .scratch/cre-mips-matrix-src --no-same-owner
+          cd .scratch/cre-mips-matrix-src/qemu-8.2.2
+          ./configure --target-list=mips-linux-user \
+            --enable-plugins --disable-system --disable-docs \
+            --disable-tools --disable-guest-agent --disable-sdl \
+            --disable-gtk --disable-werror
+          ninja -C build -j 2 qemu-mips
+          build/qemu-mips --version | head -n 1 | grep -Fx 'qemu-mips version 8.2.2'
+          printf 'CRE_MIPS_MATRIX_QEMU_BUILD_PASS\n'
+
+      - name: Execute independent static-vs-dynamic memory controls
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-matrix-report .scratch/cre-mips-matrix-work
+          export CRE_MATRIX_QEMU="$GITHUB_WORKSPACE/.scratch/cre-mips-matrix-src/qemu-8.2.2/build/qemu-mips"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, sys
+          root=pathlib.Path('.scratch/cre-mips-matrix-work').resolve()
+          report=pathlib.Path('.scratch/cre-mips-matrix-report/receipt.json')
+          plugin_src=pathlib.Path('rdte/cre-mips/mips_tcg_plugin.c')
+          so=root/'libcre_mips_matrix.so'
+          subprocess.run(['cc','-std=gnu11','-O2','-Wall','-Wextra','-Werror',
+                          '-fPIC','-shared','-fvisibility=hidden','-o',str(so),
+                          str(plugin_src)],check=True,capture_output=True,timeout=25)
+          base_header='''.set noreorder
+          .text
+          .globl _start
+          .type _start,@function
+          _start:
+            lui $t0,%hi(probe_word)
+            addiu $t0,$t0,%lo(probe_word)
+            addiu $t1,$zero,7
+          '''
+          base_tail='''
+            addiu $a0,$zero,7
+            addiu $v0,$zero,4001
+            syscall
+          .size _start,.-_start
+          .data
+          .balign 4
+          .globl probe_word
+          .type probe_word,@object
+          probe_word:
+            .word 0
+          .size probe_word,4
+          '''
+          cases={
+            'normal': ('sw $t1,0($t0)\nlw $t2,0($t0)\nnop',1,1,1,1),
+            'read_only': ('lw $t2,0($t0)\nnop',1,0,1,0),
+            'write_only': ('sw $t1,0($t0)',0,1,0,1),
+            'double_store': ('sw $t1,0($t0)\nsw $t1,0($t0)\nlw $t2,0($t0)\nnop',1,2,1,2),
+            'branch_skips_io': ('b bypass_io\nnop\nsw $t1,0($t0)\nlw $t2,0($t0)\nnop\nbypass_io:',0,0,1,1),
+          }
+          observed=[]
+          for name,(body,reads,writes,static_reads,static_writes) in cases.items():
+            src=root/(name+'.S')
+            obj=root/(name+'.o')
+            elf=root/(name+'.elf')
+            src.write_text(base_header+body+'\n'+base_tail,encoding='ascii')
+            subprocess.run(['mips-linux-gnu-as','-32','-march=mips32r2','-o',str(obj),str(src)],
+                           check=True,capture_output=True,timeout=15)
+            subprocess.run(['mips-linux-gnu-ld','-m','elf32btsmip','-e','_start',
+                            '-o',str(elf),str(obj)],check=True,capture_output=True,timeout=15)
+            content=elf.read_bytes()
+            assert len(content)<65536 and content[:6]==b'\x7fELF\x01\x02'
+            out=subprocess.run(['mips-linux-gnu-nm','-n',str(elf)],check=True,capture_output=True,text=True,timeout=10).stdout
+            sym={}
+            for line in out.splitlines():
+              parts=line.split()
+              if len(parts)==3 and parts[2] in ('_start','probe_word'):
+                assert parts[2] not in sym
+                sym[parts[2]]=int(parts[0],16)
+            assert set(sym)=={'_start','probe_word'} and sym['_start']!=sym['probe_word']
+            static=subprocess.run(['mips-linux-gnu-objdump','-d',str(elf)],
+                                  check=True,capture_output=True,text=True,timeout=10).stdout
+            static_sw=len(re.findall(r'\bsw\b',static))
+            static_lw=len(re.findall(r'\blw\b',static))
+            assert (static_lw,static_sw)==(static_reads,static_writes),(name,'STATIC_ORACLE_MISMATCH')
+            spec='file=%s,start=%#x,word=%#x'%(so,sym['_start'],sym['probe_word'])
+            env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LANG':'C','LC_ALL':'C',
+                 'QEMU_PLUGIN':spec}
+            run=subprocess.run([os.environ['CRE_MATRIX_QEMU'],'-cpu','24KEc',str(elf)],
+                               env=env,input=b'',capture_output=True,timeout=10,check=False)
+            assert run.returncode==7 and len(run.stdout)==0 and len(run.stderr)<65536,(name,'GUEST_OR_OUTPUT')
+            stderr=run.stderr.decode('utf-8',errors='replace')
+            assert stderr.count('CRE_MIPS_TCG_INSTALL:PASS')==1,(name,'PLUGIN_INSTALL')
+            entries=re.findall(r'^CRE_MIPS_TCG_FINAL:(\{[^\n]*\})$',stderr,re.M)
+            assert len(entries)==1,(name,'PLUGIN_FINAL')
+            result=json.loads(entries[0])
+            assert result['schema']=='cre.public.mips-tcg-memory/1'
+            assert result['scope']=='synthetic MIPS BE userspace TCG'
+            assert type(result['entry_executions']) is int and result['entry_executions']==1
+            assert type(result['successful_word_loads']) is int and result['successful_word_loads']==reads,(name,'LOAD_COUNT')
+            assert type(result['successful_word_stores']) is int and result['successful_word_stores']==writes,(name,'STORE_COUNT')
+            assert result['translated_insns']>0 and result['executed_insns']>0
+            observed.append({'case':name,'staticLoadOpcodes':static_lw,'staticStoreOpcodes':static_sw,
+                             'executedWordLoads':result['successful_word_loads'],
+                             'executedWordStores':result['successful_word_stores'],
+                             'executedEntries':result['entry_executions'],
+                             'guestExit':run.returncode,
+                             'syntheticElfSha256':hashlib.sha256(content).hexdigest()})
+          skipped=next(x for x in observed if x['case']=='branch_skips_io')
+          assert skipped['staticLoadOpcodes']==1 and skipped['staticStoreOpcodes']==1
+          assert skipped['executedWordLoads']==0 and skipped['executedWordStores']==0
+          result={'schema':'cre.public.mips-tcg-static-dynamic-matrix/1',
+                  'status':'EXECUTED_PASSED','claimCeiling':'PUBLIC_SOURCE_GENERATED_MIPS_NATIVE_MEMORY_DIFFERENTIAL_ONLY',
+                  'qemuVersion':'8.2.2','qemuSourceSha256':'847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3',
+                  'cpu':'24KEc_QEMU_TCG_NOT_REAL_DEVICE','pluginSha256':hashlib.sha256(so.read_bytes()).hexdigest(),
+                  'cases':observed,'staticWithoutExecutionDiscriminated':True,
+                  'noOriginalFritzBinary':True,'nativeMeshMembership':False,
+                  'networkOrRouterTouched':False,'mutationAuthority':'NONE','onlyDerivedReceipt':True}
+          with report.open('x',encoding='utf-8') as f: json.dump(result,f,sort_keys=True,indent=2);f.write('\n')
+          print('CRE_MIPS_STATIC_DYNAMIC_MEMORY_MATRIX_PASS cases=%d'%len(observed))
+          PY
+
+      - name: Upload source-safe bounded evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-mips-memory-matrix-derived
+          path: .scratch/cre-mips-matrix-report/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Remove ephemeral build, fixtures, plugins and receipts
+        if: always()
+        run: rm -rf .scratch/cre-mips-matrix-src .scratch/cre-mips-matrix-report .scratch/cre-mips-matrix-work
