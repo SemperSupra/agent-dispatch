@@ -75,7 +75,29 @@ def checked_readelf(path: Path, option: str) -> str:
     return p.stdout
 
 
-def static_shape(path: Path) -> dict:
+def standard_library_presence(dynamic: str, root: Path) -> dict:
+    """Count potential standard-library file names, never emit originals."""
+    names = re.findall(r"\(NEEDED\).*?\[([^\]]{1,160})\]", dynamic)
+    standard = ("lib", "usr/lib", "usr/local/lib")
+    found = 0
+    for name in names:
+        if ("/" in name or "\\\\" in name or name in (".", "..")
+                or "\x00" in name):
+            continue
+        if any((root / folder / name).is_file() or
+               (root / folder / name).is_symlink() for folder in standard):
+            found += 1
+    return {
+        "neededEntryCount": len(names),
+        "namePresentInStandardLibDirs": found,
+        "notFoundInStandardLibDirs": len(names) - found,
+        "searchScope": "STANDARD_LIB_DIR_NAMES_ONLY",
+        "loaderSuccessfullyResolvedImports": "NOT_PROVEN",
+        "libraryNamesPublished": False,
+    }
+
+
+def static_shape(path: Path, root: Path) -> dict:
     """Preserve structural COUNTS only. Never return readelf text/names."""
     header = base.parse_elf_header(path)
     if not header:
@@ -83,6 +105,7 @@ def static_shape(path: Path) -> dict:
     program = checked_readelf(path, "-l")
     dynamic = checked_readelf(path, "-d")
     symbols = checked_readelf(path, "--dyn-syms")
+    deps = standard_library_presence(dynamic, root)
     return {
         "elfClass": header["class"],
         "endian": header["endian"],
@@ -91,6 +114,7 @@ def static_shape(path: Path) -> dict:
         "interpreterProgramHeaders": len(re.findall(r"^\s*INTERP\s", program, re.M)),
         "loadProgramHeaders": len(re.findall(r"^\s*LOAD\s", program, re.M)),
         "neededLibraryCount": len(re.findall(r"\(NEEDED\)", dynamic)),
+        "standardLibNamePresence": deps,
         "relocationEntries": len(re.findall(r"\(REL(?:A)?\)", dynamic)),
         "undefinedDynamicSymbols": len(re.findall(r"^\s*\d+:.*\bUND\b", symbols, re.M)),
         "dynamicSymbolRows": len(re.findall(r"^\s*\d+:\s+[0-9a-fA-F]+\s", symbols, re.M)),
@@ -100,12 +124,26 @@ def static_shape(path: Path) -> dict:
     }
 
 
+def terminal_signal(returncode: int | None) -> str | None:
+    if returncode is None or returncode >= 0:
+        return None
+    try:
+        return signal.Signals(-returncode).name
+    except ValueError:
+        return "UNKNOWN_SIGNAL"
+
+
 def syscall_counts(raw: bytes) -> dict:
     """Count bounded QEMU guest syscall lines without publishing arguments."""
     counts = Counter({k: 0 for k in SYSCALL_FAMILIES})
     name_map = {name: family for family, names in SYSCALL_FAMILIES.items()
                 for name in names}
     observed = 0
+    last_family = "NONE"
+    errors = Counter({"ENOENT": 0, "EACCES": 0, "EPERM": 0,
+                      "ENOSYS": 0, "EFAULT": 0, "ECONNREFUSED": 0})
+    errnos = {2: "ENOENT", 13: "EACCES", 1: "EPERM", 38: "ENOSYS",
+              14: "EFAULT", 111: "ECONNREFUSED"}
     for line in raw.decode("utf-8", errors="replace").splitlines():
         # QEMU -strace emits: <pid> <syscall>(...)...
         m = re.match(r"^\s*\d+\s+([A-Za-z0-9_]+)\s*\(", line)
@@ -113,9 +151,17 @@ def syscall_counts(raw: bytes) -> dict:
             continue
         observed += 1
         family = name_map.get(m.group(1))
+        last_family = family or "other"
         if family:
             counts[family] += 1
+        errno = re.search(r"\berrno=(\d{1,3})\b", line)
+        if errno:
+            label = errnos.get(int(errno.group(1)))
+            if label:
+                errors[label] += 1
     return {"guestSyscallLinesObserved": observed,
+            "lastGuestSyscallFamily": last_family,
+            "errnoClassCounts": dict(sorted(errors.items())),
             "familyCounts": dict(sorted(counts.items())),
             "tracePrefixCapped": len(raw) >= LIMIT_SYSCALL_TEXT,
             "syscallArgumentsPublished": False}
@@ -186,6 +232,7 @@ def namespace_helper(args: argparse.Namespace) -> int:
         "exitClass": ("timed_out" if timed_out else
                       "signal" if proc.returncode < 0 else
                       "exited"),
+        "terminalSignalName": terminal_signal(proc.returncode),
         "exitCodeWhenNatural": (proc.returncode
                                if not timed_out and proc.returncode >= 0
                                else None),
@@ -240,7 +287,7 @@ def run_probe(args: argparse.Namespace) -> dict:
         "claimCeiling": "EXACT_ORIGINAL_MESHD_STATIC_OR_ISOLATED_ENTRY_ONLY",
     }
     if args.mode=="static":
-        receipt["static"] = static_shape(binary)
+        receipt["static"] = static_shape(binary, root)
         receipt["classification"] = "ORIGINAL_MESHD_ELF_STRUCTURE_OBSERVED"
     else:
         base.normalize_guest_absolute_symlinks(root)

@@ -81,10 +81,13 @@ class OriginalMeshVantageControls(unittest.TestCase):
                               "   1: 000000 0 FUNC GLOBAL DEFAULT UND vendorprivate\n",
             }
             with mock.patch.object(mesh,"checked_readelf",side_effect=lambda p,f:outputs[f]):
-                out=mesh.static_shape(p)
+                out=mesh.static_shape(p,Path(d))
             self.assertEqual(out["interpreterProgramHeaders"],1)
             self.assertEqual(out["loadProgramHeaders"],2)
             self.assertEqual(out["neededLibraryCount"],2)
+            self.assertEqual(out["standardLibNamePresence"]["neededEntryCount"],2)
+            self.assertEqual(out["standardLibNamePresence"]["notFoundInStandardLibDirs"],2)
+            self.assertEqual(out["standardLibNamePresence"]["loaderSuccessfullyResolvedImports"],"NOT_PROVEN")
             self.assertEqual(out["undefinedDynamicSymbols"],2)
             self.assertNotIn("vendorprivate",json.dumps(out))
             self.assertNotIn("secret-vendor",json.dumps(out))
@@ -100,6 +103,33 @@ class OriginalMeshVantageControls(unittest.TestCase):
         self.assertFalse(out["syscallArgumentsPublished"])
         self.assertNotIn("secret",json.dumps(out))
         self.assertNotIn("0xdeadbeef",json.dumps(out))
+        self.assertEqual(out["lastGuestSyscallFamily"],"ipc")
+        self.assertEqual(out["errnoClassCounts"]["ENOENT"],0)
+
+    def test_standard_library_presence_name_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            write(root,"lib/libc.so",b"not a real library")
+            out=mesh.standard_library_presence(
+                " 0x1 (NEEDED) Shared library: [libc.so]\\n"
+                " 0x1 (NEEDED) Shared library: [secret-vendor.so]\\n",root)
+            self.assertEqual(out["neededEntryCount"],2)
+            self.assertEqual(out["namePresentInStandardLibDirs"],1)
+            self.assertEqual(out["notFoundInStandardLibDirs"],1)
+            self.assertNotIn("secret",json.dumps(out))
+            self.assertNotIn("libc.so",json.dumps(out))
+
+    def test_termination_signal_and_errno_diagnostics(self):
+        self.assertEqual(mesh.terminal_signal(-11),"SIGSEGV")
+        self.assertEqual(mesh.terminal_signal(-4),"SIGILL")
+        self.assertIsNone(mesh.terminal_signal(0))
+        out=mesh.syscall_counts(
+            b'1 openat(AT_FDCWD,"/private/secret",0) = -1 errno=2 (No such file)\\n'
+            b'1 ioctl(9,88,0) = -1 errno=38 (Not implemented)\\n')
+        self.assertEqual(out["errnoClassCounts"]["ENOENT"],1)
+        self.assertEqual(out["errnoClassCounts"]["ENOSYS"],1)
+        self.assertEqual(out["lastGuestSyscallFamily"],"control")
+        self.assertNotIn("private",json.dumps(out))
 
     def test_admitted_source_static_probe_no_payload(self):
         with tempfile.TemporaryDirectory() as d:
