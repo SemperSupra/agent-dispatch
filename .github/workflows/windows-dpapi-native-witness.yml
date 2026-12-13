@@ -1,0 +1,41 @@
+name: Windows native DPAPI and cross-SID secret isolation witness
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-dpapi-native-witness.yml'
+      - 'rdte/windows-dpapi-secret-witness/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthetic-windows-dpapi-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  native-dpapi-currentuser:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Checkout only public synthetic DPAPI fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/windows-dpapi-secret-witness
+      - name: Test real Windows DPAPI in Windows PowerShell 5.1
+        working-directory: rdte/windows-dpapi-secret-witness
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          ./run.ps1
+          exit $LASTEXITCODE
+      - name: Upload nonsecret DPAPI caller and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-ps51-dpapi-currentuser-sid-witness
+          path: rdte/windows-dpapi-secret-witness/results/dpapi-report.json
+          if-no-files-found: error
+          retention-days: 7
