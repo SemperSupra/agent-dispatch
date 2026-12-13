@@ -1,0 +1,66 @@
+name: Method R7e custody boundary qualification
+on:
+  pull_request:
+    paths:
+      - "experiments/method_trials_r7e/**"
+      - ".github/workflows/method-r7e-custody.yml"
+permissions:
+  contents: read
+jobs:
+  custody:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Native source custody and 13 negative controls
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          for p in experiments/method_trials_r7e/custody.py experiments/method_trials_r7e/test_custody.py .github/workflows/method-r7e-custody.yml; do
+            test "$(git hash-object --no-filters -- "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          python3 -m unittest discover -s experiments/method_trials_r7e -p 'test_*.py' -v 2> "${RUNNER_TEMP}/r7e-suite.log"
+          cat "${RUNNER_TEMP}/r7e-suite.log"
+          grep -q '^Ran 20 tests ' "${RUNNER_TEMP}/r7e-suite.log"
+          grep -q '^OK$' "${RUNNER_TEMP}/r7e-suite.log"
+          if grep -Eq 'skipped=|^FAILED' "${RUNNER_TEMP}/r7e-suite.log"; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib,importlib.util,json,os,pathlib,subprocess
+          source=pathlib.Path('experiments/method_trials_r7e/custody.py')
+          spec=importlib.util.spec_from_file_location('r7e',source)
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          record=m.freeze(trial_id='native-smoke-001',source_commit=head,
+            requirement='Reject a malformed input with a bounded typed error.',
+            answer={'expected':'DENY','rule':'Malformed input must fail closed.'},
+            nonce=b'q'*32,budget_ms=30000)
+          p=m.view(record,'treatment')
+          m.validate_bound_view(record,p,'treatment')
+          result=m.assess_protocol(record,selector_id='selector-001',oracle_id='oracle-001',
+            treatment_id='treatment-001',assessor_id='assessor-001',
+            proposed_result={'trial_id':'native-smoke-001','observed':'DENY'},
+            claimed_elapsed_ms=100,claimed_review_ms=None,
+            provider_evidence={'source':'synthetic','verified':True})
+          receipt={'schema':'method-custody-r7e-native/v1',
+            'classification':'EXECUTED_PACKET_PROTOCOL_ONLY',
+            'independent_method_execution':result['classification'],
+            'independence_verified':result['independence_verified'],
+            'checkout_sha':head,
+            'source_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),
+            'role_packet_sha256':hashlib.sha256(p).hexdigest(),
+            'native_run_id':os.environ.get('GITHUB_RUN_ID'),
+            'python_version':subprocess.check_output(['python3','--version'],text=True).strip(),
+            'tests_run':20}
+          assert receipt['independent_method_execution']=='NOT_EXECUTED_RESOURCE_GATE'
+          assert receipt['independence_verified'] is False
+          print('R7E_RECEIPT '+json.dumps(receipt,sort_keys=True))
+          PY
