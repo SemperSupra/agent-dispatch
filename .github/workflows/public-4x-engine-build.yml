@@ -1,0 +1,160 @@
+name: Public 4X upstream build baseline
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/public-4x-engine-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'SemperSupra/agent-dispatch'
+    name: Build ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - engine: glsmac
+            repo: afwbkbc/glsmac
+            sha: 81ab9d48c6159bbc9e4ff03b17027cd8638d81a2
+          - engine: thinker
+            repo: induktio/thinker
+            sha: e7c7333dbfc8de243d949d773d665c084ff83862
+          - engine: freeciv21
+            repo: longturn/freeciv21
+            sha: 50d2b2a1e555cf1bfa5213ccbc36a4464fa618cd
+          - engine: opense4
+            repo: lowlevelmetal/OpenSE4
+            sha: ade8a5d43aebf59f2955054c918272dda4b3737e
+          - engine: freeee
+            repo: ekolis/FrEee
+            sha: f7060141c2641dd8688d7ea498898e9b07dfb610
+          - engine: freeorion
+            repo: freeorion/freeorion
+            sha: a4bbc79d7719384b32b8e7f47f60bb038fba70c4
+    steps:
+      - name: Pinned public upstream build and available tests
+        shell: bash
+        env:
+          ENGINE: ${{ matrix.engine }}
+          UPSTREAM: ${{ matrix.repo }}
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          E="$RUNNER_TEMP/engine-evidence"
+          mkdir -p "$E"
+          printf 'stage\texit_code\telapsed_seconds\n' > "$E/stages.tsv"
+          printf 'engine=%s\nrepo=%s\nexpected_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$ENGINE" "$UPSTREAM" "$SOURCE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$E/identity.txt"
+          uname -a >> "$E/identity.txt"
+          cat /etc/os-release >> "$E/identity.txt"
+          nproc >> "$E/identity.txt"
+          free -m >> "$E/identity.txt"
+          stage() {
+            local name="$1" start rc
+            shift
+            start=$(date +%s)
+            set +e
+            timeout --kill-after=20s 30m "$@" 2>&1 | tee "$E/$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\t%s\t%s\n' "$name" "$rc" "$(( $(date +%s) - start ))" >> "$E/stages.tsv"
+            return "$rc"
+          }
+          stage clone git clone --no-checkout "https://github.com/$UPSTREAM.git" "$RUNNER_TEMP/engine-source"
+          cd "$RUNNER_TEMP/engine-source"
+          stage checkout git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD >> "$E/identity.txt"
+          stage submodules git submodule update --init --recursive
+          case "$ENGINE" in
+            glsmac)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libfreetype-dev libsdl2-dev libsdl2-image-dev libglu-dev libglew-dev libossp-uuid-dev libyaml-cpp-dev
+              g++ --version >> "$E/identity.txt"
+              stage configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+              stage build cmake --build build --parallel 2
+              ;;
+            thinker)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends cmake ninja-build g++-mingw-w64-i686-posix
+              i686-w64-mingw32-g++-posix --version >> "$E/identity.txt"
+              stage configure cmake --preset ninja-release
+              stage build cmake --build --preset ninja-release --parallel 2
+              ;;
+            opense4)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends gcc-14 g++-14 cmake ninja-build glslc libvulkan-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libxkbcommon-dev libwayland-dev wayland-protocols libgl-dev libegl-dev libasound2-dev libpulse-dev
+              export CC=gcc-14 CXX=g++-14
+              "$CXX" --version >> "$E/identity.txt"
+              stage configure cmake --preset debug
+              stage build cmake --build --preset debug --parallel 2
+              stage tests ctest --preset debug --output-on-failure --timeout 120
+              ;;
+            freeciv21)
+              stage container_pull docker pull debian:13
+              docker image inspect debian:13 --format '{{.Id}} {{json .RepoDigests}}' >> "$E/identity.txt"
+              stage container_build docker run --rm --cpus=2 --memory=10g --cap-drop=ALL --security-opt=no-new-privileges -v "$PWD:/src" -v "$E:/evidence" -w /src debian:13 bash -euc '
+                export DEBIAN_FRONTEND=noninteractive
+                step() {
+                  n="$1"; shift; t=$(date +%s)
+                  set +e; "$@"; rc=$?; set -e
+                  printf "%s\t%s\t%s\n" "$n" "$rc" "$(( $(date +%s) - t ))" >> /evidence/container-stages.tsv
+                  return "$rc"
+                }
+                step dependencies apt-get update
+                step packages apt-get install -y --no-install-recommends git cmake ninja-build g++ python3 python3-venv gettext qt6-base-dev qt6-multimedia-dev qt6-svg-dev libkf6archive-dev liblua5.3-dev libsqlite3-dev libsdl2-mixer-dev libunwind-dev libdw-dev ca-certificates
+                git config --global --add safe.directory /src
+                g++ --version >> /evidence/identity.txt
+                step configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DALWAYS_ROOT=YES
+                step build cmake --build build --parallel 2
+                step tests ctest --test-dir build --output-on-failure --timeout 120
+              '
+              ;;
+            freeee)
+              stage sdk_info dotnet --info
+              if ! dotnet --list-sdks | grep -q '^11\.'; then
+                stage sdk_fetch curl --fail --location --silent --show-error https://dot.net/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh"
+                sha256sum "$RUNNER_TEMP/dotnet-install.sh" >> "$E/identity.txt"
+                stage sdk_install bash "$RUNNER_TEMP/dotnet-install.sh" --channel 11.0 --quality preview --install-dir "$RUNNER_TEMP/dotnet-11"
+                export DOTNET_ROOT="$RUNNER_TEMP/dotnet-11"
+                export PATH="$DOTNET_ROOT:$PATH"
+              fi
+              dotnet --info >> "$E/identity.txt"
+              stage restore dotnet restore FrEee.Tests/FrEee.Tests.csproj -p:SolutionDir="$PWD/"
+              stage build dotnet build FrEee.Tests/FrEee.Tests.csproj --configuration Release --no-restore -p:SolutionDir="$PWD/"
+              stage tests dotnet test FrEee.Tests/FrEee.Tests.csproj --configuration Release --no-build --no-restore -p:SolutionDir="$PWD/"
+              ;;
+            freeorion)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libboost-all-dev libglew-dev libogg-dev libopenal-dev libsdl2-dev libvorbis-dev libfreetype-dev python3-dev zlib1g-dev
+              g++ --version >> "$E/identity.txt"
+              stage configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBUILD_CLIENT_GG=OFF
+              stage build cmake --build build --parallel 2
+              stage tests ctest --test-dir build --output-on-failure --timeout 120
+              ;;
+            *) exit 2 ;;
+          esac
+          printf 'Original game files not provided. Gameplay parity NOT_TESTED. No binaries exported.\n' > "$E/scope.txt"
+      - name: Publish stage summary
+        if: always()
+        shell: bash
+        run: |
+          E="$RUNNER_TEMP/engine-evidence"
+          if [ -f "$E/stages.tsv" ]; then
+            cat "$E/stages.tsv" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain logs only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: upstream-build-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/engine-evidence/*.txt
+            ${{ runner.temp }}/engine-evidence/*.tsv
+            ${{ runner.temp }}/engine-evidence/*.log
+          if-no-files-found: warn
+          retention-days: 3
