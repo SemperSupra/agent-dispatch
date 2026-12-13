@@ -58,7 +58,7 @@ static void tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
     }
 }
 
-static void on_exit(qemu_plugin_id_t id, void *userdata)
+static void vp_plugin_atexit(qemu_plugin_id_t id, void *userdata)
 {
     (void)id; (void)userdata;
     char line[768];
@@ -91,6 +91,6 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
         return -1;
     }
     qemu_plugin_register_vcpu_tb_trans_cb(id, tb_trans);
-    qemu_plugin_register_atexit_cb(id, on_exit, NULL);
+    qemu_plugin_register_atexit_cb(id, vp_plugin_atexit, NULL);
     return 0;
 }
