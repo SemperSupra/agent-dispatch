@@ -1,0 +1,66 @@
+name: Method receipt gate prototype qualification
+on:
+  pull_request:
+    paths:
+      - "tools/method-gate/**"
+      - ".github/workflows/method-gate-prototype.yml"
+permissions:
+  contents: read
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute offline stdlib Go controls
+        working-directory: tools/method-gate
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go test -count=1 -v ./...
+          go vet ./...
+      - name: Native CLI positive and tampered-source negative smoke
+        working-directory: tools/method-gate
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go build -o "${RUNNER_TEMP}/method-gate" .
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          out = pathlib.Path(os.environ['RUNNER_TEMP'])
+          payload = b'public-synthetic-source\n'
+          (out / 'method-gate-source.txt').write_bytes(payload)
+          checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          r = {
+              'schema': 'semper-supra.method-gate/v1',
+              'checkout_sha': checkout,
+              'source_sha256': hashlib.sha256(payload).hexdigest(),
+              'subject': 'public/native-cli-smoke',
+              'control': {'tests_run': 11, 'skipped': 0, 'passed': True, 'no_fault_passed': True},
+              'cases': [{'id': 'valid-001', 'expected': 'ACCEPT', 'observed': 'ACCEPT'},
+                        {'id': 'negative-001', 'expected': 'DENY', 'observed': 'DENY'}],
+              'cost': {'oracle_calls': 2, 'wall_millis': 1, 'review_millis': None},
+              'claimed_independent_results': 1, 'same_ancestry': True,
+          }
+          (out / 'method-gate-receipt.json').write_text(json.dumps(r))
+          PY
+          "${RUNNER_TEMP}/method-gate" -receipt "${RUNNER_TEMP}/method-gate-receipt.json" -source "${RUNNER_TEMP}/method-gate-source.txt" -checkout "$(git rev-parse HEAD)" | tee "${RUNNER_TEMP}/method-gate-positive.json"
+          grep -q '"classification":"ADMISSIBLE_FOR_REVIEW"' "${RUNNER_TEMP}/method-gate-positive.json"
+          printf 'tampered' >> "${RUNNER_TEMP}/method-gate-source.txt"
+          if "${RUNNER_TEMP}/method-gate" -receipt "${RUNNER_TEMP}/method-gate-receipt.json" -source "${RUNNER_TEMP}/method-gate-source.txt" -checkout "$(git rev-parse HEAD)"; then
+            echo 'TAMPERED_SOURCE_WRONGLY_ADMITTED' >&2
+            exit 1
+          fi
+          echo 'METHOD_GATE_NATIVE_CLI_NEGATIVE_CONTROL=PASS'
