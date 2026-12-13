@@ -115,8 +115,14 @@ def main() -> int:
                     help="UTC timestamp from independently authenticated GitHub Actions run metadata, not a worker field")
     args = ap.parse_args()
     try:
-        member = args.receipt.with_name(base.toolbelt.EVIDENCE)
-        evidence = base.read_workload_evidence(base.toolbelt.PROFILE, args.receipt) if member.exists() else None
+        profiles = [
+            workload for workload, profile in base.PROFILE_EVIDENCE.items()
+            if args.receipt.with_name(profile.EVIDENCE).exists()
+            or args.receipt.with_name(profile.EVIDENCE).is_symlink()
+        ]
+        if len(profiles) > 1:
+            raise base.VerdictError("AMBIGUOUS_WORKLOAD_EVIDENCE")
+        evidence = base.read_workload_evidence(profiles[0], args.receipt) if profiles else None
         result = evaluate(
             assignment_json=args.assignment_json, receipt_bytes=args.receipt.read_bytes(),
             trusted_source_sha=args.source_sha, trusted_run_id=args.run_id,

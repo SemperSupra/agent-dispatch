@@ -24,8 +24,9 @@ SAFE_PATH = re.compile(r"^requests/gha/[a-z0-9][a-z0-9-]{2,63}\.json$")
 SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,79}$")
 SHAPES = {"ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64"}
 TOOLBELT_PROFILE = "toolbelt-m1-anchored-timeline-v1"
+FOUNDRY_DIRECTORY_PROFILE = "foundry-ioc-directory-custody-v1"
 WORKLOADS = {"arithmetic-oracle", "sealed-contract-native", "microsoft-devproxy-mock", "azurite-blob-transport", "mail-synthetic-baseline", "mail-openworker-policy", "mail-ragmail-loss-witness", "mail-evidence-go-challenge", "mail-openworker-headless-mail", "mail-openworker-scripted", "mail-temporal-swipl-r2","mail-temporal-postgres-r2", "mail-temporal-xtdb-r2","mail-xtdb-frozen-oracle-r3", "mail-qwen-real-cpu"}
-WORKLOADS.add(TOOLBELT_PROFILE)
+WORKLOADS.update((TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE))
 FIELDS = {"schema", "assignment_id", "runner", "workload", "timeout_seconds",
           "data_class", "max_attempts", "max_cost_usd"}
 MAX_BYTES = 4096
@@ -56,14 +57,16 @@ def read_request(name: str) -> tuple[dict, str]:
         raise Denied("RUNNER_SHAPE_NOT_ALLOWED")
     if not isinstance(obj["workload"], str) or obj["workload"] not in WORKLOADS:
         raise Denied("WORKLOAD_NOT_ALLOWED")
-    if obj["workload"] == TOOLBELT_PROFILE and (
-        name != f"requests/gha/{TOOLBELT_PROFILE}.json"
-        or obj["assignment_id"] != TOOLBELT_PROFILE
+    fixed_profile = obj["workload"]
+    if fixed_profile in (TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE) and (
+        name != f"requests/gha/{fixed_profile}.json"
+        or obj["assignment_id"] != fixed_profile
         or obj["runner"] != "ubuntu-24.04"
         or type(obj["timeout_seconds"]) is not int
         or obj["timeout_seconds"] != 240
     ):
-        raise Denied("TOOLBELT_FIXED_PROFILE_REQUIRED")
+        raise Denied("TOOLBELT_FIXED_PROFILE_REQUIRED" if fixed_profile == TOOLBELT_PROFILE
+                     else "FOUNDRY_DIRECTORY_FIXED_PROFILE_REQUIRED")
     if obj["workload"] == "mail-qwen-real-cpu":
         if (name != "requests/gha/mail-qwen-real-cpu-v1.json" or
                 obj["assignment_id"] != "mail-qwen-real-cpu-v1" or
@@ -103,6 +106,9 @@ def plan(name: str) -> dict:
 def _execute(workload: str, timeout: int) -> dict:
     if workload == TOOLBELT_PROFILE:
         from toolbelt_timeline_profile import execute
+        return execute(ROOT, timeout)
+    if workload == FOUNDRY_DIRECTORY_PROFILE:
+        from foundry_directory_custody_profile import execute
         return execute(ROOT, timeout)
     if workload == "azurite-blob-transport":
         # Fixed source, no input-substituted command, public Azurite emulator account only.
@@ -818,6 +824,8 @@ def run(name: str, expected_digest: str) -> dict:
     run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
     if verified and p["workload"] == TOOLBELT_PROFILE and run_attempt != "1":
         raise Denied("TOOLBELT_FIRST_NATIVE_ATTEMPT_REQUIRED")
+    if verified and p["workload"] == FOUNDRY_DIRECTORY_PROFILE and run_attempt != "1":
+        raise Denied("FOUNDRY_DIRECTORY_FIRST_NATIVE_ATTEMPT_REQUIRED")
     result = _execute(p["workload"], p["timeout_seconds"]) if verified else {
         "classification": "FAIL_RUNNER_SHAPE", "oracle_verified": False,
     }

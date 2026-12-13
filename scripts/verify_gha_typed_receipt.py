@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gha_workload_request as request
 import toolbelt_timeline_profile as toolbelt
+import foundry_directory_custody_profile as foundry_directory
 
 SCHEMA = "gha-workload-verdict/v1"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -32,6 +33,10 @@ RESULT_FIELDS = {
     toolbelt.PROFILE: {
         "classification", "oracle_verified", "fixture_retired", "runtime_evidence_sha256",
         "harness_commit", "foundry_commit",
+    },
+    foundry_directory.PROFILE: {
+        "classification", "oracle_verified", "fixture_retired", "runtime_evidence_sha256",
+        "foundry_commit", "predecessor_commit",
     },
     "arithmetic-oracle": {
         "classification", "oracle_verified", "task_count", "fixture_sha256"},
@@ -101,6 +106,7 @@ RESULT_FIELDS = {
         "venv_size_bytes", "elapsed_seconds", "verdict_sha256"},
 }
 MAX_RECEIPT = 8192
+PROFILE_EVIDENCE = {toolbelt.PROFILE: toolbelt, foundry_directory.PROFILE: foundry_directory}
 
 
 class VerdictError(ValueError):
@@ -155,11 +161,13 @@ def strict_json(raw: bytes):
 
 
 def read_workload_evidence(workload: str, receipt_path: Path) -> bytes | None:
-    if workload != toolbelt.PROFILE:
+    profile = PROFILE_EVIDENCE.get(workload)
+    if profile is None:
         return None
-    path = receipt_path.with_name(toolbelt.EVIDENCE)
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > toolbelt.MAX_EVIDENCE_BYTES:
-        raise VerdictError("TOOLBELT_RUNTIME_EVIDENCE_MISSING")
+    path = receipt_path.with_name(profile.EVIDENCE)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > profile.MAX_EVIDENCE_BYTES:
+        raise VerdictError("TOOLBELT_RUNTIME_EVIDENCE_MISSING" if profile is toolbelt
+                           else "FOUNDRY_DIRECTORY_RUNTIME_EVIDENCE_MISSING")
     return path.read_bytes()
 
 
@@ -223,6 +231,15 @@ def evaluate(
                 or result["harness_commit"] != toolbelt.HARNESS_COMMIT
                 or result["foundry_commit"] != toolbelt.FOUNDRY_COMMIT):
             raise VerdictError("TOOLBELT_INTEGRITY_OR_RETIREMENT_EVIDENCE_MISMATCH")
+    if p["workload"] == foundry_directory.PROFILE:
+        if (type(workload_evidence) is not bytes
+                or not 1 <= len(workload_evidence) <= foundry_directory.MAX_EVIDENCE_BYTES
+                or hashlib.sha256(workload_evidence).hexdigest() != foundry_directory.GOLD_EVIDENCE_SHA256
+                or result["runtime_evidence_sha256"] != foundry_directory.GOLD_EVIDENCE_SHA256
+                or result["fixture_retired"] is not True
+                or result["foundry_commit"] != foundry_directory.CANDIDATE
+                or result["predecessor_commit"] != foundry_directory.PREDECESSOR):
+            raise VerdictError("FOUNDRY_DIRECTORY_INTEGRITY_OR_RETIREMENT_EVIDENCE_MISMATCH")
     if p["workload"] == "microsoft-devproxy-mock":
         if (result.get("mock_only") is not True or
                 result.get("provider_access_verified") is not False or
