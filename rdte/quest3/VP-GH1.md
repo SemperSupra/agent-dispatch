@@ -16,7 +16,7 @@ Humans: inspect the PR workflow, source and DLE; locally run `python3 rdte/quest
 
 - Original public synthetic ELF source is embedded; compilation produces unstripped non-PIE ARM64 ET_EXEC. Cross `nm` independently supplies its named function address and size. Ghidra independently exports function intervals and entry, not program bytes.
 - QEMU linux-user TCG is a **separate process** running the synthetic ARM64 binary; `-d exec,nochain` produces executed TB records. An `in_asm` translation line alone is deliberately ignored. The raw executed-TB log must contain the exact independently measured function **entry PC**, not just a neighboring address.
-- `receipt.json`, `qemu-executed-tbs.log`, `ghidra-export.json` and synthetic guest stdout are retained as a native run artifact; hash comparisons run in a separate process. Missing evidence is not promoted by a green checkout or source-only host selftest.
+- `receipt.json`, original **public synthetic** `synthetic-arm64.elf`, original `nm.txt`, `qemu-executed-tbs.log`, `ghidra-export.json` and synthetic guest stdout are retained as a native run artifact. The four source/data hash comparisons run in a separate process; vendor/production images must never enter this public fixture. Missing evidence is not promoted by a green checkout or source-only host selftest.
 - `selftest` exercises one positive and adversarial parser refusals, including unobserved translation, absent entry PC, duplicate static function, malformed Ghidra ranges and false format/entry.
 
 ## Explicit non-claims and next gate
