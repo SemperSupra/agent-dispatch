@@ -324,6 +324,10 @@ jobs:
           else
             test -z "$ASSIGNMENT_ID"
             test -n "$REQUEST"
+            if [ "$REQUEST" = 'requests/gha/toolbelt-m1-anchored-timeline-v1.json' ]; then
+              echo 'TOOLBELT_DLE_ASSIGNMENT_REQUIRED' >&2
+              exit 2
+            fi
             python3 scripts/gha_workload_request.py --action plan --request "$REQUEST" --github-output "$GITHUB_OUTPUT"
           fi
 

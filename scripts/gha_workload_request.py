@@ -815,6 +815,9 @@ def run(name: str, expected_digest: str) -> dict:
     verified = system == "Linux" and machine == p["expected_machine"] and (
         runner_arch in (("X64",) if machine == "x86_64" else ("ARM64",))
     )
+    run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if verified and p["workload"] == TOOLBELT_PROFILE and run_attempt != "1":
+        raise Denied("TOOLBELT_FIRST_NATIVE_ATTEMPT_REQUIRED")
     result = _execute(p["workload"], p["timeout_seconds"]) if verified else {
         "classification": "FAIL_RUNNER_SHAPE", "oracle_verified": False,
     }
@@ -830,7 +833,7 @@ def run(name: str, expected_digest: str) -> dict:
         "data_class": "public-synthetic",
         "source_sha": os.environ.get("GITHUB_SHA", ""),
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),
-        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "run_attempt": run_attempt,
         "result": result,
         "qualified": verified and result["oracle_verified"] is True,
     }

@@ -48,6 +48,26 @@ class ToolBeltProfileTests(unittest.TestCase):
                 with self.assertRaisesRegex(request.Denied, "TOOLBELT_FIXED_PROFILE_REQUIRED"):
                     request.plan(toolbelt.REQUEST)
 
+    def test_native_toolbelt_run_requires_first_attempt_before_execution(self):
+        digest = request.plan(toolbelt.REQUEST)["request_sha256"]
+        effect = {"classification": "PASS", "oracle_verified": True}
+        with mock.patch.object(request.platform, "system", return_value="Linux"), \
+                mock.patch.object(request.platform, "machine", return_value="x86_64"), \
+                mock.patch.object(request, "_execute", return_value=effect) as execute:
+            for attempt in (None, "2", "01"):
+                env = {"RUNNER_ARCH": "X64"}
+                if attempt is not None:
+                    env["GITHUB_RUN_ATTEMPT"] = attempt
+                with self.subTest(attempt=attempt), mock.patch.dict(request.os.environ, env, clear=True):
+                    with self.assertRaisesRegex(request.Denied, "TOOLBELT_FIRST_NATIVE_ATTEMPT_REQUIRED"):
+                        request.run(toolbelt.REQUEST, digest)
+                    execute.assert_not_called()
+            with mock.patch.dict(request.os.environ, {"RUNNER_ARCH": "X64", "GITHUB_RUN_ATTEMPT": "1"}, clear=True):
+                receipt = request.run(toolbelt.REQUEST, digest)
+                self.assertTrue(receipt["qualified"])
+                self.assertEqual(receipt["run_attempt"], "1")
+                execute.assert_called_once_with(toolbelt.PROFILE, 240)
+
     def native_receipt(self, digest):
         plan = request.plan(toolbelt.REQUEST)
         result = {
