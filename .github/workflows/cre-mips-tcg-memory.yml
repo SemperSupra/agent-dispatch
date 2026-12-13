@@ -1,0 +1,79 @@
+name: CRE synthetic MIPS native TCG execution and memory cross-vantage
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-mips-tcg-memory.yml'
+      - 'rdte/cre-mips/mips_tcg_*'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pinned public QEMU header and deterministic mutation/negative oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object rdte/quest3/vendor/qemu-8.2.2/qemu-plugin.h)" = "4daab6efd291214fab935ee3d44fad95f28152ee"
+          python3 -m py_compile rdte/cre-mips/mips_tcg_vantage.py
+          python3 rdte/cre-mips/mips_tcg_vantage.py selftest
+          cc -O2 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden \
+             -std=gnu11 rdte/cre-mips/mips_tcg_plugin.c \
+             -o /tmp/libcre_mips_tcg_contract.so
+          nm -D /tmp/libcre_mips_tcg_contract.so | grep -E ' (qemu_plugin_version|qemu_plugin_install)$'
+
+  native-mips-tcg:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public stock dynamic QEMU userspace, BE MIPS binutils and GDB
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+             qemu-user binutils-mips-linux-gnu gdb-multiarch
+          qemu-mips --version
+      - name: Execute native TCG read/write with same-ELF GDB PC and negative controls
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-tcg
+          python3 rdte/cre-mips/mips_tcg_vantage.py native \
+             --receipt .scratch/cre-mips-tcg/receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r = json.loads(Path(".scratch/cre-mips-tcg/receipt.json").read_text())
+          assert r["status"] == "EXECUTED_PASSED"
+          assert r["claimCeiling"] == "NATIVE_PUBLIC_SYNTHETIC_MIPS_TCG_MEMORY_GDB_ONLY"
+          assert r["sameProcessGdbEntryMatchesStatic"] and r["badEntryBindingRefused"]
+          assert r["wrongEndianRefused"] and r["qemuProcessRetired"]
+          assert r["tcg"]["entry_executions"] == 1
+          assert r["tcg"]["successful_word_loads"] == 1
+          assert r["tcg"]["successful_word_stores"] == 1
+          assert not r["originalFritzBinaryExecuted"]
+          assert not r["creTraceRmiConnected"] and not r["nativeMeshMembership"]
+          assert r["mutationAuthority"] == "NONE"
+          print("CRE_MIPS_TCG_CROSS_VANTAGE_ACCEPTANCE_CANDIDATE_PASS")
+          PY
+      - name: Preserve only derived, bounded synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-public-synthetic-mips-tcg-memory
+          path: .scratch/cre-mips-tcg/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove scratch receipt
+        if: always()
+        run: rm -rf .scratch/cre-mips-tcg
