@@ -4,10 +4,11 @@ import hashlib
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import urllib.request
 import zipfile
+
+from windows_target_wheels import install_command
 
 
 PYTHON_URL = (
@@ -17,9 +18,7 @@ PYTHON_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c
 SOURCE = Path(__file__).resolve().parent
 
 
-def stage(output):
-    if sys.platform != "win32" or sys.version_info[:2] != (3, 12):
-        raise RuntimeError("Build the offline payload with Windows Python 3.12 AMD64")
+def stage(output, *, cross_build=False):
     if output.exists():
         raise FileExistsError(output)
 
@@ -29,6 +28,8 @@ def stage(output):
         application = staging / "api"
         wheels = staging / "packages"
         archive = staging / "python.zip"
+        command = install_command(SOURCE / "smoke-requirements.txt", wheels,
+                                  cross_build=cross_build)
         with urllib.request.urlopen(PYTHON_URL, timeout=60) as response:
             data = response.read(12_000_000)
         if hashlib.sha256(data).hexdigest() != PYTHON_SHA256:
@@ -40,13 +41,7 @@ def stage(output):
             "python312.zip\n.\n..\\packages\n..\\api\n", encoding="ascii"
         )
 
-        subprocess.run(
-            [sys.executable, "-m", "pip", "--isolated", "install",
-             "--index-url", "https://pypi.org/simple", "--require-hashes",
-             "--only-binary=:all:", "--no-compile", "--target", str(wheels),
-             "-r", str(SOURCE / "smoke-requirements.txt")],
-            check=True,
-        )
+        subprocess.run(command, check=True)
         application.mkdir()
         for filename in ("main.py", "capabilities.py", "run_smoke.py"):
             shutil.copy2(SOURCE / filename, application / filename)
@@ -68,4 +63,7 @@ def stage(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    stage(parser.parse_args().output.resolve())
+    parser.add_argument("--cross-build", action="store_true",
+                        help="Stage Windows AMD64 dependencies on Linux x64; guest validation still required")
+    args = parser.parse_args()
+    stage(args.output.resolve(), cross_build=args.cross_build)
