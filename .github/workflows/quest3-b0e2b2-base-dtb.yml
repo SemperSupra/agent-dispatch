@@ -46,7 +46,7 @@ jobs:
           git -C "$K" init -q
           git -C "$K" remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
           git -C "$K" sparse-checkout init --no-cone
-          git -C "$K" sparse-checkout set --no-cone 'arch/arm64/boot/dts/oculus/**' 'arch/arm64/boot/dts/qcom/**' 'include/dt-bindings/**'
+          git -C "$K" sparse-checkout set --no-cone 'arch/arm64/boot/dts/oculus/**' 'arch/arm64/boot/dts/qcom/**' 'arch/arm64/boot/dts/vendor/**' 'include/dt-bindings/**'
           git -C "$K" -c protocol.version=2 fetch --depth=1 --filter=blob:none origin dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
           git -C "$K" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
           test "$(git -C "$K" rev-parse HEAD)" = dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
