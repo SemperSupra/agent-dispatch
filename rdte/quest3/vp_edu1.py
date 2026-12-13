@@ -268,10 +268,31 @@ def run(out):
             qt, qm = QTest(qtest_socket), QMP(qmp_socket)
             if qm.cmd("query-status").get("running") is not False:
                 raise AssertionError("guestless QEMU not paused")
-            require(qt.rd(PCI), 0x11e81234, "EDU PCI identity")
+            # Do not silently assume PCI bus/device placement: require a real
+            # QTest ECAM ID and independently retain the QMP device topology.
+            topo = qm.cmd("query-pci")
+            (out / "qmp-pci-topology.json").write_text(
+                json.dumps(topo, sort_keys=True, indent=2) + "\n")
+            scan, matches = [], []
+            for bus in (0, 1):
+                for slot in range(32):
+                    addr = ECAM + (bus << 20) + (slot << 15)
+                    value = qt.rd(addr)
+                    if value not in (0, 0xffffffff):
+                        scan.append({"bus": bus, "slot": slot,
+                                     "ecam_address": addr, "vendor_device": value})
+                    if value == 0x11e81234:
+                        matches.append(addr)
+            (out / "qtest-pci-scan.json").write_text(
+                json.dumps({"nonempty": scan, "edu_matches": matches},
+                           sort_keys=True, indent=2) + "\n")
+            if len(matches) != 1:
+                raise AssertionError(f"expected exactly one QTest EDU PCI ID; found {len(matches)}")
+            pci_base = matches[0]
+            require(qt.rd(pci_base), 0x11e81234, "EDU PCI identity")
             observed("PCI_ID")
-            qt.wr(PCI + 0x10, BAR)
-            qt.cmd(f"writew {PCI + 4:#x} 0x6")
+            qt.wr(pci_base + 0x10, BAR)
+            qt.cmd(f"writew {pci_base + 4:#x} 0x6")
             require(qt.rd(BAR), 0x010000ed, "EDU MMIO identity")
             observed("BAR_IDENT")
             qt.wr(BAR + 4, 0x11223344)
@@ -347,6 +368,12 @@ def run(out):
             print(json.dumps({"qemu_version": version, "events": len(steps),
                               "dma_sha256": sha(PAYLOAD), "qemu_sha256": binary_hash}, sort_keys=True))
         except Exception as exc:
+            if qt:
+                (out / "qtest-first-failure.json").write_text(
+                    json.dumps(qt.trace, sort_keys=True, indent=2) + "\n")
+            if qm:
+                (out / "qmp-first-failure.json").write_text(
+                    json.dumps(qm.trace, sort_keys=True, indent=2) + "\n")
             (out / "first-failure.json").write_text(json.dumps({
                 "failure": type(exc).__name__, "detail": str(exc)[:1200],
                 "completed_events": [x["event"] for x in steps],
