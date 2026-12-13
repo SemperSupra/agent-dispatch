@@ -1,0 +1,50 @@
+name: CRE GHCR finite monitored body (public safe)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-ghcr-monitored-body.yml'
+      - 'scripts/qualify_cre_ghcr_body.sh'
+      - 'scripts/verify_cre_ghcr_body.py'
+      - 'tests/test_cre_ghcr_body.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: cre-ghcr-body-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Bounded provider evidence and refusal tests
+        run: python3 -m unittest -v tests/test_cre_ghcr_body.py
+
+  native-provider:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fresh GHCR pull, exact Docker body, foreign denial and retirement
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/qualify_cre_ghcr_body.sh
+      - name: Upload bounded public synthetic external-provider receipt
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cre-ghcr-finite-body-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cre-ghcr-body/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
