@@ -305,8 +305,11 @@ def run(root):
         raise RuntimeError("FAIL CLOSED kernel digest mismatch: " + digests["kernel"])
     sockpath = root / "qmp.sock"
     serial = root / "serial.log"
-    cmd = ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a57",
-           "-smp", "2", "-m", "1024", "-nographic", "-no-reboot", "-monitor", "none",
+    # Avoid implicit virtio/NIC/EFI-ROM dependencies that are unrelated to cgroups.
+    # An explicit UART remains attached for guest console evidence.
+    cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57",
+           "-smp", "2", "-m", "1024", "-nodefaults", "-nic", "none",
+           "-display", "none", "-no-reboot", "-monitor", "none",
            "-kernel", str(kernel), "-initrd", str(image),
            "-append", "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4",
            "-qmp", "unix:%s,server=on,wait=off" % sockpath,
