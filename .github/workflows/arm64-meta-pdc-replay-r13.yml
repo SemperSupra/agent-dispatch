@@ -1,0 +1,119 @@
+name: ARM64 Meta source PDC exact Image replay R13
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-meta-pdc-replay-r13.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize exact successful source-build inputs and console baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out prior emu diag
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15447449420 meta.zip
+          fetch 15486582493 emu.zip
+          fetch 15487619091 diag.zip
+          echo '1fa7e6dd2a29cef23e2a99a7e3f32c27542a9338b6ea5e971ed3aafcac43f683  meta.zip' | sha256sum -c
+          echo 'd46039876afb2246f349c635ea553e726a86934f009481aeba362caf25553f3a  emu.zip' | sha256sum -c
+          echo '265f9eda5981e0519b83e7321b2de983bf2892bc86babcd4de7c0544077a4dbe  diag.zip' | sha256sum -c
+          unzip -q meta.zip kernel kernel.config compat.patch -d prior
+          unzip -q emu.zip qemu-system-aarch64 -d emu
+          unzip -q diag.zip uart-corrected.dtb initramfs.cpio.gz -d diag
+          echo '6020d9b5a51e1f08955e254cbaeedc636814949dd0e3805449bebbf33ae6dc2a  prior/kernel' | sha256sum -c
+          echo '3a284830c44aa6d9547775746f91d5cc97c6fcc8522c388e8d7836f6519a5699  emu/qemu-system-aarch64' | sha256sum -c
+          echo '92573f0cdd8fafd71550fe7216bc97fe1a1d2e163bcf19aef47954a73e57b682  diag/uart-corrected.dtb' | sha256sum -c
+          echo 'db71b580ce08846d66373a5b200f96575bf2bece9c063b02fe98c761307c5b47  diag/initramfs.cpio.gz' | sha256sum -c
+          chmod 755 emu/qemu-system-aarch64
+          fetch 15489812123 candidate.zip
+          echo '1c0f8e5b32aaaa15360e6a5dd4716cd41099331430325628dafa69e7f508ce9a  candidate.zip' | sha256sum -c
+          unzip -q candidate.zip kernel kernel.config System.map pdc-symbols.txt config-difference.json build-exit.txt -d out
+          echo 'a1ddeabdaa1fa58a43d07b434969c2e8b9596e50b89eb8aa5f9f5e93a59c1e39  out/kernel' | sha256sum -c
+          test "$(cat out/build-exit.txt)" = 0
+          grep -Fx CONFIG_QCOM_PDC=y out/kernel.config
+          python3 -c 'import json;assert json.load(open("out/config-difference.json"))==[{"key":"CONFIG_QCOM_PDC","before":"m","after":"y"}]'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Compare original and built-in-PDC images on exact diagnostic profile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('emu/qemu-system-aarch64').resolve())
+          cases=[('baseline','prior/kernel',True),('pdc-built-in','out/kernel',True),('pdc-repeat','out/kernel',True)]
+          rows=[]
+          for name,kernel,pdc in cases:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_AOSS='offline')
+              for k in ('PDC','SPMI','TSENS'):env.pop('RDTE_EUREKA_'+k,None)
+              # SPMI and TSENS need PDC profile; preserve dependencies in positive cases.
+              if pdc:env.update(RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_TSENS='1')
+              sock=pathlib.Path('qmp-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel',kernel,'-initrd','diag/initramfs.cpio.gz','-dtb','diag/uart-corrected.dtb','-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel printk.devkmsg=on','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def log(d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('recv',z);return z
+                          def cmd(op):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              log('send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          greeting=recv();assert 'QMP' in greeting,greeting
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running'];cmd('cont')
+                          deadline=time.monotonic()+25
+                          while time.monotonic()<deadline:
+                              final=cmd('query-status')
+                              if not final['running']:break
+                              time.sleep(.15)
+                          if final['running']:cmd('stop');final=cmd('query-status')
+                          r['final_status']=final
+                          r['shutdown_events']=[e['message'] for e in events if e['message'].get('event')=='SHUTDOWN']
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              s=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              inv=re.findall(r'RDTE_R12_DEVICE [^\r\n]*',s)
+              def bound(node):return any(node in v and 'driver=absent' not in v for v in inv)
+              r.update({'serial_bytes':len(s.encode()),'ready':'RDTE_R12_INIT_READY' in s,'panic':'Kernel panic - not syncing' in s,'direct_uart':'RDTE_R12_DIRECT_UART_BYTES_7A15C9' in s,'pdc_bound':bound('interrupt-controller@b220000'),'spmi0_bound':bound('spmi@c42d000'),'spmi1_bound':bound('spmi@c432000'),'inventory':inv,'guest_shutdown':any(e.get('data',{}).get('reason')=='guest-shutdown' for e in r.get('shutdown_events',[]))})
+              r['boot_pass']=bool(r['ready'] and r['guest_shutdown'] and r['direct_uart'] and not r['panic'] and r.get('exit')==0)
+              r['observation_pass']='error' not in r and bool(s) and not r.get('final_status',{}).get('running',True)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(json.dumps(r),flush=True)
+          (o/'pdc-built-in-results.json').write_text(json.dumps({'cases':rows,'scope':'Same prior source patch with CONFIG_QCOM_PDC=y and recorded config delta. Real guest driver link observations; diagnostic AOSS/TSENS absent, not stock or physical readiness. Observation success separate from boot/binding.'},indent=2)+'\n')
+          assert len(rows)==3 and rows[0]['boot_pass'] and all(r['observation_pass'] for r in rows)
+          assert all(any(e['direction']=='recv' and 'QMP' in e['message'] for e in json.loads((o/(r['name']+'.qmp.json')).read_text())) for r in rows)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-meta-pdc-replay-r13
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
