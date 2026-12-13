@@ -225,7 +225,7 @@ def native() -> dict:
         symbols_exported = invoke(["nm", "-D", str(so)]).stdout
         need("qemu_plugin_install" in symbols_exported and
              "qemu_plugin_version" in symbols_exported, "PLUGIN_ABI_EXPORT")
-        spec = "%s,start=%#x,word=%#x" % (
+        spec = "file=%s,start=%#x,word=%#x" % (
             so, static["_start"], static["probe_word"])
         gdb.write_text("\n".join([
             "set pagination off", "set confirm off",
@@ -236,8 +236,9 @@ def native() -> dict:
         ]), encoding="ascii")
         os.chmod(gdb, 0o600)
         process = subprocess.Popen(
-            ["qemu-mips", "-cpu", "24KEc", "-plugin", spec,
-             "-g", str(sock), str(elf)],
+            ["qemu-mips", "-cpu", "24KEc", "-g", str(sock), str(elf)],
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                 "LANG": "C", "LC_ALL": "C", "QEMU_PLUGIN": spec},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=True)
         try:
@@ -276,10 +277,12 @@ def native() -> dict:
 
         # A TCG translation and even a normal exit do not prove the
         # source-bound dynamic-PC or successful load/store predicates.
-        bad_spec = "%s,start=%#x,word=%#x" % (
+        bad_spec = "file=%s,start=%#x,word=%#x" % (
             so, static["_start"] + 0x200000, static["probe_word"])
         bad = subprocess.run(
-            ["qemu-mips", "-cpu", "24KEc", "-plugin", bad_spec, str(elf)],
+            ["qemu-mips", "-cpu", "24KEc", str(elf)],
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                 "LANG": "C", "LC_ALL": "C", "QEMU_PLUGIN": bad_spec},
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=10, check=False)
         need(bad.returncode == 7, "BAD_BINDING_CONTROL_DID_NOT_EXECUTE")
@@ -303,6 +306,7 @@ def native() -> dict:
             "pluginSha256": hashlib.sha256(so.read_bytes()).hexdigest(),
             "headerGitBlob": HEADER_BLOB, "arch": "ELF32_BE_MIPS32R2",
             "cpuModel": "QEMU_24KEc_NOT_PHYSICAL_PARITY",
+            "pluginTransport": "QEMU_PLUGIN_LINUX_USER_ENV",
             "staticOracle": "mips-linux-gnu-nm",
             "sameProcessGdbEntryMatchesStatic": gdb_ok,
             "tcg": measurements,
