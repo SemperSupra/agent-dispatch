@@ -37,7 +37,9 @@ on:
       - 'scripts/gha_assignment_execute.py'
       - 'scripts/verify_gha_assignment_receipt.py'
       - 'scripts/toolbelt_timeline_profile.py'
+      - 'scripts/foundry_directory_custody_profile.py'
       - 'tests/test_toolbelt_timeline_profile.py'
+      - 'tests/test_foundry_directory_custody_profile.py'
       - 'tests/test_gha_assignment_execution.py'
       - 'tests/test_gha_workload_request.py'
       - 'scripts/provider_packet_contract.py'
@@ -85,6 +87,7 @@ jobs:
           python3 tests/test_verify_gha_typed_receipt.py -v
           python3 tests/test_gha_assignment_execution.py -v
           python3 -m unittest -v tests/test_toolbelt_timeline_profile.py
+          python3 -m unittest -v tests/test_foundry_directory_custody_profile.py
 
   devproxy-mock-only:
     if: github.event_name == 'pull_request' && !inputs.request
@@ -239,24 +242,26 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  toolbelt-timeline-native:
+  fixed-product-profile-native:
+    name: ${{ github.head_ref == 'rdte/foundry-directory-custody-typed-20261213' && 'foundry-directory-native' || 'toolbelt-timeline-native' }}
     if: >-
       github.repository == 'SemperSupra/agent-dispatch' && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'rdte/toolbelt-fixed-typed-profile-20261213' &&
+      (github.head_ref == 'rdte/toolbelt-fixed-typed-profile-20261213' ||
+       github.head_ref == 'rdte/foundry-directory-custody-typed-20261213') &&
       !inputs.request && !inputs.assignment && !inputs.assignment_id
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
-      REQUEST: requests/gha/toolbelt-m1-anchored-timeline-v1.json
+      REQUEST: ${{ github.head_ref == 'rdte/foundry-directory-custody-typed-20261213' && 'requests/gha/foundry-ioc-directory-custody-v1.json' || 'requests/gha/toolbelt-m1-anchored-timeline-v1.json' }}
       EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify the exact fixed Tool Belt CPU request
+      - name: Verify the exact fixed public product CPU request
         id: planned
         shell: bash
         run: |
@@ -270,8 +275,11 @@ jobs:
           GITHUB_SHA="$EXPECTED_SOURCE" python3 scripts/gha_workload_request.py --action run --request "$REQUEST" \
             --digest "$DIGEST" --receipt .gha-typed/receipt.json
       - name: Independently verify Tool Belt fixture retirement
-        if: always()
+        if: always() && env.REQUEST == 'requests/gha/toolbelt-m1-anchored-timeline-v1.json'
         run: python3 scripts/toolbelt_timeline_profile.py
+      - name: Independently verify Foundry directory fixture retirement
+        if: always() && env.REQUEST == 'requests/gha/foundry-ioc-directory-custody-v1.json'
+        run: python3 scripts/foundry_directory_custody_profile.py
       - name: Independently verify provider-bound CPU receipt
         run: |
           set -euo pipefail
@@ -283,11 +291,12 @@ jobs:
         if: always() && hashFiles('.gha-typed/receipt.json') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gha-typed-toolbelt-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gha-typed-${{ github.head_ref == 'rdte/foundry-directory-custody-typed-20261213' && 'foundry' || 'toolbelt' }}-pr-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             .gha-typed/receipt.json
             .gha-typed/verified.json
             .gha-typed/toolbelt-timeline.json
+            .gha-typed/foundry-directory-custody.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -326,6 +335,10 @@ jobs:
             test -n "$REQUEST"
             if [ "$REQUEST" = 'requests/gha/toolbelt-m1-anchored-timeline-v1.json' ]; then
               echo 'TOOLBELT_DLE_ASSIGNMENT_REQUIRED' >&2
+              exit 2
+            fi
+            if [ "$REQUEST" = 'requests/gha/foundry-ioc-directory-custody-v1.json' ]; then
+              echo 'FOUNDRY_DIRECTORY_DLE_ASSIGNMENT_REQUIRED' >&2
               exit 2
             fi
             python3 scripts/gha_workload_request.py --action plan --request "$REQUEST" --github-output "$GITHUB_OUTPUT"
@@ -369,6 +382,9 @@ jobs:
       - name: Independently verify Tool Belt fixture retirement
         if: always() && needs.plan.outputs.request_path == 'requests/gha/toolbelt-m1-anchored-timeline-v1.json'
         run: python3 scripts/toolbelt_timeline_profile.py
+      - name: Independently verify Foundry directory fixture retirement
+        if: always() && needs.plan.outputs.request_path == 'requests/gha/foundry-ioc-directory-custody-v1.json'
+        run: python3 scripts/foundry_directory_custody_profile.py
       - name: Independently verify provider-bound CPU receipt
         env:
           REQUEST: ${{ inputs.request }}
@@ -398,6 +414,7 @@ jobs:
             .gha-typed/receipt.json
             .gha-typed/verified.json
             .gha-typed/toolbelt-timeline.json
+            .gha-typed/foundry-directory-custody.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7

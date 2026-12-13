@@ -38,6 +38,7 @@ PROFILES = {
     "mail-temporal-xtdb-r2": "requests/gha/mail-temporal-xtdb-r2.json",
     "mail-xtdb-frozen-oracle-r3": "requests/gha/mail-xtdb-frozen-oracle-r3.json",
     profile.TOOLBELT_PROFILE: f"requests/gha/{profile.TOOLBELT_PROFILE}.json",
+    profile.FOUNDRY_DIRECTORY_PROFILE: f"requests/gha/{profile.FOUNDRY_DIRECTORY_PROFILE}.json",
 }
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")

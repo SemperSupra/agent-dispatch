@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import gha_assignment_contract as contract
 import gha_assignment_execute as execute
 import gha_workload_request as profile
+import foundry_directory_custody_profile as foundry_directory
 import toolbelt_timeline_profile as toolbelt
 import verify_gha_assignment_receipt as verifier
 
@@ -22,6 +23,8 @@ SOURCE = "a" * 40
 RUN_ID = "38544093548"
 TOOLBELT_TEST_EVIDENCE = b"synthetic Tool Belt receipt used only by the v2 binding test"
 TOOLBELT_TEST_DIGEST = hashlib.sha256(TOOLBELT_TEST_EVIDENCE).hexdigest()
+FOUNDRY_DIRECTORY_TEST_EVIDENCE = b"synthetic Foundry directory receipt used only by the v2 binding test"
+FOUNDRY_DIRECTORY_TEST_DIGEST = hashlib.sha256(FOUNDRY_DIRECTORY_TEST_EVIDENCE).hexdigest()
 
 
 def fresh(profile_id="cpu-x64-arithmetic-v1"):
@@ -178,6 +181,12 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
             "harness_commit": toolbelt.HARNESS_COMMIT, "foundry_commit": toolbelt.FOUNDRY_COMMIT,
             "runtime_evidence_sha256": TOOLBELT_TEST_DIGEST,
         }
+    elif profile_id == foundry_directory.PROFILE:
+        fixed_result = {
+            "oracle_verified": True, "classification": "PASS", "fixture_retired": True,
+            "foundry_commit": foundry_directory.CANDIDATE, "predecessor_commit": foundry_directory.PREDECESSOR,
+            "runtime_evidence_sha256": FOUNDRY_DIRECTORY_TEST_DIGEST,
+        }
     else:
         fixed_result = {"oracle_verified": True, "classification": "PASS"}
     with patch.object(profile.platform, "system", return_value="Linux"), \
@@ -236,6 +245,9 @@ class AssignmentExecutionTests(unittest.TestCase):
                 if profile_id == toolbelt.PROFILE:
                     with patch.object(toolbelt, "GOLD_EVIDENCE_SHA256", TOOLBELT_TEST_DIGEST):
                         v = check(raw, encoded, p["runner"], workload_evidence=TOOLBELT_TEST_EVIDENCE)
+                elif profile_id == foundry_directory.PROFILE:
+                    with patch.object(foundry_directory, "GOLD_EVIDENCE_SHA256", FOUNDRY_DIRECTORY_TEST_DIGEST):
+                        v = check(raw, encoded, p["runner"], workload_evidence=FOUNDRY_DIRECTORY_TEST_EVIDENCE)
                 else:
                     v = check(raw, encoded, p["runner"])
                 self.assertEqual(v["classification"], "PASS")
