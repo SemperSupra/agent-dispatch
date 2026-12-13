@@ -1,0 +1,144 @@
+name: CRE GPU R80 diagnostic protection and original driver frontier
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r80-protection-driver.yml'
+      - 'qualification/cre_gpu_r80_guard/**'
+      - 'qualification/cre_gpu_r80_driver/**'
+permissions:
+  contents: read
+jobs:
+  guard-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and execute finite independent guard oracle
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r80-policy"
+          mkdir -p "$root"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -O2 qualification/cre_gpu_r80_guard/policy_test.c -o "$RUNNER_TEMP/r80-policy-test"
+          "$RUNNER_TEMP/r80-policy-test" | tee "$root/result.json"
+          git rev-parse HEAD > "$root/executing-source.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r80-guard-oracle
+          path: ${{ runner.temp }}/r80-policy/
+          retention-days: 7
+          if-no-files-found: warn
+  guarded-build-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: acf101c86e430e4696c291a31a55e251c69b24e2
+          path: pinned-r72
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d17e91f97136f3b515919f42c214975484e88e3a
+          path: pinned-r05
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 455579e952e6648ade9c3475500ffd1eb1064b75
+          path: pinned-r78
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 87e740d1800bdcc1fb6f047c7bd67b8afd834b46
+          path: pinned-r53
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5bbe664cfa16e6829839d2f88a0a271cf2c97f51
+          path: pinned-r79
+          persist-credentials: false
+      - name: Prepare exact disposable source composition and guard
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-r72 rev-parse HEAD)" = acf101c86e430e4696c291a31a55e251c69b24e2
+          test "$(git -C pinned-r05 rev-parse HEAD)" = d17e91f97136f3b515919f42c214975484e88e3a
+          test "$(git -C pinned-r78 rev-parse HEAD)" = 455579e952e6648ade9c3475500ffd1eb1064b75
+          test "$(git -C pinned-r53 rev-parse HEAD)" = 87e740d1800bdcc1fb6f047c7bd67b8afd834b46
+          test "$(git -C pinned-r79 rev-parse HEAD)" = 5bbe664cfa16e6829839d2f88a0a271cf2c97f51
+          check=pinned-r79/qualification/cre_gpu_r79_composition/check.py
+          test "$(git hash-object "$check")" = 8e722987cce3dc1bb3a44a227c76ced52a5d7acb
+          root="$RUNNER_TEMP/r80-build"
+          mkdir -p "$root"
+          git init -q "$root/donor"
+          git -C "$root/donor" fetch --depth=1 https://github.com/yellows8/tegra_qemu.git 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C "$root/donor" checkout -q --detach FETCH_HEAD
+          python3 -B "$check" "$root" pinned-r72 pinned-r05 pinned-r78 pinned-r53
+          python3 -B qualification/cre_gpu_r80_guard/apply.py "$root"
+          patch="$GITHUB_WORKSPACE/pinned-r05/qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch"
+          test "$(git hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git -C "$root/donor" apply --check "$patch"
+          git -C "$root/donor" apply "$patch"
+          git -C "$root/donor" diff --check
+          git -C "$root/donor" diff > "$root/evidence/donor.diff"
+          git rev-parse HEAD > "$root/evidence/executing-source.txt"
+          git -C "$root/donor" rev-parse HEAD > "$root/evidence/donor-revision.txt"
+          cp "$root/donor/LICENSE" "$root/evidence/QEMU-LICENSE.txt"
+      - name: Compile only; never start the combined emulator
+        run: |
+          set -euo pipefail
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+          root="$RUNNER_TEMP/r80-build"
+          mkdir "$root/donor/build"
+          cd "$root/donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers 2>&1 | tee "$root/evidence/configure.log"
+          ninja -j4 qemu-system-aarch64 2>&1 | tee "$root/evidence/build.log"
+          test -x qemu-system-aarch64
+          sha256sum qemu-system-aarch64 > "$root/evidence/unstripped-sha256.txt"
+          cp qemu-system-aarch64 "$root/evidence/tegra-qemu-system-aarch64"
+          strip --strip-unneeded "$root/evidence/tegra-qemu-system-aarch64"
+          sha256sum "$root/evidence/tegra-qemu-system-aarch64" > "$root/evidence/binary-sha256.txt"
+          readelf -hW "$root/evidence/tegra-qemu-system-aarch64" > "$root/evidence/elf-header.txt"
+          { cat /etc/os-release; cc --version; ld --version; getconf GNU_LIBC_VERSION; } > "$root/evidence/build-environment.txt"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"r80-build/evidence"
+          b=p/"tegra-qemu-system-aarch64"
+          out={"classification":"PASS","scope":"build-only, not runtime qualification",
+               "binary_bytes":b.stat().st_size,"binary_sha256":hashlib.sha256(b.read_bytes()).hexdigest(),
+               "native_execution":"NOT_RUN","native_r75":"NOT_RUN","admission":False}
+          (p/"build-result.json").write_text(json.dumps(out,sort_keys=True,indent=2)+"\n")
+          print("R80_BUILD_ONLY",json.dumps(out,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r80-guarded-build
+          path: ${{ runner.temp }}/r80-build/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  driver-source-frontier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract ordered milestones from exact original GPL source
+        run: |
+          set -euo pipefail
+          python3 -B qualification/cre_gpu_r80_driver/audit.py "$RUNNER_TEMP/r80-driver"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r80-driver-frontier
+          path: ${{ runner.temp }}/r80-driver/result.json
+          retention-days: 7
+          if-no-files-found: warn
