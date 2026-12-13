@@ -1,0 +1,448 @@
+name: ARM64 IRQ transaction and evidence R36
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-irq-transaction-evidence-r36.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  irq-domains:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact diagnostic DT and pinned interrupt drivers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813826137 gdsc.zip
+          fetch 15844734050 ns.zip
+          echo '168e17aec9f827a4662959f97780555e0ff569be75bd47be9a90633e4b831692  gdsc.zip' | sha256sum -c
+          echo '89eadfe5d6616eb3e64fa2d09e5140f578d624f0af5f762c5b97733c9d71959d  ns.zip' | sha256sum -c
+          unzip -q gdsc.zip composed.dtb vendor-probe.py -d out
+          unzip -q ns.zip namespaces-r35.json -d out
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          base=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          src() { curl -fLsS --retry 2 "$base/$1" -o "out/$2"; test "$(git hash-object "out/$2")" = "$3"; }
+          src drivers/of/irq.c of-irq.c 5c4254ab5d83a24ad9dd514098f3dddcba4eeedc
+          src drivers/irqchip/irq-gic-v3.c irq-gic-v3.c c722adbb91b6474b9506575181c445ec3db3a042
+          src drivers/irqchip/qcom-pdc.c qcom-pdc.c 635800667875ea8190e396475b0b8705f986d37c
+          src drivers/pinctrl/qcom/pinctrl-msm.c pinctrl-msm.c cc731390a7030cba4c110763bb7db4a8def02952
+          src drivers/pinctrl/qcom/pinctrl-anorak.h pinctrl-anorak.h e3f6256dc699eaada051a4fb87a00812358492f1
+          src drivers/mailbox/qcom-ipcc.c qcom-ipcc.c 584700cd15855181dfb41c9485db28e5612cdc5b
+          src drivers/soc/qcom/smp2p.c smp2p.c df65d3ccee9b66fa34393b484514630595763441
+          src drivers/spmi/spmi-pmic-arb.c spmi-pmic-arb.c 874d3641d005a277c47b2dc738f88a6ba59c0bf5
+          src techpack/display/msm/sde/sde_irq.c sde_irq.c e8574156512e449813a5ba32bf4bb76a50f757ae
+      - name: Resolve typed interrupt specifiers and source-defined routes without flattening domains
+        run: |
+          set -euo pipefail
+          cat > out/irq-r36.py <<'PY'
+          import collections,json,pathlib,re
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def text(n):return (o/n).read_text()
+          def has(n,*tokens):need(all(t in text(n) for t in tokens),n+' source witness')
+          has('of-irq.c','p = of_get_parent(child)','of_get_property(p, "#interrupt-cells", NULL)','"interrupts-extended"','of_property_read_bool(ipar, "interrupt-controller")','"interrupt-map-mask"')
+          has('irq-gic-v3.c','fwspec->param[1] + 32','fwspec->param[1] + 16')
+          has('qcom-pdc.c','region->parent_base + pin - region->pin_base','"qcom,pdc-ranges"','parent_fwspec.param[0] = 0')
+          has('pinctrl-msm.c','map->gpio == child','*parent = map->wakeirq','"wakeup-parent"')
+          has('qcom-ipcc.c','qcom_ipcc_get_hwirq(intspec[0], intspec[1])','generic_handle_irq(virq)','platform_get_irq(pdev, 0)')
+          has('smp2p.c','irq_domain_xlate_twocell','irq_domain_add_linear(node, 32','platform_get_irq(pdev, 0)')
+          has('spmi-pmic-arb.c','fwspec->param_count != 4','spec_to_hwirq(intspec[0], intspec[1], intspec[2], apid)','"periph_irq"')
+          has('sde_irq.c','irq_find_mapping','generic_handle_irq','platform_get_irq')
+          root='/' if '/' in dt else ''
+          def parent(p):return p.rsplit('/',1)[0] or root
+          def ints(p,k):return cells(dt[p][k])
+          def one(p,k):
+              v=ints(p,k);need(len(v)==1,p+' '+k);return v[0]
+          def compat(p):return dt[p].get('compatible',b'').rstrip(b'\0').decode().split('\0')
+          ph={}
+          for p,d in dt.items():
+              if 'phandle' in d:
+                  v=one(p,'phandle');need(v not in ph and v!=0,'phandle');ph[v]=p
+          def enabled(p):
+              while True:
+                  if dt[p].get('status',b'okay\0') not in (b'okay\0',b'ok\0'):return False
+                  if p==root:return True
+                  p=parent(p)
+          def controller(p):
+              seen=set()
+              while True:
+                  need(p not in seen,'parent cycle');seen.add(p)
+                  if 'interrupt-parent' in dt[p]:p=ph[one(p,'interrupt-parent')]
+                  else:
+                      need(p!=root,'parent absent');p=parent(p)
+                  if '#interrupt-cells' in dt[p]:return p
+          def decode_extended(v,lookup,width):
+              rows=[];i=0
+              while i<len(v):
+                  t=lookup[v[i]];w=width(t);i+=1
+                  need(0<w<=16 and i+w<=len(v),'extended cardinality')
+                  rows.append((t,v[i:i+w]));i+=w
+              return rows
+          def decode_plain(v,t,w):
+              need(0<w<=16 and len(v)%w==0,'plain cardinality')
+              return [(t,v[i:i+w]) for i in range(0,len(v),w)]
+          def width(p):return one(p,'#interrupt-cells')
+          rows=[];by_node=collections.defaultdict(list);extended_nodes=[]
+          for p,d in sorted(dt.items()):
+              if not enabled(p):continue
+              if 'interrupts-extended' in d:
+                  need('interrupts' not in d,'mixed properties require policy')
+                  spec=decode_extended(ints(p,'interrupts-extended'),ph,width);extended_nodes.append(p)
+              elif 'interrupts' in d:
+                  t=controller(p);spec=decode_plain(ints(p,'interrupts'),t,width(t))
+              else:continue
+              for i,(t,v) in enumerate(spec):
+                  need(enabled(t) and 'interrupt-controller' in dt[t],'non-controller or disabled route')
+                  row={'node':p,'index':i,'controller':t,'cells':v};rows.append(row);by_node[p].append(row)
+          gics=[p for p in dt if 'arm,gic-v3' in compat(p) and 'interrupt-controller' in dt[p]]
+          need(len(gics)==1,'GIC');gic=gics[0]
+          pdcs=[p for p in dt if 'qcom,pdc' in compat(p) and 'interrupt-controller' in dt[p]]
+          need(len(pdcs)==1,'PDC');pdc=pdcs[0];need(controller(pdc)==gic,'PDC parent')
+          v=ints(pdc,'qcom,pdc-ranges');need(len(v)%3==0,'PDC range format')
+          ranges=list(zip(v[::3],v[1::3],v[2::3]))
+          pdc_map={}
+          for start,spi,count in ranges:
+              need(count>0,'PDC empty range')
+              for i in range(count):
+                  need(start+i not in pdc_map,'PDC overlap');pdc_map[start+i]=spi+i
+          match=re.search(r'anorak_pdc_map\[\]\s*=\s*\{(.*?)\};',text('pinctrl-anorak.h'),re.S);need(match is not None,'GPIO map')
+          pairs=[tuple(map(int,m)) for m in re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*\}',match[1])]
+          gpio_map=dict(pairs);need(len(gpio_map)==len(pairs)>0 and set(gpio_map.values())<=set(pdc_map),'GPIO wake mappings')
+          def classify(row):
+              t=row['controller'];v=row['cells'];c=compat(t)
+              if t==gic:
+                  need(len(v)==3 and v[0] in (0,1),'unsupported GIC form')
+                  return {'kind':'GIC_SPI' if v[0]==0 else 'GIC_PPI','intid':v[1]+(32 if v[0]==0 else 16),'spi':v[1] if v[0]==0 else None}
+              if t==pdc:
+                  need(len(v)==2,'PDC width')
+                  return {'kind':'PDC_HIERARCHICAL','pin':v[0],'parent_spi':pdc_map.get(v[0])}
+              if 'qcom,anorak-pinctrl' in c:
+                  need(len(v)==2 and ph[one(t,'wakeup-parent')]==pdc,'GPIO geometry')
+                  pin=gpio_map.get(v[0]);return {'kind':'GPIO_MUX_WITH_OPTIONAL_WAKE_ROUTE','gpio':v[0],'wake_pdc_pin':pin,'potential_wake_spi':pdc_map[pin] if pin is not None else None,'transport_node':t}
+              if 'qcom,ipcc' in c:
+                  need(len(v)==3,'IPCC width');return {'kind':'IPCC_CLIENT_SIGNAL','client':v[0],'signal':v[1],'transport_node':t}
+              if 'qcom,spmi-pmic-arb' in c:
+                  need(len(v)==4 and v[0]<=15 and v[1]<=255 and v[2]<=7,'SPMI specifier')
+                  return {'kind':'SPMI_SLAVE_PERIPHERAL_IRQ','slave':v[0],'peripheral':v[1],'line':v[2],'transport_node':t}
+              if 'qcom,smp2p' in compat(parent(t)):
+                  need(len(v)==2 and v[0]<32,'SMP2P specifier')
+                  return {'kind':'SMP2P_SHARED_BIT','bit':v[0],'transport_node':parent(t)}
+              if 'qcom,sde-kms' in c:
+                  need(len(v)==1,'SDE width');return {'kind':'SDE_MUX_SOURCE','source':v[0],'transport_node':t}
+              if 'qcom,pci-msm' in c:
+                  need(len(v)==1,'PCI width')
+                  return {'kind':'PCI_CONTROLLER_LOCAL_SPECIFIER','local':v[0],'runtime_translation':'UNQUALIFIED'}
+              raise ValueError('unknown controller '+t)
+          for r in rows:r.update(classify(r))
+          # Transport chains are shared routes, not new independent SPI allocations.
+          def transport(node,seen=()):
+              need(node not in seen,'transport cycle')
+              need(node in by_node,'missing transport')
+              result=[]
+              for row in by_node[node]:
+                  k=row['kind']
+                  if k=='GIC_SPI':result.append({'spi':row['spi'],'via':node})
+                  elif k=='PDC_HIERARCHICAL':
+                      if row['parent_spi'] is not None:result.append({'spi':row['parent_spi'],'via':node,'pdc_pin':row['pin']})
+                  elif 'transport_node' in row:result.extend(transport(row['transport_node'],seen+(node,)))
+                  else:raise ValueError('unqualified transport '+k)
+              return result
+          for r in rows:
+              if 'transport_node' in r:r['shared_transport']=transport(r['transport_node'])
+          # The pinned generic OF parser stops at interrupt-controller. Treat PCI
+          # map destinations as advertised reservations, not proven driver routing.
+          advertised=[]
+          for p,d in dt.items():
+              if not enabled(p) or 'interrupt-map' not in d:continue
+              need('qcom,pci-msm' in compat(p),'unclassified nexus')
+              ac,ic=one(p,'#address-cells'),width(p);mask=ints(p,'interrupt-map-mask')
+              need(len(mask)==ac+ic,'mask')
+              raw=ints(p,'interrupt-map');i=0;keys=set()
+              while i<len(raw):
+                  need(i+ac+ic+1<=len(raw),'map truncated')
+                  child=raw[i:i+ac+ic];i+=ac+ic;dst=ph[raw[i]];i+=1
+                  pac=one(dst,'#address-cells') if '#address-cells' in dt[dst] else 0
+                  w=width(dst);need(i+pac+w<=len(raw),'map destination truncated')
+                  dest_addr=raw[i:i+pac];dest=raw[i+pac:i+pac+w];i+=pac+w
+                  key=tuple(a&b for a,b in zip(child,mask));need(key not in keys,'map ambiguity');keys.add(key)
+                  need(dst==gic and len(dest)==3 and dest[0]==0,'unclassified map destination')
+                  advertised.append({'node':p,'masked_child_key':list(key),'parent':dst,'parent_address':dest_addr,'cells':dest,'spi':dest[1],'scope':'ADVERTISED_NOT_NATIVE_PROOF'})
+          count=collections.Counter(r['kind'] for r in rows)
+          direct={r['spi'] for r in rows if r['kind']=='GIC_SPI'}
+          pool=set(range(112,176))
+          known=direct|{r['spi'] for r in advertised}|set(pdc_map.values())
+          prior=json.loads((o/'namespaces-r35.json').read_text())['platform_bus_direct_spi_conflicts']
+          need(len(rows)==439 and len({r['controller'] for r in rows})==13 and count['GIC_SPI']==344 and count['GIC_PPI']==7,'exact census')
+          need(len(advertised)==5 and len(direct&pool)==15 and len(known&pool)==20,'exclusion census')
+          need(set(prior)<direct&pool,'prior correction')
+          neg=0
+          for f in (lambda:decode_extended([9],{1:'a'},lambda _:2),lambda:decode_extended([1,0],{1:'a'},lambda _:2),lambda:decode_plain([0,1,2],'a',2),lambda:decode_plain([1],'a',0)):
+              try:f()
+              except (ValueError,KeyError):neg+=1
+              else:raise ValueError('negative accepted')
+          result={'records':rows,'kind_counts':dict(sorted(count.items())),'controllers':len({r['controller'] for r in rows}),'extended_nodes':extended_nodes,'pdc_ranges':ranges,'gpio_wake_pairs':pairs,'pci_advertised_routes':advertised,'direct_pool_conflicts':sorted(direct&pool),'known_pool_exclusions':sorted(known&pool),'added_direct_conflicts':sorted((direct&pool)-set(prior)),'not_yet_qualified':sorted(pool-known),'syntax_negative_controls':neg,'admission':'BLOCKED_NATIVE_AND_PRODUCTION_IRQ_QUALIFICATION','scope':'source-defined diagnostic DT routing and shared transport; no actual IRQ injection, runtime routing proof, device allocation or hardware operation'}
+          (o/'irq-r36.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k not in ('records','gpio_wake_pairs','extended_nodes')}))
+          PY
+          python3 out/irq-r36.py
+          python3 -O out/irq-r36.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-irq-domains-r36
+          path: |
+            out/irq-r36.*
+            out/*.c
+            out/pinctrl-anorak.h
+          retention-days: 7
+          if-no-files-found: error
+  transaction-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact R35 offline reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15847094685/zip" -o prior.zip
+          echo 'd6fbcc9589a8ada90f10f675e7163c6d855fc67f3454bf7922695cdea7ca9071  prior.zip' | sha256sum -c
+          unzip -q prior.zip protector-r35.py -d out
+          echo '1cf2950f432733f9569e201622d4a303072c4f060cb0413fa636a5ac42abc386  out/protector-r35.py' | sha256sum -c
+      - name: Qualify pure preview and guarded commit against complete synthetic policy
+        run: |
+          set -euo pipefail
+          cat > out/transaction-r36.py <<'PY'
+          import copy,hashlib,json,pathlib,random
+          o=pathlib.Path('out');ns={}
+          exec((o/'protector-r35.py').read_text().split('# Exhaustive small-space comparison')[0],ns)
+          Plan=ns['Plan']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def canonical(x):return json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False)
+          def digest(x):return hashlib.sha256(canonical(x).encode()).hexdigest()
+          # Complete synthetic fixture only; policy identity is not authentication.
+          policy={'width':32,'excluded':[[3,5],[16,19]],'irq_pool':list(range(8)),'irq_excluded':[2,5],'admitted':True}
+          class Ledger:
+              def __init__(self,p,inc=1):
+                  self.p=copy.deepcopy(p);self.policy_id=digest(self.p)
+                  self.plan=Plan(**self.p);self.inc=inc;self.rev=0
+              def state(self):return json.loads(self.plan.snapshot())
+              def snapshot(self):return {'policy':self.policy_id,'incarnation':self.inc,'revision':self.rev,'state':self.state()}
+              def prepare(self,req):
+                  need(type(req) is list and req and (req[0]=='allocate' and len(req)==4 or req[0]=='release' and len(req)==2),'request')
+                  trial=copy.deepcopy(self.plan)
+                  result=trial.allocate(*req[1:]) if req[0]=='allocate' else (trial.release(req[1]),None)
+                  trial.validate()
+                  return {'policy':self.policy_id,'incarnation':self.inc,'revision':self.rev,'base':digest(self.state()),'request':copy.deepcopy(req),'decision':result[0],'effect':result[1],'candidate':digest(json.loads(trial.snapshot()))},trial
+              def commit(self,ticket):
+                  before=self.snapshot()
+                  if ticket.get('policy')!=self.policy_id:return 'DENY_POLICY',None
+                  if ticket.get('incarnation')!=self.inc or ticket.get('revision')!=self.rev or ticket.get('base')!=digest(self.state()):return 'DENY_STALE',None
+                  try:fresh,trial=self.prepare(ticket['request'])
+                  except (ValueError,TypeError,KeyError):return 'DENY_INPUT',None
+                  if ticket!=fresh:return 'DENY_ALTERED',None
+                  if fresh['decision'] in ('ALLOCATED','RELEASED'):
+                      need(fresh['candidate']!=fresh['base'],'empty commit')
+                      self.plan=trial;self.rev+=1
+                  else:need(self.snapshot()==before,'noncommit mutation')
+                  return fresh['decision'],copy.deepcopy(fresh['effect'])
+              @classmethod
+              def recover(cls,p,s,expected_digest):
+                  need(digest(s)==expected_digest,'snapshot content identity')
+                  need(set(s)=={'policy','incarnation','revision','state'},'snapshot fields')
+                  need(type(s['incarnation']) is int and s['incarnation']>0 and type(s['revision']) is int and s['revision']>=0,'snapshot generation')
+                  obj=cls(p,s['incarnation']+1);need(s['policy']==obj.policy_id,'snapshot policy')
+                  state=s['state'];need(set(state)=={'live','seen'},'snapshot state')
+                  need(type(state['live']) is dict and type(state['seen']) is dict,'snapshot collections')
+                  seen=state['seen'];live=state['live'];need(set(live)<=set(seen),'missing identity')
+                  for rid,spec in seen.items():
+                      need(type(rid) is str and rid and type(spec) is list and len(spec)==2 and type(spec[0]) is int and 0<spec[0]<=obj.plan.width and type(spec[1]) is int and 0<=spec[1]<=len(obj.plan.irq_pool),'stored request')
+                  for rid,v in live.items():
+                      need(set(v)=={'lo','hi','irqs'} and type(v['lo']) is int and type(v['hi']) is int and type(v['irqs']) is list and all(type(i) is int for i in v['irqs']),'stored mapping')
+                      size,nirq=seen[rid];need(v['hi']-v['lo']==size and v['lo']%(1<<(size-1).bit_length())==0 and len(v['irqs'])==nirq,'stored request disagreement')
+                  obj.plan.live=copy.deepcopy(live);obj.plan.seen={k:tuple(v) for k,v in seen.items()}
+                  obj.plan.validate();obj.rev=s['revision'];need(obj.state()==state,'recovery equality')
+                  return obj
+          l=Ledger(policy);before=l.snapshot()
+          a,_=l.prepare(['allocate','a',4,2]);b,_=l.prepare(['allocate','b',4,2])
+          need(l.snapshot()==before,'preview side effect')
+          need(l.commit(a)[0]=='ALLOCATED','commit');now=l.snapshot()
+          need(l.commit(b)[0]=='DENY_STALE' and l.snapshot()==now,'stale competing plan')
+          need(l.commit(a)[0]=='DENY_STALE','stale original ticket')
+          replay,_=l.prepare(['allocate','a',4,2]);need(l.commit(replay)[0]=='REPLAY' and l.snapshot()==now,'idempotent reprepare')
+          altered,_=l.prepare(['allocate','b',4,2]);altered['effect']['lo']=999
+          need(l.commit(altered)[0]=='DENY_ALTERED' and l.snapshot()==now,'altered effect')
+          changed,_=l.prepare(['allocate','b',4,2]);changed['policy']='different'
+          need(l.commit(changed)[0]=='DENY_POLICY','wrong policy')
+          checkpoint=l.snapshot();old,_=l.prepare(['release','a']);l=Ledger.recover(policy,checkpoint,digest(checkpoint))
+          need(l.state()==checkpoint['state'] and l.inc==checkpoint['incarnation']+1 and l.commit(old)[0]=='DENY_STALE','incarnation fencing')
+          for kind in ('digest','overlap','size','irq','policy'):
+              bad=copy.deepcopy(checkpoint);expected=digest(bad)
+              if kind=='digest':bad['revision']+=1
+              elif kind=='overlap':bad['state']['live']['a']['lo']=4;bad['state']['live']['a']['hi']=8
+              elif kind=='size':bad['state']['live']['a']['hi']+=1
+              elif kind=='irq':bad['state']['live']['a']['irqs']=[2,2]
+              elif kind=='policy':bad['policy']='wrong'
+              if kind!='digest':expected=digest(bad)
+              try:Ledger.recover(policy,bad,expected)
+              except (ValueError,TypeError,KeyError):pass
+              else:raise ValueError('bad recovery '+kind)
+          rnd=random.Random(3601);counts={};restarts=0;stale=0
+          for trial in range(64):
+              l=Ledger(policy)
+              for i in range(32):
+                  rid=str(rnd.randrange(16))
+                  req=['release',rid] if rnd.randrange(4)==0 else ['allocate',rid,rnd.randrange(1,17),rnd.randrange(0,4)]
+                  before=l.snapshot();ticket,_=l.prepare(req);need(l.snapshot()==before,'preview mutation')
+                  if rnd.randrange(7)==0:
+                      l=Ledger.recover(policy,before,digest(before));restarts+=1
+                      state=l.snapshot();need(l.commit(ticket)[0]=='DENY_STALE' and l.snapshot()==state,'old incarnation')
+                      stale+=1;ticket,_=l.prepare(req)
+                  before=l.snapshot();status,_=l.commit(ticket);counts[status]=counts.get(status,0)+1
+                  if status not in ('ALLOCATED','RELEASED'):need(l.snapshot()==before,'noncommit effect')
+                  else:need(l.rev==before['revision']+1,'commit generation')
+                  l.plan.validate()
+          need(sum(counts.values())==2048,'seeded operations')
+          blocked=copy.deepcopy(policy);blocked['admitted']=False
+          l=Ledger(blocked);before=l.snapshot();ticket,_=l.prepare(['allocate','real',1,1])
+          need(l.commit(ticket)[0]=='DENY_UNQUALIFIED' and l.snapshot()==before,'unqualified actual gate')
+          result={'operations':sum(counts.values()),'outcomes':counts,'recovery_cycles':restarts,'stale_incarnation_rejections':stale,'negative_recovery_cases':5,'fixture':'COMPLETE_SYNTHETIC_POLICY','actual_target_admission':'DENY_UNQUALIFIED','scope':'single-process offline reference; digest identity is not authentication, no persisted transaction or native mapping qualification'}
+          (o/'transaction-r36.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/transaction-r36.py
+          python3 -O out/transaction-r36.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-transaction-reference-r36
+          path: |
+            out/transaction-r36.*
+            out/protector-r35.py
+          retention-days: 7
+          if-no-files-found: error
+  witness-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize independent retained native evidence archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out r34 r35
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15844903004 r34.zip
+          fetch 15847865206 r35.zip
+          echo 'c41e9ee3a2417528cbedf68547b237bdcad64d49fe332ff6f9b2b812ccbf7fcd  r34.zip' | sha256sum -c
+          echo 'ceaa948de07022f515f8e1410d51ea856a726286c17842d6f942293f4e5a062f  r35.zip' | sha256sum -c
+          unzip -q r34.zip -d r34
+          unzip -q r35.zip -d r35
+          echo '9bf92e1e0f4eeafc2ec7586f16090ad5a399cf0f13688c6db8619922e5d01e58  r35/witness-r35.py' | sha256sum -c
+      - name: Extract exact profile primitives and qualify standalone read-only CLI
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          s=pathlib.Path('r35/witness-r35.py').read_text()
+          assert s.count('rows=[];negative=0')==1
+          pathlib.Path('out/paused_profile.py').write_text(s.split('rows=[];negative=0')[0])
+          PY
+          cat > out/witness_cli.py <<'PY'
+          import argparse,hashlib,json,pathlib,sys
+          from paused_profile import verify,canonical_mtree,canonical_flat
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def unique(pairs):
+              d={}
+              for k,v in pairs:
+                  if k in d:raise ValueError('duplicate JSON key')
+                  d[k]=v
+              return d
+          def invalid_number(x):raise ValueError('nonfinite JSON value')
+          def read(p):
+              if p.stat().st_size>1048576:raise ValueError('evidence size limit')
+              return p.read_bytes()
+          def validate(directory,name):
+              transcript=read(directory/(name+'.qmp.json'))
+              q=json.loads(transcript,object_pairs_hook=unique,parse_constant=invalid_number)
+              mt,flat,tree=verify(q);raw={}
+              for ext,s in [('mtree',mt),('flatview',flat),('qtree',tree)]:
+                  b=read(directory/(name+'.'+ext))
+                  if b.decode()!=s:raise ValueError('raw witness mismatch '+ext)
+                  raw[ext]=sha(b)
+              if 'platform-bus-device' not in tree:raise ValueError('profile device absent')
+              return {'status':'PASS','profile':'paused-arm64-r35-v1','name':name,'paired_commands':7,'transcript_sha256':sha(transcript),'raw_sha256':raw,'canonical_mtree_sha256':sha(canonical_mtree(mt).encode()),'canonical_flat_sha256':sha(canonical_flat(flat).encode())}
+          def main():
+              p=argparse.ArgumentParser(description='Read-only retained paused ARM64 diagnostic witness validator, not a general QMP validator')
+              p.add_argument('--profile',required=True,choices=['paused-arm64-r35-v1'])
+              p.add_argument('--directory',required=True,type=pathlib.Path)
+              p.add_argument('--name',required=True,choices=['normal','remap','remap-repeat'])
+              a=p.parse_args()
+              try:result=validate(a.directory,a.name);code=0
+              except OSError as e:result={'status':'INPUT_UNAVAILABLE','detail':str(e)};code=3
+              except (ValueError,TypeError,KeyError,IndexError) as e:result={'status':'INVALID_EVIDENCE','detail':str(e)};code=2
+              print(json.dumps(result,sort_keys=True));return code
+          if __name__=='__main__':sys.exit(main())
+          PY
+          cat > out/witness-cli-r36.py <<'PY'
+          import copy,hashlib,json,pathlib,shutil,subprocess,sys,tempfile
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def run(d,n='normal',profile='paused-arm64-r35-v1'):
+              r=subprocess.run([sys.executable,'-O',str(o/'witness_cli.py'),'--profile',profile,'--directory',str(d),'--name',n],capture_output=True,text=True)
+              return r.returncode,json.loads(r.stdout) if r.stdout else None
+          rows=[]
+          for d in map(pathlib.Path,('r34','r35')):
+              for n in ('normal','remap','remap-repeat'):
+                  rc,v=run(d,n);need(rc==0 and v['status']=='PASS','positive')
+                  rows.append({'dataset':str(d),**v})
+          need(len({r['canonical_flat_sha256'] for r in rows})==len({r['canonical_mtree_sha256'] for r in rows})==1,'canonical agreement')
+          need(rows[0]['canonical_flat_sha256']=='a209cab577ba68583d655d2a86e91dd1f8c3ac8a03c4a442f5fd7c428fd6230c','exact flat pin')
+          controls=[]
+          with tempfile.TemporaryDirectory() as temp:
+              d=pathlib.Path(temp)
+              names=['normal.'+ext for ext in ('qmp.json','mtree','flatview','qtree')]
+              for case in ('missing','duplicate_key','nan','raw_flat_change','oversize','event_timestamp','response_identity','invalid_profile'):
+                  for n in names:shutil.copyfile(pathlib.Path('r35')/n,d/n)
+                  qpath=d/'normal.qmp.json';q=json.loads(qpath.read_text())
+                  if case=='missing':(d/'normal.qtree').unlink()
+                  elif case=='duplicate_key':qpath.write_text(qpath.read_text().replace('"direction":','"direction":"recv","direction":',1))
+                  elif case=='nan':qpath.write_text(qpath.read_text().replace('"direction":','"extra":NaN,"direction":',1))
+                  elif case=='raw_flat_change':(d/'normal.flatview').write_text('tampered\n')
+                  elif case=='oversize':qpath.write_bytes(b' '*1048577)
+                  elif case=='event_timestamp':
+                      next(e['message'] for e in q if 'event' in e['message'])['timestamp']['microseconds']=1000000;qpath.write_text(json.dumps(q))
+                  elif case=='response_identity':
+                      next(e['message'] for e in q if e['direction']=='recv' and 'id' in e['message'])['id']='other';qpath.write_text(json.dumps(q))
+                  rc,v=run(d,profile='unqualified' if case=='invalid_profile' else 'paused-arm64-r35-v1')
+                  need(rc==(3 if case=='missing' else 2),'negative code '+case)
+                  if case!='invalid_profile':need(v['status']==('INPUT_UNAVAILABLE' if case=='missing' else 'INVALID_EVIDENCE'),'negative classification')
+                  controls.append({'case':case,'exit':rc})
+          result={'validated':rows,'negative_controls':controls,'new_native_runs':0,'scope':'extracted exact R35 profile; other profiles not qualified; no QMP connection or runtime changes'}
+          (o/'witness-cli-r36.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 -m py_compile out/paused_profile.py out/witness_cli.py
+          python3 out/witness_cli.py --help
+          python3 out/witness-cli-r36.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-witness-cli-r36
+          path: |
+            out/*.py
+            out/*.json
+          retention-days: 7
+          if-no-files-found: error
