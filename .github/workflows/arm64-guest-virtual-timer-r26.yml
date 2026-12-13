@@ -1,0 +1,363 @@
+name: ARM64 exact virtual timer guest interrupt delivery R26
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-guest-virtual-timer-r26.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest-timer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Materialize exact qualified timer candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15785309033/zip" -o captured.zip
+          echo '17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b  captured.zip' | sha256sum -c
+          unzip -q captured.zip qemu-system-aarch64 -d out
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
+      - name: Assemble original synthetic delayed timer and endpoint guest
+        run: |
+          set -euo pipefail
+          cat > out/guest.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          // Original synthetic nonsecure EL2 fixture.
+          .section .text
+          .global _start
+          .macro configure id
+            ldr x0,=(0x17200080+4*(\id/32))
+            ldr w1,[x0]
+            ldr w2,=(1<<(\id%32))
+            orr w1,w1,w2
+            str w1,[x0]
+            ldr x0,=(0x17200400+\id)
+            mov w1,#0x80
+            strb w1,[x0]
+            ldr x0,=(0x17206000+8*\id)
+            str xzr,[x0]
+            ldr x0,=(0x17200c00+4*(\id/16))
+            ldr w1,[x0]
+            ldr w2,=(3<<(2*(\id%16)))
+            bic w1,w1,w2
+            str w1,[x0]
+            ldr w2,=(1<<(\id%32))
+            ldr x0,=(0x17200180+4*(\id/32))
+            str w2,[x0]
+            ldr x0,=(0x17200280+4*(\id/32))
+            str w2,[x0]
+            ldr x0,=(0x17200100+4*(\id/32))
+            str w2,[x0]
+          .endm
+          _start:
+            ldr x19,=0x40400000
+            mov x0,#0
+          zero:
+            str xzr,[x19,x0,lsl #3]
+            add x0,x0,#1
+            cmp x0,#32
+            b.ne zero
+            mrs x0,CurrentEL
+            str x0,[x19,#8]
+            cmp x0,#8
+            b.ne unexpected
+            msr daifset,#0xf
+            msr SPSel,#1
+            ldr x0,=0x40300000
+            mov sp,x0
+            adr x0,vectors
+            msr VBAR_EL2,x0
+            ldr x0,=0x80000010
+            msr HCR_EL2,x0
+            isb
+            mov x0,#0xf
+            msr ICC_SRE_EL2,x0
+            isb
+            mov x0,#7
+            msr ICC_SRE_EL1,x0
+            isb
+            mov x0,#0xff
+            msr ICC_PMR_EL1,x0
+            msr ICC_CTLR_EL1,xzr
+            mov x0,#1
+            msr ICC_IGRPEN1_EL1,x0
+            isb
+            ldr x20,=0x17200000
+            ldr x21,=0x17260000
+            ldr w0,[x21,#0x14]
+            bic w0,w0,#2
+            str w0,[x21,#0x14]
+          awake:
+            ldr w0,[x21,#0x14]
+            tbnz w0,#2,awake
+            ldr w0,[x20,#4]
+            str x0,[x19,#16]
+            configure 40
+            configure 291
+            .if VIRTUAL
+            configure 38
+            .endif
+            mov w0,#2
+            str w0,[x20]
+            ldr x0,=0x3f018000
+            ldr x22,=0x20000000
+            str w22,[x0,#0x10]
+            mov w1,#2
+            strh w1,[x0,#4]
+            dsb sy
+            ldr w1,[x22]
+            str x1,[x19,#24]
+            ldr x0,=0x17420000
+            mov w1,#0x3f
+            str w1,[x0,#0x40]
+            ldr x23,=0x17421000
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#64]
+            ldr w0,=10000
+            str w0,[x23,#0x28]
+            mov w0,#1
+            str w0,[x23,#0x2c]
+            dsb sy
+            ldr w0,[x23,#0x2c]
+            str x0,[x19,#32]
+            ldr w0,[x23,#0x20]
+            ldr w1,[x23,#0x24]
+            orr x0,x0,x1,lsl #32
+            str x0,[x19,#48]
+            .if VIRTUAL
+            ldr w0,=20000
+            str w0,[x23,#0x38]
+            mov w0,#1+2*MASKED
+            str w0,[x23,#0x3c]
+            dsb sy
+            ldr w0,[x23,#0x3c]
+            str x0,[x19,#40]
+            ldr w0,[x23,#0x30]
+            ldr w1,[x23,#0x34]
+            orr x0,x0,x1,lsl #32
+            str x0,[x19,#56]
+            .endif
+            mov w0,#1
+            str w0,[x22,#0x60]
+            dsb sy
+            ldr x2,=30000
+            bl bounded_wait
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#72]
+            ldr w0,[x23,#0x2c]
+            str x0,[x19,#80]
+            .if VIRTUAL
+            ldr w0,[x23,#0x3c]
+            str x0,[x19,#88]
+            .endif
+            ldr w0,[x20,#0x204]
+            str x0,[x19,#96]
+            ldr w0,[x20,#0x224]
+            str x0,[x19,#104]
+            msr daifclr,#2
+            isb
+            ldr x2,=30000
+            bl bounded_wait
+            ldr x0,[x19,#120]
+            str x0,[x19,#184]
+            ldr w0,[x20,#0x204]
+            str x0,[x19,#192]
+            .if MASKED
+            mov w0,#1
+            str w0,[x23,#0x3c]
+            dsb sy
+            ldr x2,=30000
+            bl bounded_wait
+            .endif
+            msr daifset,#2
+            ldr w0,[x20,#0x204]
+            str x0,[x19,#200]
+            ldr w0,[x20,#0x224]
+            str x0,[x19,#208]
+            ldr w0,[x23,#0x2c]
+            str x0,[x19,#216]
+            .if VIRTUAL
+            ldr w0,[x23,#0x3c]
+            str x0,[x19,#224]
+            .endif
+            ldr w0,[x22,#0x24]
+            str x0,[x19,#232]
+            ldr x0,=0x5244544556545231
+            str x0,[x19]
+            dsb sy
+          done:
+            wfe
+            b done
+          bounded_wait:
+            mrs x0,CNTPCT_EL0
+          wait_loop:
+            mrs x1,CNTPCT_EL0
+            sub x1,x1,x0
+            cmp x1,x2
+            b.lo wait_loop
+            ret
+          irq:
+            stp x0,x1,[sp,#-16]!
+            mrs x0,ICC_IAR1_EL1
+            cmp x0,#40
+            b.eq physical_irq
+            cmp x0,#38
+            b.eq virtual_irq
+            cmp x0,#291
+            b.ne unexpected
+            str x0,[x19,#152]
+            ldr x1,[x19,#128]
+            add x1,x1,#1
+            str x1,[x19,#128]
+            ldr w1,[x22,#0x24]
+            str x1,[x19,#176]
+            str w1,[x22,#0x64]
+            b eoi
+          physical_irq:
+            str x0,[x19,#136]
+            ldr x1,[x19,#112]
+            add x1,x1,#1
+            str x1,[x19,#112]
+            ldr w1,[x23,#0x2c]
+            str x1,[x19,#160]
+            str wzr,[x23,#0x2c]
+            b eoi
+          virtual_irq:
+            str x0,[x19,#144]
+            ldr x1,[x19,#120]
+            add x1,x1,#1
+            str x1,[x19,#120]
+            ldr w1,[x23,#0x3c]
+            str x1,[x19,#168]
+            str wzr,[x23,#0x3c]
+          eoi:
+            dsb sy
+            msr ICC_EOIR1_EL1,x0
+            isb
+            ldp x0,x1,[sp],#16
+            eret
+          unexpected:
+            mrs x0,ESR_EL2
+            str x0,[x19,#240]
+            mrs x0,ELR_EL2
+            str x0,[x19,#248]
+            ldr x0,=0x4241444558434550
+            str x0,[x19]
+            dsb sy
+            b done
+          .balign 2048
+          vectors:
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            .rept 8
+            b unexpected
+            .balign 128
+            .endr
+            .ltorg
+          EOF
+          for spec in physical:0:0 combined:1:0 masked:1:1; do
+            IFS=: read -r name virtual masked <<< "$spec"
+            aarch64-linux-gnu-as -march=armv8-a --defsym VIRTUAL="$virtual" --defsym MASKED="$masked" out/guest.S -o out/"$name".o
+            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/"$name".o -o out/"$name".elf
+            aarch64-linux-gnu-objdump -d out/"$name".elf > out/"$name".disassembly
+          done
+          sha256sum out/*.elf > out/fixture.sha256
+      - name: Execute delayed comparators simultaneous pending and actual guest handlers
+        run: |
+          set -euo pipefail
+          cat > out/guest.py <<'PY'
+          import json,os,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out')
+          q=str((o/'qemu-system-aarch64').resolve())
+          keys='magic el typer edu_id initial_p initial_v p_deadline v_deadline before after pre_p pre_v pending_low pending_high p_count v_count pci_count p_iar v_iar pci_iar p_handler v_handler pci_handler phase_v_count phase_pending_low final_pending_low final_pending_high final_p final_v final_edu esr elr'.split()
+          rows=[]
+          for name,variant,virtual,masked in [('physical-control','physical',False,False),('combined','combined',True,False),('combined-repeat','combined',True,False),('masked-recovery','masked',True,True)]:
+              e=os.environ.copy()
+              for k in list(e):
+                  if k.startswith('RDTE_EUREKA_'):e.pop(k)
+              e.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_PCI_REMAP='1',RDTE_EUREKA_MTIMER='1',RDTE_EUREKA_MTIMER_EXACT='1')
+              if virtual:e['RDTE_EUREKA_MTIMER_VIRTUAL']='1'
+              sock=pathlib.Path(name+'.sock')
+              a=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off,highmem-ecam=off,acpi=off','-accel','tcg','-icount','shift=0','-cpu','cortex-a57,cntfrq=19200000','-smp','6','-m','1024','-display','none','-monitor','none','-nic','none','-serial','null','-L','/usr/share/qemu','-device','edu,addr=3.0','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-device','loader,file=out/'+variant+'.elf,cpu-num=0','-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              events=[];r={'name':name,'virtual':virtual,'masked':masked,'argv':a}
+              p=None
+              try:
+                  with (o/(name+'.stderr')).open('wb') as err:
+                      p=subprocess.Popen(a,env=e,stdout=err,stderr=err)
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup '+str(p.returncode))
+                          if sock.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);events.append({'direction':'recv','message':z});return z
+                          def cmd(op,args=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if args is not None:v['arguments']=args
+                              events.append({'direction':'send','message':v});f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          dest=(o/(name+'.result.bin')).resolve()
+                          for _ in range(20):
+                              cmd('cont');time.sleep(.15);cmd('stop');assert not cmd('query-status')['running']
+                              cmd('pmemsave',{'val':0x40400000,'size':256,'filename':str(dest)})
+                              v=dict(zip(keys,struct.unpack('<32Q',dest.read_bytes())))
+                              if v['magic'] in (0x5244544556545231,0x4241444558434550):break
+                          r['readback']=v
+                          r['pass']=bool(v['magic']==0x5244544556545231 and v['el']==8 and v['edu_id']==0x010000ed and 32*(1+(v['typer']&31))-32==768 and v['initial_p']==1 and v['before']<v['p_deadline']<=v['after'] and v['pre_p']==5 and v['pending_low']&0x140==(0x140 if virtual and not masked else 0x100) and v['pending_high']&8==8 and v['p_count']==v['pci_count']==1 and v['p_iar']==40 and v['pci_iar']==291 and v['p_handler']==5 and v['pci_handler']==1 and v['v_count']==int(virtual) and v['phase_v_count']==int(virtual and not masked) and not(v['phase_pending_low']&0x140) and not(v['final_pending_low']&0x140) and not(v['final_pending_high']&8) and v['final_p']==v['final_v']==v['final_edu']==0 and (not virtual or (v['initial_v']==(3 if masked else 1) and v['p_deadline']<v['v_deadline']<=v['after'] and v['pre_v']==(7 if masked else 5) and v['v_iar']==38 and v['v_handler']==5)))
+                          (o/(name+'.registers.txt')).write_text(cmd('human-monitor-command',{'command-line':'info registers'}))
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+              except Exception as ex:r['error']=repr(ex)
+              finally:
+                  if p is not None:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                  sock.unlink(missing_ok=True)
+                  (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(json.dumps(r),flush=True)
+          (o/'guest-timer-results.json').write_text(json.dumps({'cases':rows,'scope':'exact diagnostic candidate, zero virtual offset, icount delayed comparators, actual guest IAR/EOI and mask recovery; no hardware fidelity or full virtual offsets'},indent=2)+'\n')
+          assert all(r.get('pass') and r.get('exit')==0 for r in rows),rows
+          PY
+          python3 -m py_compile out/guest.py
+          python3 out/guest.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-guest-virtual-timer-r26
+          path: |
+            out/
+            !out/qemu-system-aarch64
+          retention-days: 7
+          if-no-files-found: error
