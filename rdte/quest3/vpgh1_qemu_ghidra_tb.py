@@ -163,6 +163,10 @@ def run(args):
                 check=True, capture_output=True, text=True, timeout=20).stdout
             must("ELF64" in elf and "AArch64" in elf and "EXEC" in elf,
                  "not an ARM64 ET_EXEC fixture")
+            # Public synthetic original bytes enable independent module identity replay.
+            # Never extend this publication path to proprietary firmware or guest images.
+            (out / "synthetic-arm64.elf").write_bytes(binary.read_bytes())
+            (out / "nm.txt").write_text(nm_text, encoding="utf-8")
             trace = out / "qemu-executed-tbs.log"
             qemu = subprocess.run(
                 ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu",
@@ -197,6 +201,7 @@ def run(args):
                 "scope": "qemu-linux-user-tcg-executed-TB-vs-ghidra-static-entry",
                 "source_sha256": sha(FIXTURE.encode()),
                 "elf_sha256": sha(binary.read_bytes()),
+                "nm_original_sha256": sha((out / "nm.txt").read_bytes()),
                 "ghidra_export_sha256": sha(ghidra.read_bytes()),
                 "ghidra_exporter_git_blob_sha1": EXPORT_BLOB_SHA1,
                 "qemu_raw_trace_sha256": sha(trace.read_bytes()),
