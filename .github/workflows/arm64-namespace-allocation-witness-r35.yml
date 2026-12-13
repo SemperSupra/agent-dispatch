@@ -1,0 +1,416 @@
+name: ARM64 namespace allocation and witness R35
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-namespace-allocation-witness-r35.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  namespaces:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact retained diagnostic DT and pinned driver sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813826137 gdsc.zip
+          fetch 15847495869 power.zip
+          echo '168e17aec9f827a4662959f97780555e0ff569be75bd47be9a90633e4b831692  gdsc.zip' | sha256sum -c
+          echo '3e1497553a47504f35279a1d7950de214829586d0cd39e26b6be8da84d733703  power.zip' | sha256sum -c
+          unzip -q gdsc.zip composed.dtb vendor-probe.py -d out
+          unzip -q power.zip power-source-r34.json -d out
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '019d212dcbf3f1b224b1ec75bbdf8796351de8a4710962aa02c0034b4e639436  out/vendor-probe.py' | sha256sum -c
+          base=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          src() { curl -fLsS --retry 2 "$base/$1" -o "out/$2"; test "$(git hash-object "out/$2")" = "$3"; }
+          src techpack/audio/ipc/gpr-lite.c gpr-lite.c ec11b67a4341bcc5e1d85ea472917ee4a251234f
+          src techpack/audio/soc/pinctrl-lpi.c pinctrl-lpi.c dd3c008fabca0377211dadcecfb772aa8f748464
+          src techpack/audio/dsp/spf-core.c spf-core.c 42c00ac496f941db3cff448ce10c3ebd7b0cec0c
+          src drivers/rpmsg/qcom_glink_spss.c qcom_glink_spss.c f0c2ceb0569428f3015438583e3d3159cda5577b
+          src drivers/staging/oculus/pwm-tach-fan.c pwm-tach-fan.c 60d35ac60236e9f7561b7768b46f14ce7af8f41c
+      - name: Classify namespace evidence and derive conservative IRQ demand
+        run: |
+          set -euo pipefail
+          cat > out/namespaces-r35.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out');ns={}
+          exec((o/'vendor-probe.py').read_text().split('base=parse(')[0],ns)
+          dt=ns['parse'](o/'composed.dtb');cells=ns['cells']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def strs(b):return b.rstrip(b'\0').decode().split('\0') if b else []
+          def text(n):return (o/n).read_text()
+          def has(s,*tokens):need(all(t in s for t in tokens),'missing source witness')
+          gpr=text('gpr-lite.c')
+          has(gpr,'of_property_read_u32(node, "reg", &id.svc_id)','id.domain_id = gpr->dest_domain_id','of_property_read_u32(dev->of_node, "reg", &gpr_priv->dest_domain_id)','"qcom,gpr"')
+          sp=text('qcom_glink_spss.c')
+          has(sp,'of_property_match_string(np, "reg-names", "qcom,spss-addr")','of_property_match_string(np, "reg-names", "qcom,spss-size")','of_address_to_resource(np, addr_idx, &addr_r)','of_address_to_resource(np, size_idx, &size_r)')
+          lp=text('pinctrl-lpi.c')
+          has(lp,'of_property_read_u32(dev->of_node, "reg", &reg)','devm_ioremap(dev, reg, LPI_ADDRESS_SIZE)','devm_ioremap(dev, slew_reg, LPI_SLEW_ADDRESS_SIZE)','"qcom,lpi-pinctrl"')
+          has(text('spf-core.c'),'of_platform_populate','"qcom,spf-core-platform"')
+          fan=text('pwm-tach-fan.c')
+          has(fan,'of_property_read_u32(pdev->dev.of_node, "reg", &fan_id)','of_property_read_u32(pdev->dev.of_node, "reg", &dt_addr)','"pwm-tach-fan%d"','devm_pwm_get','platform_get_irq_byname')
+          def constant(s,n):
+              m=re.search(r'(?m)^#define\s+'+n+r'\s+(0x[0-9a-fA-F]+)\b',s)
+              need(m is not None,n);return int(m[1],16)
+          prior=json.loads((o/'power-source-r34.json').read_text())['translation_classification']
+          unknown=[r for r in prior if r['classification']=='UNRESOLVED_SOURCE_SEMANTICS'];need(len(unknown)==7,'prior set')
+          results=[];windows=[]
+          for r in unknown:
+              p=r['node'];d=dt[p];pp=p.rsplit('/',1)[0];pd=dt[pp];raw=cells(d['reg'])
+              if 'qcom,gpr' in strs(d.get('compatible',b'')):
+                  need(len(raw)==1,'domain width')
+                  kind='GPR_DOMAIN_ID_NOT_MMIO';src='gpr-lite.c';details={'domain_id':raw[0]}
+              elif 'qcom,gpr' in strs(pd.get('compatible',b'')):
+                  need(len(raw)==1,'service width')
+                  kind='GPR_SERVICE_ID_NOT_MMIO';src='gpr-lite.c';details={'service_id':raw[0],'domain_id':cells(pd['reg'])[0]}
+              elif 'qcom,anorak-spss-pas' in strs(pd.get('compatible',b'')):
+                  need(pd.get('ranges')==b'' and cells(dt['/soc']['#address-cells'])==[1] and cells(dt['/soc']['#size-cells'])==[1],'SPSS ancestor geometry')
+                  need(cells(dt['/soc']['ranges'])==[0,0,0,0xffffffff],'soc identity ranges')
+                  need(strs(d['reg-names'])==['qcom,spss-addr','qcom,spss-size'] and len(raw)==4,'SPSS reg names')
+                  kind='SPSS_NAMED_MMIO_DEMAND';src='qcom_glink_spss.c'
+                  details={'windows':[[raw[i],raw[i]+raw[i+1]] for i in (0,2)],'status':'SOURCE_DEMAND_NOT_NATIVE_MAPPING'}
+                  windows.extend(details['windows'])
+              elif 'qcom,lpi-pinctrl' in strs(d.get('compatible',b'')):
+                  need('qcom,spf-core-platform' in strs(pd.get('compatible',b'')),'LPI parent')
+                  need(len(raw)==2 and raw[1]==0,'LPI unusual reg shape')
+                  slew=cells(d['qcom,slew-reg']);need(len(slew)==2 and slew[1]==0,'slew shape')
+                  kind='LPI_DRIVER_FIXED_MMIO_DEMAND';src='pinctrl-lpi.c'
+                  details={'windows':[[raw[0],raw[0]+constant(lp,'LPI_ADDRESS_SIZE')],[slew[0],slew[0]+constant(lp,'LPI_SLEW_ADDRESS_SIZE')]],'status':'SOURCE_DEMAND_NOT_NATIVE_MAPPING'}
+                  windows.extend(details['windows'])
+              elif 'pwm-tach-fan' in strs(d.get('compatible',b'')):
+                  need(len(raw)==1 and 0<=raw[0]<=2,'fan ID')
+                  kind='FAN_INSTANCE_ID_NOT_MMIO';src='pwm-tach-fan.c';details={'id':raw[0]}
+              else:raise ValueError('unknown source namespace '+p)
+              results.append({'node':p,'classification':kind,'source':src,'details':details})
+          need(len(windows)==4 and all(0<=a<b<=0x100000000 for a,b in windows),'source windows')
+          need(all(b<=0x14000000 or a>=0x16000000 for a,b in windows),'source window intersects retained bus')
+          # Resolve only direct GIC interrupt specifiers; mixed or unresolved domains are never silently free.
+          root='/' if '/' in dt else ''
+          ph={}
+          for p,d in dt.items():
+              if 'phandle' in d:
+                  v,=cells(d['phandle']);need(v not in ph,'duplicate phandle');ph[v]=p
+          gics={p for p,d in dt.items() if 'arm,gic-v3' in strs(d.get('compatible',b'')) and 'interrupt-controller' in d}
+          need(len(gics)==1,'GIC topology')
+          def parent(p):return p.rsplit('/',1)[0] or root
+          def enabled(p):
+              while True:
+                  if dt[p].get('status',b'okay\0') not in (b'okay\0',b'ok\0'):return False
+                  if p==root:return True
+                  p=parent(p)
+          direct=[];unresolved=[];other=[]
+          for p,d in sorted(dt.items()):
+              if p==root or not enabled(p):continue
+              if 'interrupts-extended' in d:unresolved.append({'node':p,'reason':'extended interrupts not classified'});continue
+              if 'interrupts' not in d:continue
+              at=p;target=None
+              while True:
+                  if 'interrupt-parent' in dt[at]:
+                      v=cells(dt[at]['interrupt-parent'])
+                      if len(v)==1:target=ph.get(v[0])
+                      break
+                  if at==root:break
+                  at=parent(at)
+              if target is None:unresolved.append({'node':p,'reason':'unresolved parent'});continue
+              if target not in gics:other.append({'node':p,'controller':target});continue
+              v=cells(d['interrupts'])
+              if len(v)%3:unresolved.append({'node':p,'reason':'non-three-cell GIC specifier'});continue
+              for t,n,f in zip(v[::3],v[1::3],v[2::3]):
+                  if t==0:direct.append({'node':p,'spi':n,'flags':f})
+                  elif t!=1:unresolved.append({'node':p,'reason':'unclassified GIC type '+str(t)})
+          reserved=sorted({x['spi'] for x in direct if 112<=x['spi']<176})
+          result={'classifications':results,'classified':len(results),'source_defined_mmio_windows':windows,'source_window_bus_intersections':0,'direct_gic_spi_rows':len(direct),'platform_bus_direct_spi_conflicts':reserved,'direct_irq_witnesses':[x for x in direct if x['spi'] in reserved],'unresolved_interrupt_nodes':unresolved,'other_interrupt_domains':other,'admission':'BLOCKED_PENDING_COMPLETE_IRQ_AND_NATIVE_ALLOCATION_QUALIFICATION','scope':'source semantics and diagnostic DT only; no physical access, SPSS operation, mapping or production fidelity'}
+          (o/'namespaces-r35.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k not in ('direct_irq_witnesses','other_interrupt_domains','unresolved_interrupt_nodes')}))
+          print(json.dumps({'unresolved_interrupt_nodes':len(unresolved),'other_interrupt_domains':len(other)}))
+          PY
+          python3 out/namespaces-r35.py
+          python3 -O out/namespaces-r35.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-namespaces-r35
+          path: |
+            out/namespaces-r35.*
+            out/*.c
+          retention-days: 7
+          if-no-files-found: error
+  protector-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact geometry and qtree evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15844877986 alloc.zip
+          fetch 15844903004 witness.zip
+          echo '3ea7cdb009427deff865e668169242caa678cf2ec890dac866973687c7bb0da2  alloc.zip' | sha256sum -c
+          echo 'c41e9ee3a2417528cbedf68547b237bdcad64d49fe332ff6f9b2b812ccbf7fcd  witness.zip' | sha256sum -c
+          unzip -q alloc.zip allocation-r34.json platform-bus.c virt.c -d out
+          unzip -q witness.zip normal.qtree -d out
+      - name: Exercise atomic idempotent reservation-aware reference on synthetic inputs
+        run: |
+          set -euo pipefail
+          cat > out/protector-r35.py <<'PY'
+          import itertools,json,pathlib,random,copy,hashlib
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def fits(a,b,occupied):return all(b<=l or a>=h for l,h in occupied)
+          class Plan:
+              # Deliberately offline, no QEMU or guest actuator.
+              def __init__(self,width,excluded,irq_pool,irq_excluded,admitted):
+                  need(type(width) is int and width>0,'width')
+                  self.width=width;self.excluded=tuple(sorted(excluded));self.irq_pool=tuple(sorted(set(irq_pool)));self.irq_excluded=frozenset(irq_excluded);self.admitted=admitted
+                  need(all(0<=a<b<=width for a,b in self.excluded),'exclusion range')
+                  self.live={};self.seen={}
+              def snapshot(self):return json.dumps({'live':self.live,'seen':self.seen},sort_keys=True)
+              def allocate(self,rid,size,nirq):
+                  if not self.admitted:return ('DENY_UNQUALIFIED',None)
+                  if not isinstance(rid,str) or not rid or type(size) is not int or not 0<size<=self.width or type(nirq) is not int or not 0<=nirq<=len(self.irq_pool):return ('DENY_INPUT',None)
+                  spec=(size,nirq)
+                  if rid in self.seen:
+                      previous=self.seen[rid]
+                      if previous!=spec:return ('DENY_ID_CONFLICT',None)
+                      if rid not in self.live:return ('DENY_RETIRED_ID',None)
+                      return ('REPLAY',copy.deepcopy(self.live[rid]))
+                  occupied=list(self.excluded)+[(v['lo'],v['hi']) for v in self.live.values()]
+                  used=self.irq_excluded|{i for v in self.live.values() for i in v['irqs']}
+                  irqs=[i for i in self.irq_pool if i not in used]
+                  if len(irqs)<nirq:return ('DENY_IRQ_CAPACITY',None)
+                  align=1<<(size-1).bit_length()
+                  start=next((x for x in range(0,self.width-size+1,align) if fits(x,x+size,occupied)),None)
+                  if start is None:return ('DENY_MMIO_CAPACITY',None)
+                  value={'lo':start,'hi':start+size,'irqs':irqs[:nirq]}
+                  # Commit only after both resources have been planned.
+                  self.live[rid]=value;self.seen[rid]=spec
+                  return ('ALLOCATED',copy.deepcopy(value))
+              def release(self,rid):
+                  if rid in self.live:
+                      del self.live[rid];return 'RELEASED'
+                  return 'REPLAY_RELEASE' if rid in self.seen else 'DENY_UNKNOWN'
+              def validate(self):
+                  a=list(self.live.values())
+                  need(all(0<=v['lo']<v['hi']<=self.width and fits(v['lo'],v['hi'],self.excluded) for v in a),'containment')
+                  need(all(fits(v['lo'],v['hi'],[(w['lo'],w['hi'])]) for v,w in itertools.combinations(a,2)),'MMIO overlap')
+                  irqs=[i for v in a for i in v['irqs']]
+                  need(len(irqs)==len(set(irqs)) and not self.irq_excluded.intersection(irqs) and set(irqs)<=set(self.irq_pool),'IRQ overlap')
+          # Exhaustive small-space comparison against an independently enumerated oracle.
+          exhaustive=0
+          for mask in range(256):
+              occupied=[(i,i+1) for i in range(8) if mask>>i&1]
+              for size in range(1,9):
+                  p=Plan(8,occupied,range(4),{1},True)
+                  status,result=p.allocate('a',size,2)
+                  candidates=[i for i in range(9-size) if i%(1<<(size-1).bit_length())==0 and not any(mask>>j&1 for j in range(i,i+size))]
+                  need((result['lo'] if result else None)==(candidates[0] if candidates else None),'oracle mismatch')
+                  need((status=='ALLOCATED')==bool(candidates),'classification')
+                  p.validate();exhaustive+=1
+          p=Plan(8,[(2,4)],range(4),{1},True)
+          s,v=p.allocate('a',2,2);need(s=='ALLOCATED','positive')
+          for req,expected in [(('a',2,2),'REPLAY'),(('a',4,2),'DENY_ID_CONFLICT'),(('b',2,2),'DENY_IRQ_CAPACITY'),(('c',0,1),'DENY_INPUT'),(('c',True,1),'DENY_INPUT'),(('c',2,-1),'DENY_INPUT'),(('c',9,0),'DENY_INPUT')]:
+              before=p.snapshot();need(p.allocate(*req)[0]==expected and p.snapshot()==before,'denial or replay mutated state')
+          # Ensure external response mutation cannot corrupt the transaction.
+          v['lo']=999;need(p.live['a']['lo']==0,'response alias')
+          need(p.release('a')=='RELEASED','release');before=p.snapshot()
+          need(p.release('a')=='REPLAY_RELEASE' and p.allocate('a',2,2)[0]=='DENY_RETIRED_ID' and p.snapshot()==before,'retired replay')
+          need(p.allocate('new',2,2)[0]=='ALLOCATED','resource reuse')
+          # Deliberate MMIO exhaustion with IRQ capacity available and vice versa.
+          for blocked,req,expected in [(Plan(8,[(0,8)],range(4),set(),True),('x',1,1),'DENY_MMIO_CAPACITY'),(Plan(8,[],range(4),set(range(4)),True),('x',1,1),'DENY_IRQ_CAPACITY')]:
+              before=blocked.snapshot();need(blocked.allocate(*req)[0]==expected and blocked.snapshot()==before,'atomic failure')
+          r=random.Random(3501);operations=0
+          for trial in range(128):
+              p=Plan(32,[(3,5),(16,19)],range(8),{2,5},True)
+              for i in range(32):
+                  rid=str(r.randrange(20));before=p.snapshot()
+                  if r.randrange(4)==0:
+                      status=p.release(rid)
+                      if status!='RELEASED':need(p.snapshot()==before,'release denial mutation')
+                  else:
+                      status,v=p.allocate(rid,r.randrange(1,17),r.randrange(0,4))
+                      if status!='ALLOCATED':need(p.snapshot()==before,'noncommit mutation')
+                  p.validate();operations+=1
+          a=json.loads((o/'allocation-r34.json').read_text());base=a['bus_base'];width=a['bus_size']
+          reserved=[(l-base,h-base) for l,h in a['merged_exclusions']]
+          q=(o/'normal.qtree').read_text();src=(o/'virt.c').read_text()
+          need('num_irqs = 64 (0x40)' in q and 'mmio_size = 33554432 (0x2000000)' in q,'native capacity')
+          need('#define PLATFORM_BUS_NUM_IRQS 64' in src and '[VIRT_PLATFORM_BUS] = 112' in src,'source irq geometry')
+          rows=[]
+          for row in a['sweep']:
+              size=row['size']
+              # Known MMIO only, no IRQ claims; independent synthetic reference.
+              p=Plan(width,reserved,range(112,176),set(),True)
+              status,v=p.allocate('one',size,0)
+              got=None if not v else base+v['lo']
+              need(got==row['known_exclusion_first_fit'],'R34 independent agreement')
+              rows.append({'size':size,'candidate':got,'synthetic_status':status})
+          p=Plan(width,reserved,range(112,176),set(),False)
+          before=p.snapshot();need(p.allocate('real',4096,1)[0]=='DENY_UNQUALIFIED' and p.snapshot()==before,'fail closed actual admission')
+          result={'exhaustive_cases':exhaustive,'seeded_operations':operations,'r34_size_agreement':rows,'transaction_controls':'PASS','real_admission':'DENY_UNQUALIFIED','irq_pool_source':[112,175],'scope':'offline reference only, synthetic IRQ exclusion; no QEMU allocator replacement, no physical mapping, live IRQ census pending'}
+          (o/'protector-r35.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/protector-r35.py
+          python3 -O out/protector-r35.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-protector-reference-r35
+          path: out/protector-r35.*
+          retention-days: 7
+          if-no-files-found: error
+  native-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize unchanged native emulator and exact R34 observer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out prior
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813641053 rsc.zip
+          fetch 15844903004 witness.zip
+          fetch 15790127220 emu.zip
+          echo '8f98dd157db0508cf5fa6d3e1806e50ca06a1ede3b2fc7b38b10de92e086e078  rsc.zip' | sha256sum -c
+          echo 'c41e9ee3a2417528cbedf68547b237bdcad64d49fe332ff6f9b2b812ccbf7fcd  witness.zip' | sha256sum -c
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q rsc.zip -d out
+          unzip -q witness.zip -d prior
+          cp prior/rsc-topology.py out/rsc-topology.py
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo '48d0cab7aec8ce6dcac2cd305dadc19e24b4bda912cecf15415e3e2f163ddf30  out/rsc-topology.py' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Execute three new paused native QEMU topology observations
+        run: |
+          set -euo pipefail
+          python3 out/rsc-topology.py
+      - name: Qualify strict transcript and canonical flatview identities
+        run: |
+          set -euo pipefail
+          cat > out/witness-r35.py <<'PY'
+          import copy,hashlib,json,pathlib,re
+          o=pathlib.Path('out');prior=pathlib.Path('prior')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def norm(s):return s.replace('\r\n','\n')
+          expected=['qmp_capabilities','query-status','human-monitor-command','human-monitor-command','human-monitor-command','query-status','quit']
+          hmp=['info mtree','info mtree -f','info qtree']
+          def verify(records):
+              need(type(records) is list and len(records)==16,'record count')
+              first=records[0];need(set(first)=={'direction','message'} and first['direction']=='recv','greeting direction')
+              greeting=first['message'];need(set(greeting)=={'QMP'},'greeting shape')
+              g=greeting['QMP'];need(set(g)=={'version','capabilities'} and type(g['capabilities']) is list,'greeting fields')
+              v=g['version'];need(set(v)=={'qemu','package'} and set(v['qemu'])=={'major','minor','micro'} and all(type(x) is int and x>=0 for x in v['qemu'].values()) and type(v['package']) is str,'version')
+              pos=1;seen=set();outputs=[]
+              for i,op in enumerate(expected):
+                  e=records[pos];pos+=1;need(set(e)=={'direction','message'} and e['direction']=='send','send')
+                  m=e['message'];need(set(m)==({'execute','id','arguments'} if 2<=i<=4 else {'execute','id'}),'request fields')
+                  ident=m['id'];need(type(ident) is str and bool(ident) and ident not in seen and m['execute']==op,'request ID/order')
+                  seen.add(ident)
+                  if 2<=i<=4:need(m['arguments']=={'command-line':hmp[i-2]},'HMP scope')
+                  if op=='quit':
+                      event=records[pos];pos+=1
+                      need(set(event)=={'direction','message'} and event['direction']=='recv','event direction')
+                      ev=event['message'];need(set(ev)=={'timestamp','event','data'} and ev['event']=='SHUTDOWN' and ev['data']=={'guest':False,'reason':'host-qmp-quit'},'shutdown event')
+                      t=ev['timestamp'];need(set(t)=={'seconds','microseconds'} and type(t['seconds']) is int and type(t['microseconds']) is int and t['seconds']>=0 and 0<=t['microseconds']<1000000,'timestamp')
+                  e=records[pos];pos+=1;need(set(e)=={'direction','message'} and e['direction']=='recv','receive')
+                  m=e['message'];need(set(m)=={'return','id'} and m['id']==ident,'response identity/shape')
+                  r=m['return']
+                  if i in (0,6):need(r=={},'empty result expected')
+                  elif i in (1,5):need(type(r) is dict and set(r)=={'status','singlestep','running'} and r['status']=='prelaunch' and r['running'] is False and r['singlestep'] is False,'stopped state')
+                  else:need(type(r) is str and bool(r),'HMP response');outputs.append(norm(r))
+              need(pos==len(records),'trailing records');return outputs
+          def canonical_mtree(s):
+              b=norm(s).strip('\n').split('\n\n')
+              need(len(b)>1 and any('\naddress-space: memory\n' in '\n'+x for x in b),'mtree sections')
+              return '\n\n'.join(sorted(b))+'\n'
+          def canonical_flat(s):
+              s=norm(s).strip('\n')+'\n'
+              matches=list(re.finditer(r'(?m)^FlatView #(\d+)\n',s))
+              need(len(matches)==3 and matches[0].start()==0 and len({m[1] for m in matches})==3,'flat section identity')
+              sections=[];aliases=set();sysmem=None
+              for i,m in enumerate(matches):
+                  part=s[m.end():matches[i+1].start() if i+1<len(matches) else len(s)].strip('\n')
+                  ls=part.splitlines();n=0;names=[]
+                  while n<len(ls) and ls[n].startswith(' AS '):
+                      name=re.fullmatch(r' AS "([^"]+)", root: (.+)',ls[n]);need(name is not None and name[1] not in aliases,'alias')
+                      aliases.add(name[1]);names.append(ls[n]);n+=1
+                  need(bool(names) and n<len(ls) and ls[n].startswith(' Root memory region: '),'root')
+                  body=ls[n:];regions=[]
+                  if body[1:]!=['  No rendered FlatView']:
+                      for line in body[1:]:
+                          r=re.fullmatch(r'  ([0-9a-f]+)-([0-9a-f]+) (.+)',line);need(r is not None,'leaf')
+                          a,b=int(r[1],16),int(r[2],16)+1;need(a<b,'range')
+                          regions.append((a,b,r[3]))
+                      need(bool(regions) and all(a[1]<=b[0] for a,b in zip(regions,regions[1:])),'leaf order/overlap')
+                  if ' AS "memory", root: system' in names:
+                      need(sysmem is None and body[0]==' Root memory region: system' and len(regions)==66,'system memory')
+                      sysmem=regions
+                  sections.append('\n'.join(sorted(names)+body))
+              need(sysmem is not None,'missing system alias')
+              need(not any(a<0x16000000 and b>0x14000000 for a,b,_ in sysmem),'platform bus occupied')
+              return '\n\n'.join(sorted(sections))+'\n'
+          rows=[];negative=0
+          for directory in (prior,o):
+              for name in ('normal','remap','remap-repeat'):
+                  q=json.loads((directory/(name+'.qmp.json')).read_text());mt,flat,tree=verify(q)
+                  for ext,s in [('mtree',mt),('flatview',flat),('qtree',tree)]:need((directory/(name+'.'+ext)).read_text()==s,'raw witness mismatch')
+                  canonical=canonical_flat(flat);need('platform-bus-device' in tree,'qtree')
+                  rows.append({'dataset':str(directory),'profile':name,'raw_flat_sha256':sha(flat.encode()),'canonical_flat_sha256':sha(canonical.encode()),'canonical_mtree_sha256':sha(canonical_mtree(mt).encode()),'qtree_sha256':sha(tree.encode()),'pairs':7})
+                  for kind in ('bad_greeting','duplicate_id','unpaired_response','unexpected_argument','wrong_status','wrong_event','mutation','bad_response','trailing'):
+                      z=copy.deepcopy(q);send=[e for e in z if e['direction']=='send'];recv=[e for e in z if e['direction']=='recv' and 'id' in e['message']]
+                      if kind=='bad_greeting':z[0]['message']['QMP']['capabilities']='bad'
+                      if kind=='duplicate_id':send[1]['message']['id']=send[0]['message']['id'];recv[1]['message']['id']=send[0]['message']['id']
+                      if kind=='unpaired_response':recv[2]['message']['id']='wrong'
+                      if kind=='unexpected_argument':send[2]['message']['arguments']['extra']=True
+                      if kind=='wrong_status':recv[1]['message']['return']['running']=True
+                      if kind=='wrong_event':next(e for e in z if 'event' in e['message'])['message']['event']='RESUME'
+                      if kind=='mutation':send[2]['message']['execute']='cont'
+                      if kind=='bad_response':recv[3]['message']['return']=42
+                      if kind=='trailing':z.append(copy.deepcopy(z[-1]))
+                      try:verify(z)
+                      except (ValueError,TypeError,KeyError,IndexError):negative+=1
+                      else:raise ValueError('accepted '+kind)
+                  for malformed in (flat.replace(' AS "memory", root: system',' AS "missing", root: system',1),flat.replace('FlatView #1','FlatView #0',1),flat.replace(' AS "cpu-memory-0", root: system',' AS "memory", root: system',1)):
+                      try:canonical_flat(malformed)
+                      except (ValueError,TypeError,KeyError):negative+=1
+                      else:raise ValueError('accepted malformed flat map')
+          need(len({r['canonical_flat_sha256'] for r in rows})==1,'flat map canonical divergence')
+          need(len({r['canonical_mtree_sha256'] for r in rows})==1,'hierarchical map divergence')
+          result={'observations':rows,'negative_controls_rejected':negative,'new_native_observations':3,'retained_observations':3,'scope':'stopped native QEMU topology only; strict witness profile, not a general QMP implementation, no dynamic allocations or guest execution'}
+          (o/'witness-r35.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/witness-r35.py
+          python3 -O out/witness-r35.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-native-witness-r35
+          path: |
+            out/*.mtree
+            out/*.flatview
+            out/*.qtree
+            out/*.qmp.json
+            out/*.stderr
+            out/witness-r35.*
+            out/rsc-topology.py
+          retention-days: 7
+          if-no-files-found: error
