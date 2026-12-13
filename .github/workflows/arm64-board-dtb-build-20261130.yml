@@ -1,0 +1,88 @@
+name: ARM64 board DTB source closure
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-board-dtb-build-20261130.yml'
+permissions:
+  contents: read
+jobs:
+  dtb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PIN: 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+    steps:
+      - name: Fetch exact public source tree and tools
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 --filter=blob:none origin "$PIN"
+          git -C upstream sparse-checkout init --cone
+          git -C upstream sparse-checkout set arch/arm64/boot/dts include techpack/camera scripts/dtc
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$PIN"
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          dtc --version > out/dtc-version.txt
+      - name: Build source-derived base and all board overlays; retain failure and dependency receipts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, re
+          root=pathlib.Path("upstream").resolve()
+          out=pathlib.Path("out").resolve()
+          board=root/"arch/arm64/boot/dts/oculus/eureka"
+          files=[board/"eureka.dts",*sorted(board.glob("eureka-*-overlay.dts"))]
+          results=[]
+          deps=set()
+          def run(args,log):
+              with log.open("wb") as f:
+                  return subprocess.run([str(x) for x in args],stdout=f,stderr=subprocess.STDOUT).returncode
+          for p in files:
+              stem=p.stem
+              pre=out/(stem+".pre.dts")
+              dep=out/(stem+".d")
+              blob=out/(stem+(".dtb" if stem=="eureka" else ".dtbo"))
+              cpp=run(["cpp","-nostdinc","-undef","-D__DTS__","-x","assembler-with-cpp","-I",root/"include","-I",root/"scripts/dtc/include-prefixes","-MMD","-MF",dep,"-MT",blob,"-o",pre,p],out/(stem+".cpp.log"))
+              dtc=None
+              if cpp==0:
+                  dtc=run(["dtc","-@","-I","dts","-O","dtb","-o",blob,pre],out/(stem+".dtc.log"))
+                  for tok in dep.read_text().replace("\\\n"," ").split()[1:]:
+                      q=pathlib.Path(tok).resolve()
+                      if q.is_file() and q.is_relative_to(root):deps.add(q)
+              rec={"name":stem,"cpp_exit":cpp,"dtc_exit":dtc}
+              if cpp==0 and dtc==0:
+                  rec["blob"]=blob.name
+                  rec["sha256"]=hashlib.sha256(blob.read_bytes()).hexdigest()
+                  if stem!="eureka" and (out/"eureka.dtb").is_file():
+                      merged=out/(stem+".merged.dtb")
+                      rec["overlay_exit"]=run(["fdtoverlay","-i",out/"eureka.dtb","-o",merged,blob],out/(stem+".overlay.log"))
+                      if rec["overlay_exit"]==0:
+                          rec["merged_sha256"]=hashlib.sha256(merged.read_bytes()).hexdigest()
+                          rec["model"]=subprocess.check_output(["fdtget",str(merged),"/","model"],text=True).strip()
+              results.append(rec)
+              print(rec,flush=True)
+          rows=[{"path":str(q.relative_to(root)),"sha256":hashlib.sha256(q.read_bytes()).hexdigest(),"size":q.stat().st_size} for q in sorted(deps)]
+          (out/"source-dependency-receipt.json").write_text(json.dumps(rows,indent=2)+"\n")
+          base=out/"eureka.dtb"
+          negative=None
+          overlays=[x for x in results if x.get("overlay_exit")==0]
+          if base.exists() and overlays:
+              bad=out/"truncated-negative.dtb"
+              bad.write_bytes(base.read_bytes()[:16])
+              negative=run(["fdtoverlay","-i",bad,"-o",out/"negative-result.dtb",out/overlays[0]["blob"]],out/"negative.log")
+          receipt={"source_commit":"9667b2552f4ce199872b6f6cd7ae475ccc59c6ef","results":results,"dependency_files":len(rows),"negative_overlay_exit":negative,"scope":"source-derived board blobs; not production OTA or an emulator"}
+          (out/"dtb-results.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          assert len(files)==14 and all(x.get("dtc_exit")==0 for x in results) and len(overlays)==13 and negative not in (0,None)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-board-dtb-source-closure
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
