@@ -1,0 +1,164 @@
+name: CRE GPU R74 build custody and R75 predecessor transport preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r75-preflight.yml'
+      - 'qualification/cre_gpu_r75_preflight/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-candidate-build-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 722f4b11505a2fa2b96590dd87e491f0352237fb
+          path: candidate
+          persist-credentials: false
+      - name: Pin reviewed but unadmitted candidate and compose exact donor
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r74-build-only"
+          mkdir "$root"
+          cd "$root"
+          mkdir evidence
+          src="$GITHUB_WORKSPACE/candidate"
+          test "$(git -C "$src" rev-parse HEAD)" = 722f4b11505a2fa2b96590dd87e491f0352237fb
+          test "$(git -C "$src" hash-object "$src/.github/workflows/cre-gpu-r74-channel-state.yml")" = 53288d40562e9fb3446f62e9dc9c9c4a1636a8b9
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          git -C "$src" rev-parse HEAD > evidence/candidate-source-ref.txt
+          lane="$src/qualification/cre_gpu_r74"
+          cc -std=c11 -O2 -Wall -Wextra -Werror "$lane/fixture.c" -o fixture
+          ./fixture | tee evidence/source-cases.txt
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/yellows8/tegra_qemu.git 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C donor checkout -q --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 1e835d58bbf9ad818047ceba2257f1dcbda3911b
+          git -C donor rev-parse HEAD > evidence/donor-revision.txt
+          patch="$src/qualification/cre_jfl_r3/patches/0001-qemu-9.2-gcc-const-correctness.patch"
+          test "$(git -C donor hash-object "$patch")" = b640556a314055cf259c268e06a4bb98e6d28ee5
+          git -C donor apply --check "$patch"
+          git -C donor apply "$patch"
+          curl --retry 2 -fsSL https://raw.githubusercontent.com/SemperSupra/agent-dispatch/87e740d1800bdcc1fb6f047c7bd67b8afd834b46/qualification/cre_gpu_r53/apply_completion_candidate.py -o r53.py
+          test "$(git -C donor hash-object "$PWD/r53.py")" = 2d88867162a6ff6afc6438485fbbdbcb3c88452d
+          python3 r53.py donor/hw/arm/tegra2/apb/i2c/i2c.c
+          gpu=donor/hw/arm/tegra2/ahb/gpu/gpu.c
+          r72="$src/qualification/cre_gpu_r72/apply.py"
+          test "$(git -C donor hash-object "$r72")" = 4021c3b8d74b54894091b9d169bb7d9ef17fa03c
+          python3 "$r72" "$gpu"
+          test "$(sha256sum "$gpu" | cut -d' ' -f1)" = 156f468f9ebb3b720b1d4f83abc35d3246ce17c79fb0ea0b2b2254398780ced6
+          python3 "$lane/apply.py" "$gpu"
+          test "$(sha256sum "$gpu" | cut -d' ' -f1)" = c0031a40ce0a7b20c4d9d9668789e249bbc97dd592df5706af50a72952d6d6aa
+          test "$(sha256sum donor/hw/arm/tegra2/apb/i2c/i2c.c | cut -d' ' -f1)" = 167464d1c088ddd3cc4c2d14fc945ab799b91356d7ac9c16ab70045308f6f4ba
+          git -C donor diff --check
+          test "$(git -C donor diff --name-only | sort | tr '\n' ' ')" = "hw/arm/tegra2/ahb/gpu/gpu.c hw/arm/tegra2/apb/i2c/i2c.c util/log.c "
+          git -C donor diff > evidence/candidate.diff
+          sha256sum "$gpu" donor/hw/arm/tegra2/apb/i2c/i2c.c > evidence/candidate-source-sha256.txt
+          cp donor/LICENSE evidence/QEMU-LICENSE.txt
+      - name: Build and inventory without launching the candidate
+        run: |
+          set -euo pipefail
+          if ! command -v meson || ! command -v ninja || ! pkg-config --exists glib-2.0 pixman-1 libgcrypt zlib; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends build-essential meson ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgcrypt20-dev zlib1g-dev python3-venv
+          fi
+          root="$RUNNER_TEMP/r74-build-only"
+          mkdir "$root/donor/build"
+          cd "$root/donor/build"
+          ../configure --target-list=aarch64-softmmu --enable-gcrypt --disable-docs --disable-tools --disable-gtk --disable-sdl --disable-vnc --extra-cflags=-Wno-error=discarded-qualifiers
+          ninja -j4 qemu-system-aarch64
+          test -x qemu-system-aarch64
+          e="$root/evidence"
+          sha256sum qemu-system-aarch64 > "$e/unstripped-sha256.txt"
+          cp qemu-system-aarch64 "$e/tegra-qemu-system-aarch64"
+          strip --strip-unneeded "$e/tegra-qemu-system-aarch64"
+          sha256sum "$e/tegra-qemu-system-aarch64" > "$e/binary-sha256.txt"
+          readelf -d "$e/tegra-qemu-system-aarch64" > "$e/elf-dynamic.txt"
+          readelf --version-info "$e/tegra-qemu-system-aarch64" > "$e/elf-versions.txt"
+          readelf -l "$e/tegra-qemu-system-aarch64" > "$e/elf-program-headers.txt"
+          git -C "$root/donor" submodule status --recursive > "$e/submodules.txt"
+          {
+            cat /etc/os-release
+            uname -m
+            getconf GNU_LIBC_VERSION
+            cc --version
+            ld --version
+            meson --version
+            ninja --version
+            pkg-config --modversion glib-2.0 pixman-1 libgcrypt zlib
+          } > "$e/build-environment.txt"
+          cd "$root"
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re
+          e=pathlib.Path("evidence");b=e/"tegra-qemu-system-aarch64"
+          h=hashlib.sha256(b.read_bytes()).hexdigest()
+          versions=sorted(set(re.findall(r"GLIBC_(\d+\.\d+(?:\.\d+)?)",(e/"elf-versions.txt").read_text())),key=lambda x:tuple(map(int,x.split("."))))
+          r={"schema":"cre.gpu.r74.build-custody/1","candidate_ref":"722f4b11505a2fa2b96590dd87e491f0352237fb","gpu_source_sha256":"c0031a40ce0a7b20c4d9d9668789e249bbc97dd592df5706af50a72952d6d6aa","binary_sha256":h,"binary_bytes":b.stat().st_size,"glibc_symbol_versions":versions,"candidate_launched":False,"owner_admission":False,"native_r75":"NOT_RUN","binary_identity_scope":"new Ubuntu 24.04 build; not the historical R74 executable","production_selected":False}
+          (e/"receipt.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
+          expected={"executing-source.txt","candidate-source-ref.txt","source-cases.txt","donor-revision.txt","candidate.diff","candidate-source-sha256.txt","QEMU-LICENSE.txt","unstripped-sha256.txt","tegra-qemu-system-aarch64","binary-sha256.txt","elf-dynamic.txt","elf-versions.txt","elf-program-headers.txt","submodules.txt","build-environment.txt","receipt.json"}
+          assert {p.name for p in e.iterdir()}==expected
+          print("R74_BUILD_CUSTODY",json.dumps(r,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r74-preflight-build-only
+          path: ${{ runner.temp }}/r74-build-only/evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  accepted-predecessor-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact accepted R72 native binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r75-preflight"
+          mkdir "$root"
+          cd "$root"
+          mkdir evidence
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > evidence/executing-source.txt
+          curl --retry 2 -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15561141163/zip" -o prior.zip
+          echo '5ad0a801eb3b2b72faac2a88132b5f9229997a6110324c3e8c05160f92da3a0b  prior.zip' | sha256sum -c
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          z=zipfile.ZipFile("prior.zip")
+          assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+          b=z.read("tegra-qemu-system-aarch64")
+          assert hashlib.sha256(b).hexdigest()=="754a38ca0eb2fb05ba4c5b9c3d605ecf1dc070876853972438fafe81afcf0967"
+          pathlib.Path("qemu").write_bytes(b)
+          pathlib.Path("evidence/binary-sha256.txt").write_text(hashlib.sha256(b).hexdigest()+"\n")
+          PY
+          chmod 700 qemu
+      - name: Actual paused predecessor transport and owned-child fault control
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r75-preflight"
+          PYTHONDONTWRITEBYTECODE=1 python3 "$GITHUB_WORKSPACE/qualification/cre_gpu_r75_preflight/transport.py"
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path("evidence")
+          expected={"executing-source.txt","binary-sha256.txt","receipt.json","replay.json","clean.stderr","killed.stderr","clean.tape.json","killed.tape.json"}
+          assert {x.name for x in p.iterdir()}==expected
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["native_r75"]=="NOT_RUN" and r["active_r74_r72_composition"]=="UNKNOWN"
+          assert [x["classification"] for x in r["rows"]]==["PASS","FAIL"]
+          print("exact evidence member set",len(expected))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r75-predecessor-transport
+          path: ${{ runner.temp }}/r75-preflight/evidence/
+          retention-days: 7
+          if-no-files-found: error
