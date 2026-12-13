@@ -1,0 +1,36 @@
+name: Runner-template catalog shape hardening
+on:
+  pull_request:
+    paths:
+      - "scripts/runner_runtime_template_contract.py"
+      - "tests/test_runner_runtime_template_contract.py"
+      - ".github/workflows/runner-template-catalog-shapes.yml"
+permissions:
+  contents: read
+jobs:
+  catalog:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and 15-method regression controls
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          for p in scripts/runner_runtime_template_contract.py tests/test_runner_runtime_template_contract.py; do
+            test "$(git hash-object --no-filters -- "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          python3 -m unittest discover -s tests -p test_runner_runtime_template_contract.py -v 2> "${RUNNER_TEMP}/catalog-tests.log"
+          cat "${RUNNER_TEMP}/catalog-tests.log"
+          grep -q '^Ran 15 tests ' "${RUNNER_TEMP}/catalog-tests.log"
+          grep -q '^OK$' "${RUNNER_TEMP}/catalog-tests.log"
+          if grep -Eq 'skipped=|^FAILED' "${RUNNER_TEMP}/catalog-tests.log"; then exit 1; fi

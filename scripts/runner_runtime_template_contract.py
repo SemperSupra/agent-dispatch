@@ -47,6 +47,8 @@ def _nonempty_list(value: Any, label: str) -> list[str]:
 
 
 def validate(doc: dict[str, Any]) -> None:
+    if not isinstance(doc, dict):
+        raise ContractError("catalog root must be a mapping")
     if doc.get("schema") != SCHEMA:
         raise ContractError(f"unexpected schema: {doc.get('schema')!r}")
     if doc.get("authority") != "SemperSupra/agent-dispatch-private#514":
@@ -104,6 +106,8 @@ def validate(doc: dict[str, Any]) -> None:
             f"GHA reference class drift: got {sorted(refs)} expected {sorted(REQUIRED_GHA_CLASSES)}"
         )
     for name, row in refs.items():
+        if not isinstance(row, dict):
+            raise ContractError(f"{name}: reference row must be a mapping")
         if row.get("platform") not in {"linux", "macos", "windows"}:
             raise ContractError(f"{name}: invalid platform")
         if row.get("architecture") not in {"x64", "arm64"}:
@@ -120,6 +124,8 @@ def validate(doc: dict[str, Any]) -> None:
     enhanced: set[str] = set()
     compat: set[str] = set()
     for name, row in candidates.items():
+        if not isinstance(row, dict):
+            raise ContractError(f"{name}: candidate row must be a mapping")
         classification = row.get("classification")
         if classification not in CLASSIFICATIONS:
             raise ContractError(f"{name}: invalid classification {classification!r}")
@@ -157,6 +163,8 @@ def validate(doc: dict[str, Any]) -> None:
     rungs = doc.get("acceptance_rungs")
     if not isinstance(rungs, dict) or list(rungs) != [f"T{i}" for i in range(9)]:
         raise ContractError("acceptance_rungs must contain ordered T0..T8")
+    if not all(isinstance(value, str) and value.strip() for value in rungs.values()):
+        raise ContractError("acceptance_rungs must contain nonempty descriptions")
 
 
 def main() -> int:
