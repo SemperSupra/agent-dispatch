@@ -1,0 +1,74 @@
+name: Quest 3 B0-E2B2 native source-exact Eureka base DTB qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e2b2-base-dtb.yml'
+      - 'rdte/quest3/b0e2b2_eureka_root_dtb.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b0e2b2_eureka_root_dtb.py
+          python3 rdte/quest3/b0e2b2_eureka_root_dtb.py selftest
+
+  native-root-dtb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public GNU CPP / DTC / Git
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler gcc git
+          cpp --version | head -1
+          dtc --version
+      - name: Fetch ONLY exact official public GPL source with sparse Git checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/quest3-eureka-kernel"
+          mkdir -p "$K" "$RUNNER_TEMP/quest3-b0e2b2"
+          git -C "$K" init -q
+          git -C "$K" remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C "$K" sparse-checkout init --cone
+          git -C "$K" sparse-checkout set arch/arm64/boot/dts/oculus arch/arm64/boot/dts/qcom arch/arm64/boot/dts/vendor include techpack/camera/dt-bindings
+          git -C "$K" -c protocol.version=2 fetch --depth=1 --filter=blob:none origin dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          git -C "$K" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$K" rev-parse HEAD)" = dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          echo "B0E2B2:R4_SPARSE_DIAG:START"
+          git -C "$K" sparse-checkout list
+          git -C "$K" ls-files -s arch/arm64/boot/dts/oculus/vendor-base include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h
+          ls -ld "$K/arch/arm64/boot/dts/oculus/vendor-base" "$K/include/dt-bindings/arm/msm" || true
+          ls -l "$K/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h" || true
+          if test ! -L "$K/arch/arm64/boot/dts/oculus/vendor-base"; then echo "B0E2B2:BAD_VENDOR_SYMLINK"; exit 91; fi
+          if test ! -f "$K/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h"; then echo "B0E2B2:MISSING_NESTED_HEADER"; exit 92; fi
+          if test ! -f "$K/include/dt-bindings/camera/msm-camera.h"; then echo "B0E2B2:MISSING_TECHPACK_CAMERA_HEADER"; exit 93; fi
+          if test ! -f "$K/include/dt-bindings/input/linux-event-codes.h"; then echo "B0E2B2:MISSING_INPUT_UAPI_HEADER"; exit 94; fi
+          echo "B0E2B2:R4_SPARSE_DIAG:PASS"
+      - name: Compile actual root with transitive CPP identity and FDT readback
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b0e2b2_eureka_root_dtb.py native --source "$RUNNER_TEMP/quest3-eureka-kernel" --out "$RUNNER_TEMP/quest3-b0e2b2"
+      - name: Preserve original source-compilation observations and first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-b0e2b2-root-dtb-original
+          path: ${{ runner.temp }}/quest3-b0e2b2/
+          if-no-files-found: warn
+          retention-days: 7
