@@ -1,0 +1,343 @@
+name: ARM accelerator witness A04
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a04.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  system-hvx-mailbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Build exact upstream system emulator and exercise vector and mailbox witnesses
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison clang-18 lld-18 llvm-18
+          dpkg-query -W clang-18 lld-18 llvm-18 libglib2.0-dev libpixman-1-dev > out/packages.txt
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 900 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/executable-sha.txt
+          python3 - <<'PY'
+          import json, pathlib, random, socket, struct, subprocess, tempfile, time
+          o=pathlib.Path('out').resolve()
+          exe=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          def compile_probe(key,ins,data,hvx):
+              s=o/(key+'.s'); obj=o/(key+'.o'); elf=o/(key+'.elf')
+              s.write_text('.text\n.globl _start\n_start:\n'+ins+'\n.data\n.balign 128\n.byte '+','.join(map(str,data))+'\n')
+              cmd=['clang-18','--target=hexagon','-mcpu=hexagonv68']
+              if hvx:cmd+=['-mhvx','-mhvx-length=128B']
+              subprocess.run(cmd+['-c',str(s),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-e','_start','-Ttext=0x10000','-Tdata=0x20000','-o',str(elf),str(obj)],check=True)
+              with (o/(key+'.disasm')).open('w') as f:subprocess.run(['llvm-objdump-18','-d',str(elf)],stdout=f,check=True)
+              return elf
+          def trial(label,cpu,elf,initial,expected,run,request=None):
+              traces=o/(label+'.trace')
+              def record(k,x):
+                  with (o/(label+'.events.jsonl')).open('a') as f:f.write(json.dumps({'vantage':k,'message':x})+'\n')
+              with tempfile.TemporaryDirectory(prefix='dsp-') as td,(o/(label+'.stderr')).open('w') as err:
+                  qs=pathlib.Path(td)/'qmp'; ts=pathlib.Path(td)/'qtest'
+                  args=[str(exe),'-machine','virt','-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-kernel',str(elf),'-qmp','unix:'+str(qs)+',server=on,wait=off','-d','in_asm','-D',str(traces)]
+                  if request is not None:args+=['-qtest','unix:'+str(ts)+',server=on,wait=off']
+                  p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
+                  try:
+                      for _ in range(150):
+                          if qs.exists() and (request is None or ts.exists()):break
+                          need(p.poll() is None,'startup failed')
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as conn:
+                          conn.settimeout(4);conn.connect(str(qs));f=conn.makefile('rb')
+                          greeting=json.loads(f.readline());record('qmp-rx',greeting);need('QMP' in greeting,'greeting')
+                          index=0
+                          def q(command,args=None):
+                              nonlocal index
+                              index+=1;msg={'execute':command,'id':index}
+                              if args is not None:msg['arguments']=args
+                              record('qmp-tx',msg);conn.sendall((json.dumps(msg)+'\n').encode())
+                              while True:
+                                  raw=f.readline();need(raw,'QMP EOF')
+                                  data=json.loads(raw);record('qmp-rx',data)
+                                  if 'event' in data:continue
+                                  need(data.get('id')==index and 'return' in data and 'error' not in data,repr(data))
+                                  return data['return']
+                          def capture(suffix):
+                              path=o/(label+'.'+suffix)
+                              q('pmemsave',{'val':0x20000,'size':len(initial),'filename':str(path)})
+                              raw=path.read_bytes();need(len(raw)==len(initial),'RAM length')
+                              return raw
+                          q('qmp_capabilities');need(not q('query-status')['running'],'initial running')
+                          before=capture('before.bin');need(before==initial,'preimage')
+                          if request is not None:
+                              with socket.socket(socket.AF_UNIX) as t:
+                                  t.settimeout(4);t.connect(str(ts));tf=t.makefile('rb')
+                                  command='write 0x20000 '+str(len(request))+' 0x'+request.hex()
+                                  record('qtest-tx',command);t.sendall((command+'\n').encode())
+                                  reply=tf.readline().decode().strip();record('qtest-rx',reply);need(reply=='OK','QTest write refused: '+reply)
+                              armed=capture('armed.bin');need(armed==request+initial[len(request):],'host write changed reply/guard')
+                          else:armed=before
+                          if run:
+                              q('cont');time.sleep(.12);q('stop')
+                          need(not q('query-status')['running'],'final running')
+                          after=capture('after.bin')
+                          q('quit')
+                      p.wait(timeout=5);need(p.returncode==0,'unclean exit')
+                  finally:
+                      if p.poll() is None:p.kill();p.wait(timeout=5)
+              need(after==expected,'output mismatch')
+              if not run:
+                  need(after==armed,'paused effect')
+                  need(not traces.exists() or traces.stat().st_size==0,'paused trace')
+              else:need(traces.exists() and traces.stat().st_size>0,'missing instruction trace')
+              return {'label':label,'cpu':cpu,'resumed':run,'bytes':len(initial),'qmp_pairs':index,'trace_bytes':traces.stat().st_size if traces.exists() else 0,'status':'PASS'}
+          rows=[];fail=[]
+          operations={
+            'addw':('v2.w = vadd(v0.w,v1.w)',4,lambda a,b:a+b),
+            'subw':('v2.w = vsub(v0.w,v1.w)',4,lambda a,b:a-b),
+            'addh':('v2.h = vadd(v0.h,v1.h)',2,lambda a,b:a+b),
+            'subb':('v2.b = vsub(v0.b,v1.b)',1,lambda a,b:a-b),
+            'xor':('v2 = vxor(v0,v1)',1,lambda a,b:a^b),
+            'and':('v2 = vand(v0,v1)',1,lambda a,b:a&b)}
+          def save():
+              (o/'results.json').write_text(json.dumps({'rows':rows,'failures':fail},indent=2))
+          for cpu in ('v68','v69','v73'):
+              for op,(ins,width,fn) in operations.items():
+                  for seed in (19,1204):
+                      key=f'{op}-{seed}'
+                      rng=random.Random(seed)
+                      a=bytes(rng.randrange(256) for _ in range(128));b=bytes(rng.randrange(256) for _ in range(128))
+                      guard=b'\xa5'*144;initial=a+b+guard
+                      answer=b''.join((fn(int.from_bytes(a[i:i+width],'little'),int.from_bytes(b[i:i+width],'little'))% (1<<(width*8))).to_bytes(width,'little') for i in range(0,128,width))
+                      need(answer!=guard[:128],'degenerate oracle')
+                      code=' r3 = ##0x20000\n v0 = vmem(r3+#0)\n v1 = vmem(r3+#1)\n '+ins+'\n vmem(r3+#2) = v2\n1:\n jump 1b'
+                      try:
+                          elf=compile_probe(key,code,initial,True)
+                          row=trial(f'{cpu}-{key}',cpu,elf,initial,a+b+answer+guard[128:],True)
+                          row.update(kind='hvx',op=op,seed=seed);rows.append(row)
+                          if op=='addw' and seed==19:
+                              row=trial(f'{cpu}-{key}-paused',cpu,elf,initial,initial,False);row.update(kind='hvx-paused',op=op,seed=seed);rows.append(row)
+                      except Exception as e:fail.append({'cpu':cpu,'kind':'hvx','op':op,'seed':seed,'error':str(e)})
+                      save()
+          # Generic scratch-RAM mailbox, not hardware IRQ, DMA, FastRPC or a second CPU.
+          mailbox=' r3 = ##0x20000\n1:\n r4 = memw(r3+#0)\n p0 = cmp.eq(r4,#0)\n if (p0) jump 1b\n r1 = memw(r3+#4)\n r2 = memw(r3+#8)\n r0 = add(r1,r2)\n memw(r3+#16) = r0\n memw(r3+#12) = r4\n2:\n jump 2b'
+          initial=struct.pack('<8I',0,0,0,0,0,0xa5a5a5a5,0xa5a5a5a5,0xa5a5a5a5)
+          for cpu in ('v68','v69','v73'):
+              for seq,a,b,run in ((17,9,23,True),(29,100,21,True),(17,9,23,False),(0,0,0,True)):
+                  label=f'{cpu}-mailbox-{seq}-{a}-{int(run)}'
+                  req=struct.pack('<3I',seq,a,b)
+                  expected=req+struct.pack('<2I',seq,(a+b)&0xffffffff)+initial[20:] if run and seq else req+initial[12:]
+                  try:
+                      elf=compile_probe('mailbox',mailbox,initial,False)
+                      row=trial(label,cpu,elf,initial,expected,run,req);row.update(kind='mailbox',seq=seq,a=a,b=b);rows.append(row)
+                  except Exception as e:fail.append({'cpu':cpu,'kind':'mailbox','seq':seq,'run':run,'error':str(e)})
+                  save()
+          counts={k:sum(r['kind']==k for r in rows) for k in ('hvx','hvx-paused','mailbox')}
+          print(json.dumps({'counts':counts,'failures':fail}))
+          need(counts=={'hvx':36,'hvx-paused':3,'mailbox':12} and not fail,'incomplete native cohort')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a04-native-hvx-mailbox
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  lifecycle-reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [rpc, kgsl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Pin source lifecycle anchors and qualify isolated reference contracts
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > out/lifecycle.py <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request,copy,random
+          lane=os.environ['LANE'];out=pathlib.Path('out')
+          rev='9667b2552f4ce199872b6f6cd7ae475ccc59c6ef'
+          base=f'https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/{rev}/'
+          # Source observation only. Reference policy deliberately stronger than observed implementation.
+          paths={
+            'rpc':{
+              'drivers/misc/fastrpc.c':['fastrpc_context_alloc','fastrpc_context_free','dma_wmb','fastrpc_invoke_send','wait_for_completion_interruptible','dma_rmb','fastrpc_put_args','fastrpc_rpmsg_remove','fastrpc_notify_users','fastrpc_rpmsg_callback','idr_find','fastrpc_map_put'],
+              'drivers/remoteproc/qcom_q6v5.c':['qcom_q6v5_prepare','reinit_completion','qcom_q6v5_wait_for_start','qcom_q6v5_request_stop','qcom_smem_state_update_bits','qcom_q6v5_unprepare'],
+              'drivers/remoteproc/qcom_q6v5_pas.c':['adsp_start','qcom_q6v5_prepare','adsp_pds_enable','adsp_stop','qcom_q6v5_request_stop','qcom_scm_pas_shutdown']},
+            'kgsl':{
+              'drivers/gpu/msm/kgsl.c':['kgsl_ioctl_gpu_command','kgsl_context_get_owner','kgsl_ioctl_drawctxt_create','kgsl_ioctl_drawctxt_destroy','kgsl_context_detach','kgsl_ioctl_gpuobj_alloc','kgsl_ioctl_gpuobj_free','kgsl_sharedmem_find_id','gpumem_free_entry','gpuobj_free_on_timestamp','gpuobj_free_on_fence'],
+              'drivers/gpu/msm/kgsl_drawobj.c':['kgsl_drawobj_destroy','kgsl_drawobj_put'],
+              'drivers/gpu/msm/kgsl_timeline.c':['kgsl_timeline_signal','seqno < timeline->value','timeline_fence_signaled','kgsl_ioctl_timeline_wait','kgsl_timeline_destroy']}}
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          anchors=[]
+          for path,tokens in paths[lane].items():
+              raw=urllib.request.urlopen(base+path,timeout=30).read();lines=raw.decode().splitlines()
+              row={'path':path,'commit':rev,'sha256':hashlib.sha256(raw).hexdigest(),'git_blob':hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest(),'anchors':{}}
+              for token in tokens:
+                  found=[i+1 for i,l in enumerate(lines) if token in l]
+                  need(found,'missing source anchor '+token);row['anchors'][token]=found
+              anchors.append(row)
+          (out/'source-anchors.json').write_text(json.dumps(anchors,indent=2))
+          class Ref:
+              def __init__(self):self.epoch=1;self.online=True;self.objects={};self.pending={};self.done={};self.watermark=0
+              def snapshot(self):return copy.deepcopy(self.__dict__)
+              def apply(self,op,owner,key,epoch,seq=0,obj=None):
+                  if epoch!=self.epoch or not self.online:return 'DENY'
+                  if op=='alloc':
+                      if key in self.objects:return 'REPLAY' if self.objects[key]==owner else 'DENY'
+                      self.objects[key]=owner;return 'OK'
+                  if op=='free':
+                      if self.objects.get(key)!=owner or any(v[0]==key for v in self.pending.values()):return 'DENY'
+                      del self.objects[key];return 'OK'
+                  if op=='submit':
+                      payload=(obj,owner,seq)
+                      if key in self.pending:return 'REPLAY' if self.pending[key]==payload else 'DENY'
+                      if key in self.done:return 'REPLAY' if self.done[key]==payload else 'DENY'
+                      if self.objects.get(obj)!=owner or seq<=0:return 'DENY'
+                      self.pending[key]=payload;return 'OK'
+                  if op=='complete':
+                      if key in self.done:return 'REPLAY' if self.done[key][1:]==(owner,seq) else 'DENY'
+                      if key not in self.pending or self.pending[key][1:]!=(owner,seq):return 'DENY'
+                      if lane=='kgsl' and seq<self.watermark:return 'DENY'
+                      self.done[key]=self.pending.pop(key);self.watermark=max(self.watermark,seq);return 'OK'
+                  return 'DENY'
+              def disconnect(self):
+                  if not self.online:return 'REPLAY'
+                  self.online=False;self.pending.clear();self.objects.clear();self.done.clear();self.watermark=0;return 'OK'
+              def reconnect(self):
+                  if self.online:return 'DENY'
+                  self.epoch+=1;self.online=True;return 'OK'
+          def check(m,expected,*args):
+              before=m.snapshot();got=m.apply(*args)
+              need(got==expected,(args,got,expected))
+              if expected in ('DENY','REPLAY'):need(m.snapshot()==before,'nonmutating refusal/replay')
+          rng=random.Random(1204);count=0
+          for rep in range(128):
+              m=Ref();owner=rng.randrange(1,1000);foreign=owner+1000;e=m.epoch;seq=rng.randrange(1,100000)
+              cases=[('OK','alloc',owner,1,e),('REPLAY','alloc',owner,1,e),('DENY','alloc',foreign,1,e),
+                     ('DENY','submit',foreign,2,e,seq,1),('OK','submit',owner,2,e,seq,1),('REPLAY','submit',owner,2,e,seq,1),
+                     ('DENY','submit',owner,2,e,seq+1,1),('DENY','free',owner,1,e),('DENY','complete',foreign,2,e,seq),
+                     ('DENY','complete',owner,2,e,seq+1),('DENY','complete',owner,99,e,seq),('OK','complete',owner,2,e,seq),
+                     ('REPLAY','complete',owner,2,e,seq),('OK','free',owner,1,e)]
+              for expected,*args in cases:check(m,expected,*args);count+=1
+              need(m.disconnect()=='OK','disconnect');need(m.disconnect()=='REPLAY','repeat disconnect')
+              check(m,'DENY','alloc',owner,1,e);count+=1
+              need(m.reconnect()=='OK','reconnect')
+              check(m,'DENY','complete',owner,2,e,seq);count+=1
+              check(m,'OK','alloc',owner,1,e+1);count+=1
+              check(m,'OK','submit',owner,2,e+1,seq,1);count+=1
+              check(m,'DENY','complete',owner,2,e,seq);count+=1
+              check(m,'OK','complete',owner,2,e+1,seq);count+=1
+              if lane=='kgsl':
+                  check(m,'OK','submit',owner,3,e+1,seq-1 if seq>1 else seq,1);count+=1
+                  if seq>1:check(m,'DENY','complete',owner,3,e+1,seq-1);count+=1
+              need(not set(m.pending)&set(m.done),'disjoint states')
+          result={'lane':lane,'checked_operations':count,'seed':1204,'source_anchor_count':sum(len(x['anchors']) for x in anchors),'scope':'offline proposed protector reference only; no real ioctl, driver execution, authentication or hardware admission','status':'PASS'}
+          (out/'reference.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
+          PY
+          python3 out/lifecycle.py
+          cp out/reference.json out/normal.json
+          python3 -O out/lifecycle.py
+          cmp out/normal.json out/reference.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a04-lifecycle-${{ matrix.lane }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  archive-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Reconcile exact public A03 and A03D archive evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,io,json,os,pathlib,re,struct,subprocess,zipfile
+          pins=[
+            (15849085256,'6de746b231ac045e91d9c71ab19c4aebf06e18ec8dcc03bacd2b52d7db1f42c2','native'),
+            (15848092571,'0e5762ea6adebb27452da23042185ca612fc24845ab7b07dc3b7769ed637b1ef','rpc-x64'),
+            (15847802901,'63270b0058bf19dc55ec9cf9d0c33858e982e68e93e32790a803877efab4fd81','rpc-arm'),
+            (15847927913,'ceb4f7f5faf9e90d890608cfd832bf5c383340d6c33a5372591184bbd9749a88','audit'),
+            (15847463821,'d7902fe20465e09e05965797ebd979ca4e755b9eba53bc1ed5c055b3978da3a2','kgsl-x64'),
+            (15847539009,'d857d383166cbce11ea5983ed831ad2a78add6de2f7a9f43d796c376de1b57c0','kgsl-arm'),
+            (15845854956,'944b92549114313b35849d4d8fa3dcb4cb7f3d052aaff2582d3ea94d519e97a8','media')]
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          rows=[];rpc=[]
+          for aid,sha,kind in pins:
+              url=f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{aid}/zip"
+              raw=subprocess.check_output(['curl','-fLsS','--retry','2','--max-time','60','-H','Authorization: Bearer '+os.environ['GH_TOKEN'],url])
+              need(hashlib.sha256(raw).hexdigest()==sha,'digest '+kind)
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  need(z.testzip() is None,'CRC')
+                  names=[n for n in z.namelist() if not n.endswith('/')]
+                  by={pathlib.PurePosixPath(n).name:n for n in names}
+                  need(len(by)==len(names),'duplicate leaf identity')
+                  def read(n):return z.read(by[n])
+                  result={}
+                  if kind=='native':
+                      data=json.loads(read('system-results.json'));need(len(data)==24 and json.loads(read('failures.json'))==[],'native cohort')
+                      seen=set();pairs=0
+                      for r in data:
+                          cpu,a,b,rep,mode,run=[r[k] for k in ('cpu','a','b','rep','mode','resumed')]
+                          key=(cpu,a,b,rep,mode,run);need(key not in seen,'duplicate case');seen.add(key)
+                          stem=f'{mode}-{cpu}-{a}-{b}-{rep}-{int(run)}'
+                          sentinel=struct.pack('<36I',*([0xa5a5a5a5]*36));n=32 if mode=='hvx' else 1
+                          expected=struct.pack('<'+'I'*n,*([a+b]*n))+sentinel[n*4:] if run else sentinel
+                          need(read(stem+'.before.bin')==sentinel and read(stem+'.after.bin')==expected,'guest RAM')
+                          msgs=[json.loads(l) for l in read(stem+'.qmp.jsonl').splitlines()]
+                          tx=[x['message'] for x in msgs if x['direction']=='tx']
+                          rx=[x['message'] for x in msgs if x['direction']=='rx' and 'id' in x['message']]
+                          need(len(tx)==len(rx) and len({m['id'] for m in tx})==len(tx),'pair count')
+                          need([m['id'] for m in tx]==[m['id'] for m in rx] and all('return' in m and 'error' not in m for m in rx),'pair validity')
+                          need(all(not v['return']['running'] for u,v in zip(tx,rx) if u['execute']=='query-status'),'paused state')
+                          pairs+=len(tx)
+                      want={(c,a,b,r,'scalar',True) for c in ('v68','v69','v73') for a,b in ((3,4),(17,25),(127,126)) for r in (0,1)}
+                      want|={(c,3,4,0,'scalar',False) for c in ('v68','v69','v73')}
+                      want|={(c,17,25,0,'hvx',True) for c in ('v68','v69','v73')}
+                      need(seen==want,'coverage')
+                      result={'cases':24,'qmp_pairs':pairs}
+                  elif kind.startswith('rpc'):
+                      rpc.append(read('abi.log'));need(b'ABI_LAYOUT_PASS' in rpc[-1],'ABI marker')
+                      result={'abi_log_sha256':hashlib.sha256(rpc[-1]).hexdigest()}
+                  elif kind=='audit':
+                      need(len(json.loads(read('audit.json')))==5,'A02 receipts')
+                  else:
+                      # Prior A03D semantic acceptance owned by its independent producer;
+                      # this lane verifies archive custody only.
+                      result={'scope':'digest and CRC only'}
+                  rows.append({'id':aid,'sha256':sha,'kind':kind,'bytes':len(raw),'result':result})
+                  pathlib.Path('out/audit.json').write_text(json.dumps(rows,indent=2))
+          need(len(rpc)==2 and rpc[0]==rpc[1],'FastRPC cross-host log difference')
+          print(json.dumps({'archives_verified':len(rows),'native_cases':24,'rpc_logs_identical':True}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a04-independent-audit
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
