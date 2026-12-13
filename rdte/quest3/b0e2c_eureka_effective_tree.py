@@ -258,10 +258,27 @@ def native(source, root_out, out):
                 require(not missing, "overlay applied despite absent base symbols")
                 effective_bytes = applied_path.read_bytes()
                 effective = fdt_properties(effective_bytes)
-                require(fdt_strings(effective, ("/", "model")) == [meta["model"]] and
-                        fdt_strings(effective, ("/", "compatible")) == meta["compatible"] and
-                        fdt_board(effective) == meta["board_id"],
-                        "native applied overlay changed expected variant metadata: " + name)
+                # Original standalone DTBO root model/compat/board are selector
+                # metadata. libfdt applies fragment targets, not these root
+                # attributes; never misreport a source variant as live hardware.
+                effective_root = {
+                    "model": fdt_strings(effective, ("/", "model"))[0],
+                    "compatible": fdt_strings(effective, ("/", "compatible")),
+                    "board_id": fdt_board(effective),
+                }
+                original_root = {
+                    "model": fdt_strings(base, ("/", "model"))[0],
+                    "compatible": fdt_strings(base, ("/", "compatible")),
+                    "board_id": fdt_board(base),
+                }
+                require(effective_root == original_root,
+                        "unexpected base-root metadata change outside overlay fragments: " + name)
+                rec["original_standalone_selector"] = {
+                    "model": meta["model"], "compatible": meta["compatible"],
+                    "board_id": meta["board_id"],
+                }
+                rec["observed_effective_root"] = effective_root
+                rec["selector_metadata_not_applied"] = True
                 changes = variant_delta(base, effective)
                 require(changes and sha(effective_bytes) != ROOT_SHA,
                         "native output lacks independent FDT observable effect")
