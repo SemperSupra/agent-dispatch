@@ -1,0 +1,122 @@
+name: Public Nordic driver and simulation source acquisition
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/public-nordic-source-acquisition-20261201.yml'
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: nordic-nrfx-4.7.1
+            repository: nordicsemi/nrfx
+            pin: 5822caf07442042310103c391dd91cbcaaaa1beb
+            scope: standalone
+          - id: ncs-3.4.2-nordic-hal
+            repository: nrfconnect/sdk-hal_nordic
+            pin: 2a63cca4ebae128e77b02d735525645b701b1ebf
+            scope: hal
+          - id: ncs-3.4.2-nrf-hardware-models
+            repository: zephyrproject-rtos/nrf_hw_models
+            pin: 158b9710d6e10c57b2c623f8f4178f0bbc85c23f
+            scope: simulation
+    env:
+      ID: ${{ matrix.id }}
+      SOURCE_REPO: ${{ matrix.repository }}
+      PIN: ${{ matrix.pin }}
+      SCOPE: ${{ matrix.scope }}
+    steps:
+      - name: Materialize public source and identify explicitly licensed text subset
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git init -q upstream
+          git -C upstream remote add origin "https://github.com/$SOURCE_REPO.git"
+          git -C upstream fetch --depth=1 origin "$PIN"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$PIN"
+          git -C upstream rev-parse FETCH_HEAD FETCH_HEAD^{tree} > out/source-identity.txt
+          git -C upstream ls-tree -rz --full-tree FETCH_HEAD > tree.bin
+          python3 - <<'PY'
+          import hashlib,io,os,pathlib,re,subprocess,tarfile,gzip,json
+          o=pathlib.Path('out')
+          scope=os.environ['SCOPE']
+          rows=[]
+          for entry in pathlib.Path('tree.bin').read_bytes().split(b'\0'):
+              if not entry:continue
+              meta,raw=entry.split(b'\t',1)
+              mode,kind,oid=meta.decode().split()
+              p=raw.decode('utf-8','surrogateescape')
+              assert not p.startswith('/') and '..' not in pathlib.PurePosixPath(p).parts
+              rows.append((p,mode,kind,oid))
+          if scope=='standalone':
+              assert dict((p,oid) for p,mode,kind,oid in rows)['LICENSE']=='99f9b0c087d1f13737cf214079c7fb3c76ec9f0e'
+          include=[];excluded=[]
+          allowed={'BSD-3-Clause','BSD-2-Clause','Apache-2.0','MIT','ISC'}
+          # Only independently identified permissive text. Unknown or compound
+          # licenses, non-text, gitlinks, symlinks, and restricted notices stay out.
+          restricted=re.compile(rb'only be used (?:with|in or with)|must only be used|must not be reverse|LicenseRef-Nordic-5-Clause|not for redistribution|confidential',re.I)
+          with (o/'source.tar.gz').open('wb') as target,gzip.GzipFile(fileobj=target,filename='',mtime=0) as gz,tarfile.open(fileobj=gz,mode='w|',format=tarfile.PAX_FORMAT) as t:
+              for p,mode,kind,oid in rows:
+                  record={'path':p,'git_mode':mode,'git_blob':oid}
+                  if kind!='blob' or mode not in ('100644','100755'):
+                      excluded.append({**record,'reason':'nonregular-or-gitlink'});continue
+                  if scope=='hal' and not p.startswith('nrfx/'):
+                      excluded.append({**record,'reason':'outside-nrfx-subtree'});continue
+                  data=subprocess.check_output(['git','-C','upstream','cat-file','blob',oid])
+                  assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==oid
+                  if b'\0' in data or len(data)>8*1024*1024:
+                      excluded.append({**record,'reason':'binary-or-size-bound'});continue
+                  try:s=data.decode('utf-8')
+                  except UnicodeDecodeError:
+                      excluded.append({**record,'reason':'non-utf8'});continue
+                  # Inspect leading license header and all explicit SPDX declarations.
+                  ids=set(re.findall(r'SPDX-License-Identifier:\s*([^\r\n*]+)',s[:16384]))
+                  ids={x.strip().removesuffix('-->').strip() for x in ids}
+                  lic=None
+                  if restricted.search(data[:16384]):
+                      excluded.append({**record,'reason':'restricted-notice'});continue
+                  if ids and ids<=allowed:
+                      lic=','.join(sorted(ids))
+                  elif scope=='standalone' and p=='LICENSE':
+                      lic='BSD-3-Clause (verified root license)'
+                  else:
+                      excluded.append({**record,'reason':'unresolved-file-license','spdx':sorted(ids)});continue
+                  info=tarfile.TarInfo('source/'+p)
+                  info.mtime=0;info.uid=0;info.gid=0;info.mode=int(mode[-3:],8);info.size=len(data)
+                  t.addfile(info,io.BytesIO(data))
+                  include.append({**record,'size_bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'license':lic})
+          assert len(include)>0
+          if scope!='simulation':
+              for chip in ('52820','52833'):
+                  assert any(chip in x['path'] and x['path'].endswith('.h') for x in include),chip
+          else:
+              assert any(x['path'].endswith('NHW_TIMER.c') for x in include)
+          (o/'archive-files.jsonl').write_text(''.join(json.dumps(x,sort_keys=True)+'\n' for x in include))
+          (o/'excluded-files.jsonl').write_text(''.join(json.dumps(x,sort_keys=True)+'\n' for x in excluded))
+          # Independent archive reread; no extraction or source execution.
+          remaining={x['path']:x for x in include}
+          with tarfile.open(o/'source.tar.gz','r:gz') as t:
+              for m in t:
+                  assert m.isfile() and m.name.startswith('source/')
+                  x=remaining.pop(m.name[len('source/'):])
+                  data=t.extractfile(m).read()
+                  assert len(data)==x['size_bytes']
+                  assert hashlib.sha256(data).hexdigest()==x['sha256']
+                  assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==x['git_blob']
+          assert not remaining
+          result={'repository':os.environ['SOURCE_REPO'],'exact_commit':os.environ['PIN'],'tree':(o/'source-identity.txt').read_text().splitlines()[1],'scope':scope,'files_verified_against_git_blob':len(include),'excluded_files':len(excluded),'source_archive_bytes':(o/'source.tar.gz').stat().st_size,'source_archive_sha256':hashlib.sha256((o/'source.tar.gz').read_bytes()).hexdigest(),'rights_scope':'Conservative permissive-SPDX source subset only; retain original headers; metadata-only for excluded paths. Not complete SDK, legal clearance, build, binary-compatibility, or physical qualification.'}
+          (o/'source-receipt.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(result)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-source-${{ matrix.id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
