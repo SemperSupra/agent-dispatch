@@ -104,7 +104,11 @@ class QMP:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(4.0)
-        self.sock.connect(str(path))
+        try:
+            self.sock.connect(str(path))
+        except OSError:
+            self.sock.close()
+            raise
         self.infile = self.sock.makefile('rb')
         self.history = []
         self._reply(None)
@@ -173,7 +177,16 @@ def run(args):
                 time.sleep(0.1)
             if not socket_file.exists():
                 raise RuntimeError('QMP socket not created')
-            qmp = QMP(socket_file)
+            # QEMU may create its AF_UNIX pathname before entering listen().
+            # Refuse to treat that transient race as guest/runtime failure.
+            while True:
+                try:
+                    qmp = QMP(socket_file)
+                    break
+                except (ConnectionRefusedError, FileNotFoundError):
+                    if time.monotonic() >= deadline or proc.poll() is not None:
+                        raise
+                    time.sleep(0.1)
             first = qmp.execute('query-status', 'status-before')
             if not first.get('running'):
                 raise RuntimeError('QMP guest not running before workload')
