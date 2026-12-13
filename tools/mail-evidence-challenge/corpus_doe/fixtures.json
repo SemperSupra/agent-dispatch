@@ -1,0 +1,41 @@
+{
+  "schema": "public-mail-corpus-donor-sample/v1",
+  "upstream": "peterzat/OrgSmith",
+  "commit": "744091396941fa1593af6b0b86b747786896fd42",
+  "license": "Apache-2.0",
+  "records": [
+    {
+      "path": "companies/ashcombe-advisory/Firm/Mail/2023.07.03 - Team lunch.eml",
+      "tenant": "a",
+      "subject": "Team lunch",
+      "queries": [
+        "Thursday at noon",
+        "reply to me by noon"
+      ],
+      "blob": "1c99e04006849d4ab4c8410bd59b97b1b074a23c",
+      "raw": "From: Michael Morris <michael.morris@ashcombeadvisory.com>\r\nTo: all-staff@ashcombeadvisory.com\r\nSubject: Team lunch\r\nDate: Mon, 03 Jul 2023 16:48:00 +0000\r\nMessage-ID: <d0062.ashcombe-advisory@ashcombeadvisory.com>\r\nX-OrgSmith-Synthetic: true\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\nMIME-Version: 1.0\r\n\r\nHi all,\r\n\r\nWith the holiday tomorrow and most of us back in the office for the rest of t=\r\nhe week, we are going to have lunch brought into the conference room on Thurs=\r\nday at noon, on the firm, and there is no agenda beyond getting everyone arou=\r\nnd one table for an hour, which we have not managed in some time.\r\n\r\nSo that the operations team can place the order on Wednesday afternoon, pleas=\r\ne reply to me by noon on Wednesday with (1) whether you will be there and (2)=\r\n any dietary needs or allergies we should plan around, and if you are out of =\r\nthe office on Thursday, just say so and we will plan the next one with you in=\r\n mind.\r\n\r\nSincerely\r\n\r\n\r\n--=20\r\nMichael Morris\r\nPartner\r\n+1 (415) 555-0195\r\n"
+    },
+    {
+      "path": "companies/hollowell-ip/Firm/Mail/2022.12.30 - Building access.eml",
+      "tenant": "b",
+      "subject": "Building access",
+      "queries": [
+        "long weekend",
+        "side entrance"
+      ],
+      "blob": "7a015eb08b274e2340706e140f46719b73492ea0",
+      "raw": "From: Joseph Walker <joseph.walker@hollowellpatent.com>\r\nTo: Ashley Williams <ashley.williams@hollowellpatent.com>\r\nSubject: Building access\r\nDate: Fri, 30 Dec 2022 13:15:00 +0000\r\nMessage-ID: <d0038.hollowell-ip@hollowellpatent.com>\r\nX-OrgSmith-Synthetic: true\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\nMIME-Version: 1.0\r\n\r\nDear Ashley,\r\n\r\nYou will need your own key card to get into the building over the long weeken=\r\nd, because the lobby doors stay locked and the front desk is unstaffed until =\r\nthe holiday is over. Building management sent the notice to me this morning, =\r\nand since we are the two who talked about coming in to finish drafts before t=\r\nhe new year, I wanted to be sure it reached you as well.\r\n\r\nIf your card has given you any trouble lately, it would be worth trying it at=\r\n the side entrance on your way out this afternoon, while there is still someo=\r\nne at the desk who can issue a replacement.\r\n\r\nThanks\r\n\r\n\r\n--=20\r\nJoseph Walker\r\nAssociate\r\n+1 (617) 555-0133\r\n"
+    },
+    {
+      "path": "companies/meridian-actuarial/Firm/Mail/2021.08.16 - Building access.eml",
+      "tenant": "c",
+      "subject": "Building access",
+      "queries": [
+        "switches off cards",
+        "desk can reactivate it"
+      ],
+      "blob": "b97e7dd9caea57b036fcfab521c13c0005079b1d",
+      "raw": "From: David Sherman <david.sherman@meridianactuarial.com>\r\nTo: Michelle Banks <michelle.banks@meridianactuarial.com>\r\nSubject: Building access\r\nDate: Mon, 16 Aug 2021 12:34:00 +0000\r\nMessage-ID: <d0051.meridian-actuarial@meridianactuarial.com>\r\nX-OrgSmith-Synthetic: true\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\nMIME-Version: 1.0\r\n\r\nGood morning Michelle,\r\n\r\nYour building access card is ready. The building office has set it up for the=\r\n lobby turnstiles and for the door to our suite, and the security desk in the=\r\n lobby will hand it to you on your first morning in, once they have seen phot=\r\no identification. You do not need to arrange anything with them beforehand.\r\n\r\nOne point worth knowing: as I understand it, the building now switches off ca=\r\nrds that go unused for an extended period. If yours stops working after a str=\r\netch at home, the same desk can reactivate it, and there is no need to reques=\r\nt a replacement through us.\r\n\r\nBest\r\n\r\n\r\n--=20\r\nDavid Sherman\r\nSenior Analyst\r\n+1 (312) 555-0179\r\n"
+    }
+  ]
+}
