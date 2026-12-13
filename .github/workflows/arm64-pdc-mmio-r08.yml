@@ -1,0 +1,262 @@
+name: ARM64 native PDC legacy-layout compatibility R08
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-pdc-mmio-r08.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Acquire exact public reference and board input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15435934552/zip" -o hybrid.zip
+          echo 'dbfa969f28b5e9df691c36ef6087fd32fe5718e69fc51a56d9f08c934586fc87  hybrid.zip' | sha256sum -c
+          unzip -q hybrid.zip eureka-gic-timer-uart.dtb -d board
+          echo '4d30a4abdc2350b8fba38d32436078a34331e64bf425a5d53bc745580f834448  board/eureka-gic-timer-uart.dtb' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev device-tree-compiler
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/qemu-source.txt
+          cp qemu/COPYING out/
+      - name: Derive affinity table from binary board DTB and patch only explicit experimental profile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,subprocess,pathlib
+          dtb='board/eureka.dtb'
+          cpus=subprocess.check_output(['fdtget','-l',dtb,'/cpus'],text=True).splitlines()
+          ids=[]
+          for node in cpus:
+              if not node.startswith('cpu@'):continue
+              cells=subprocess.check_output(['fdtget','-t','x',dtb,'/cpus/'+node,'reg'],text=True).split()
+              val=0
+              for cell in cells:val=(val<<32)|int(cell,16)
+              ids.append(val)
+          ids.sort()
+          assert ids==[0,256,512,768,1024,1280],ids
+          pathlib.Path('out/affinity-source.json').write_text(json.dumps({'source_dtb':dtb,'mpidr':ids,'scope':'source-derived CPU IDs only; not CPU microarchitecture'},indent=2)+'\n')
+          p=pathlib.Path('qemu/hw/arm/virt.c')
+          s=p.read_text()
+          anchor='    VirtMachineClass *vmc = VIRT_MACHINE_GET_CLASS(vms);\n\n    if (!vmc->disallow_affinity_adjustment)'
+          assert s.count(anchor)==1
+          new='    VirtMachineClass *vmc = VIRT_MACHINE_GET_CLASS(vms);\n\n'
+          new+='    /* RDTE-only opt-in affinity experiment; default untouched. */\n'
+          new+='    if (g_strcmp0(g_getenv("RDTE_EUREKA_AFFINITY"), "1") == 0) {\n'
+          new+='        static const uint64_t ids[] = { '+', '.join(hex(i) for i in ids)+' };\n'
+          new+='        if (MACHINE(vms)->smp.max_cpus != ARRAY_SIZE(ids) || idx < 0 || idx >= ARRAY_SIZE(ids)) {\n'
+          new+='            error_report("RDTE affinity requires exactly six possible CPUs");\n'
+          new+='            exit(EXIT_FAILURE);\n        }\n        return ids[idx];\n    }\n\n'
+          new+='    if (!vmc->disallow_affinity_adjustment)'
+          s=s.replace(anchor,new)
+          # Opt-in prototype: keep generic virt defaults unchanged. Expand the SPI count and
+          # update the CPU-private GPIO index base together, otherwise PPI wiring is wrong.
+          gic='/soc/interrupt-controller@17200000'
+          reg=[int(x,16) for x in subprocess.check_output(['fdtget','-t','x',dtb,gic,'reg'],text=True).split()]
+          assert reg==[0x17200000,0x10000,0x17260000,0x100000],reg
+          ranges=[int(x,16) for x in subprocess.check_output(['fdtget','-t','x',dtb,'/soc/interrupt-controller@b220000','qcom,pdc-ranges'],text=True).split()]
+          max_spi=max(ranges[i+1]+ranges[i+2]-1 for i in range(0,len(ranges),3))
+          assert max_spi==727
+          spis=((max_spi+1+31)//32)*32
+          # 768 is a deliberate headroom choice, not a measured physical GIC capacity.
+          spis=max(768,spis)
+          env='g_strcmp0(g_getenv("RDTE_EUREKA_GIC"), "1") == 0'
+          a='    qdev_prop_set_uint32(vms->gic, "num-irq", NUM_IRQS + 32);'
+          assert s.count(a)==1
+          s=s.replace(a,'    if ('+env+' && (vms->gic_version != VIRT_GIC_VERSION_3 || !tcg_enabled())) {\n        error_report("RDTE GIC requires TCG and GICv3");\n        exit(EXIT_FAILURE);\n    }\n    qdev_prop_set_uint32(vms->gic, "num-irq", ('+env+' ? '+str(spis)+' : NUM_IRQS) + 32);')
+          a='int intidbase = NUM_IRQS + i * GIC_INTERNAL;'
+          assert s.count(a)==1
+          s=s.replace(a,'int intidbase = ('+env+' ? '+str(spis)+' : NUM_IRQS) + i * GIC_INTERNAL;')
+          a='        vms->memmap[i] = base_memmap[i];\n    }\n'
+          assert s.count(a)==1
+          s=s.replace(a,a+'    if ('+env+') {\n        vms->memmap[VIRT_GIC_DIST] = (MemMapEntry) { 0x17200000, 0x10000 };\n        vms->memmap[VIRT_GIC_REDIST] = (MemMapEntry) { 0x17260000, 0x100000 };\n        /* Explicitly shrink the diagnostic low PCI window away from original GIC and SPI cfg. */\n        vms->memmap[VIRT_PCIE_MMIO] = (MemMapEntry) { 0x18000000, 0x26ff0000 };\n    }\n')
+          # Add bounded PDC only for the explicit opt-in native GIC profile.
+          pdc='/soc/interrupt-controller@b220000'
+          assert [int(x,16) for x in subprocess.check_output(['fdtget','-t','x',dtb,pdc,'reg'],text=True).split()]==[0xb220000,0x30000,0x174000f0,0x64]
+          assert ranges==[0,480,94,94,609,31,125,63,1,126,716,12]
+          c_anchor='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          assert s.count(c_anchor)==1
+          s=s.replace(c_anchor,'''/* Bounded functional PDC prototype, derived from public qcom-pdc.c and DT.\n * Only mapped pins, documented driver-accessed registers and synthetic inputs.\n * No firmware, hardware reset-value, power/wake, migration or silicon claim. */\n#define TYPE_RDTE_PDC "rdte-pdc"\n#define RDTE_PDC_PINS 138\n#define RDTE_PDC_BANKS 5\n#define RDTE_PDC_SPI_WORDS 25\ntypedef struct RDTEPDCState {\n    SysBusDevice parent_obj;\n    MemoryRegion regs, spi_cfg;\n    uint32_t enable[RDTE_PDC_BANKS], config[RDTE_PDC_PINS];\n    uint32_t spi[RDTE_PDC_SPI_WORDS];\n    bool input[RDTE_PDC_PINS];\n    qemu_irq out[RDTE_PDC_PINS];\n} RDTEPDCState;\n\nstatic int rdte_pdc_parent(int pin)\n{\n    if (pin >= 0 && pin < 94) {\n        return 480 + pin;\n    }\n    if (pin < 125 && pin >= 94) {\n        return 609 + pin - 94;\n    }\n    if (pin == 125) {\n        return 63;\n    }\n    if (pin >= 126 && pin < RDTE_PDC_PINS) {\n        return 716 + pin - 126;\n    }\n    return -1;\n}\n\nstatic bool rdte_pdc_enabled(RDTEPDCState *s, int pin)\n{\n    return (s->enable[pin / 32] >> (pin % 32)) & 1;\n}\n\nstatic void rdte_pdc_refresh(RDTEPDCState *s, int pin)\n{\n    bool active = (s->config[pin] == 4 && s->input[pin]) ||\n                  (s->config[pin] == 0 && !s->input[pin]);\n    qemu_set_irq(s->out[pin], rdte_pdc_enabled(s, pin) && active);\n}\n\nstatic void rdte_pdc_input(void *opaque, int pin, int level)\n{\n    RDTEPDCState *s = opaque;\n    bool old = s->input[pin], now = !!level;\n    uint32_t type = s->config[pin];\n    s->input[pin] = now;\n    if (type == 0 || type == 4) {\n        rdte_pdc_refresh(s, pin);\n    } else if (rdte_pdc_enabled(s, pin) && old != now &&\n               (type == 7 || (type == 6 && now) || (type == 2 && !now))) {\n        qemu_irq_pulse(s->out[pin]);\n    }\n}\n\nstatic MemTxResult rdte_pdc_bad(hwaddr offset)\n{\n    qemu_log_mask(LOG_UNIMP, "rdte-pdc: unsupported access at 0x%" HWADDR_PRIx "\\n",\n                  offset);\n    return MEMTX_ERROR;\n}\n\nstatic MemTxResult rdte_pdc_read(void *opaque, hwaddr off, uint64_t *val,\n                                unsigned size, MemTxAttrs attrs)\n{\n    RDTEPDCState *s = opaque;\n    *val = 0;\n    /* Synthetic legacy-layout compatibility profile, not physical silicon ID. */\n    if (off == 0x1000) {\n        *val = 0x30100;\n    } else if (off >= 0x10 && off < 0x10 + 4 * RDTE_PDC_BANKS) {\n        *val = s->enable[(off - 0x10) / 4];\n    } else if (off >= 0x110 && off < 0x110 + 4 * RDTE_PDC_PINS) {\n        *val = s->config[(off - 0x110) / 4];\n    } else {\n        return rdte_pdc_bad(off);\n    }\n    return MEMTX_OK;\n}\n\nstatic MemTxResult rdte_pdc_write(void *opaque, hwaddr off, uint64_t val,\n                                 unsigned size, MemTxAttrs attrs)\n{\n    RDTEPDCState *s = opaque;\n    if (off >= 0x10 && off < 0x10 + 4 * RDTE_PDC_BANKS) {\n        int bank = (off - 0x10) / 4;\n        if (bank == RDTE_PDC_BANKS - 1 && (val & ~0x3ffULL)) {\n            return rdte_pdc_bad(off);\n        }\n        s->enable[bank] = val;\n        for (int i = bank * 32; i < MIN((bank + 1) * 32, RDTE_PDC_PINS); i++) {\n            rdte_pdc_refresh(s, i);\n        }\n    } else if (off >= 0x110 && off < 0x110 + 4 * RDTE_PDC_PINS) {\n        int pin = (off - 0x110) / 4;\n        if (val != 0 && val != 2 && val != 4 && val != 6 && val != 7) {\n            return rdte_pdc_bad(off);\n        }\n        s->config[pin] = val;\n        rdte_pdc_refresh(s, pin);\n    } else {\n        return rdte_pdc_bad(off);\n    }\n    return MEMTX_OK;\n}\n\nstatic MemTxResult rdte_spi_read(void *opaque, hwaddr off, uint64_t *val,\n                                unsigned size, MemTxAttrs attrs)\n{\n    RDTEPDCState *s = opaque;\n    if (off >= sizeof(s->spi)) {\n        return rdte_pdc_bad(off);\n    }\n    *val = s->spi[off / 4];\n    return MEMTX_OK;\n}\n\nstatic MemTxResult rdte_spi_write(void *opaque, hwaddr off, uint64_t val,\n                                 unsigned size, MemTxAttrs attrs)\n{\n    RDTEPDCState *s = opaque;\n    if (off >= sizeof(s->spi)) {\n        return rdte_pdc_bad(off);\n    }\n    s->spi[off / 4] = val;\n    return MEMTX_OK;\n}\n\nstatic const MemoryRegionOps rdte_pdc_ops = {\n    .read_with_attrs = rdte_pdc_read,\n    .write_with_attrs = rdte_pdc_write,\n    .endianness = DEVICE_LITTLE_ENDIAN,\n    .valid = { .min_access_size = 4, .max_access_size = 4 },\n    .impl = { .min_access_size = 4, .max_access_size = 4 },\n};\n\nstatic const MemoryRegionOps rdte_spi_ops = {\n    .read_with_attrs = rdte_spi_read,\n    .write_with_attrs = rdte_spi_write,\n    .endianness = DEVICE_LITTLE_ENDIAN,\n    .valid = { .min_access_size = 4, .max_access_size = 4 },\n    .impl = { .min_access_size = 4, .max_access_size = 4 },\n};\n\nstatic void rdte_pdc_reset_enter(Object *obj, ResetType type)\n{\n    RDTEPDCState *s = (RDTEPDCState *)obj;\n    memset(s->enable, 0, sizeof(s->enable));\n    memset(s->config, 0, sizeof(s->config));\n    memset(s->spi, 0, sizeof(s->spi));\n    memset(s->input, 0, sizeof(s->input));\n}\n\nstatic void rdte_pdc_reset_hold(Object *obj)\n{\n    RDTEPDCState *s = (RDTEPDCState *)obj;\n    for (int i = 0; i < RDTE_PDC_PINS; i++) {\n        qemu_set_irq(s->out[i], 0);\n    }\n}\n\nstatic void rdte_pdc_init(Object *obj)\n{\n    RDTEPDCState *s = (RDTEPDCState *)obj;\n    memory_region_init_io(&s->regs, obj, &rdte_pdc_ops, s,\n                          "rdte-pdc-registers", 0x30000);\n    memory_region_init_io(&s->spi_cfg, obj, &rdte_spi_ops, s,\n                          "rdte-pdc-spi-config", 0x64);\n    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->regs);\n    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->spi_cfg);\n    qdev_init_gpio_in(DEVICE(obj), rdte_pdc_input, RDTE_PDC_PINS);\n    qdev_init_gpio_out(DEVICE(obj), s->out, RDTE_PDC_PINS);\n}\n\nstatic void rdte_pdc_class_init(ObjectClass *oc, void *data)\n{\n    DeviceClass *dc = DEVICE_CLASS(oc);\n    ResettableClass *rc = RESETTABLE_CLASS(oc);\n    dc->user_creatable = false;\n    rc->phases.enter = rdte_pdc_reset_enter;\n    rc->phases.hold = rdte_pdc_reset_hold;\n}\n\nstatic const TypeInfo rdte_pdc_info = {\n    .name = TYPE_RDTE_PDC,\n    .parent = TYPE_SYS_BUS_DEVICE,\n    .instance_size = sizeof(RDTEPDCState),\n    .instance_init = rdte_pdc_init,\n    .class_init = rdte_pdc_class_init,\n};\n\nstatic void rdte_pdc_register(void)\n{\n    type_register_static(&rdte_pdc_info);\n}\ntype_init(rdte_pdc_register);\n\nstatic void rdte_create_pdc(VirtMachineState *vms)\n{\n    DeviceState *dev;\n    if (g_strcmp0(g_getenv("RDTE_EUREKA_GIC"), "1") != 0) {\n        error_report("RDTE PDC requires native GIC profile");\n        exit(EXIT_FAILURE);\n    }\n    dev = qdev_new(TYPE_RDTE_PDC);\n    dev->id = g_strdup("rdte-pdc");\n    object_property_add_child(OBJECT(vms), "rdte-pdc", OBJECT(dev));\n    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);\n    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0b220000);\n    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0x174000f0);\n    for (int i = 0; i < RDTE_PDC_PINS; i++) {\n        qdev_connect_gpio_out(dev, i, qdev_get_gpio_in(vms->gic,\n                                                     rdte_pdc_parent(i)));\n    }\n}\n\n'''+c_anchor)
+          s=s.replace('#include "qemu/error-report.h"','#include "qemu/error-report.h"\n#include "qemu/log.h"',1)
+          c_anchor='    create_gic(vms, sysmem);'
+          assert s.count(c_anchor)==1
+          s=s.replace(c_anchor,c_anchor+'\n    if (g_strcmp0(g_getenv("RDTE_EUREKA_PDC"), "1") == 0) {\n        rdte_create_pdc(vms);\n    }',1)
+          p.write_text(s)
+          pathlib.Path('out/gic-source-profile.json').write_text(json.dumps({'source_reg':reg,'pdc_ranges':ranges,'highest_source_parent_spi':max_spi,'experimental_spi_capacity':spis,'scope':'opt-in functional GIC mapping; capacity headroom is a design choice, not physical observation; PCI window deliberately reduced'},indent=2)+'\n')
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c > out/gic-affinity-pdc.patch
+      - name: Build exact modified public QEMU source
+        run: |
+          set -euo pipefail
+          mkdir -p qemu/build
+          cd qemu/build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system > ../../out/configure.log 2>&1 || { tail -100 ../../out/configure.log; exit 1; }
+          ninja -j"$(nproc)" qemu-system-aarch64 > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          ./qemu-system-aarch64 --version > ../../out/qemu-version.txt
+          sha256sum ./qemu-system-aarch64 > ../../out/qemu-binary.sha256
+          cp ./qemu-system-aarch64 ../../out/qemu-system-aarch64
+          ldd ./qemu-system-aarch64 > ../../out/qemu-binary-dependencies.txt
+          dpkg-query -W > ../../out/build-packages.txt
+      - name: Native PDC register and GIC routing checks
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          bios=str(pathlib.Path('qemu/pc-bios').resolve())
+          rows=[]
+          for name in ['pdc','pdc-repeat']:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1')
+              qt=pathlib.Path('qt-'+name+'.sock');qm=pathlib.Path('qm-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-serial','none','-L',bios,'-S','-qtest','unix:'+str(qt)+',server=on,wait=off','-qmp','unix:'+str(qm)+',server=on,wait=off','-action','reboot=reset,shutdown=poweroff','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(300):
+                          if qt.exists() and qm.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as m:
+                          s.settimeout(8);m.settimeout(8);s.connect(str(qt));m.connect(str(qm));f=s.makefile('rwb');g=m.makefile('rwb')
+                          def log(channel,direction,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'channel':channel,'direction':direction,'message':v})
+                          def qtest(req):
+                              log('qtest','send',req);f.write((req+'\n').encode());f.flush()
+                              while True:
+                                  raw=f.readline()
+                                  if not raw:raise EOFError('QTest EOF')
+                                  msg=raw.decode().strip();log('qtest','recv',msg)
+                                  if msg.startswith('IRQ '):continue
+                                  assert msg.startswith('OK'),msg
+                                  return msg.split()
+                          def recv():
+                              raw=g.readline()
+                              if not raw:raise EOFError('QMP EOF')
+                              z=json.loads(raw);log('qmp','recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('qmp','send',v);g.write((json.dumps(v)+'\n').encode());g.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          mtree=cmd('human-monitor-command',{'command-line':'info mtree -f'})
+                          (o/(name+'.mtree')).write_text(mtree)
+                          qom=cmd('qom-list',{'path':'/machine'})
+                          assert any(x['name']=='rdte-pdc' for x in qom),qom
+                          path='/machine/rdte-pdc'
+                          def read(addr):return int(qtest('readl '+hex(addr))[1],16)
+                          def write(addr,value):qtest('writel '+hex(addr)+' '+hex(value))
+                          def line(pin,level):qtest('set_irq_in '+path+' unnamed-gpio-in '+str(pin)+' '+str(level))
+                          base=0xb220000;gic=0x17200000;spi_cfg=0x174000f0
+                          r['cases']=[]
+                          version=read(base+0x1000);assert version==0x30100
+                          write(base+0x1000,0x30200);assert read(base+0x1000)==version
+                          r['synthetic_layout_version']=hex(version)
+                          for pin,spi,typ in [(0,480,4),(94,609,4),(125,63,4),(137,727,4),(137,727,6),(137,727,2),(137,727,7)]:
+                              # Configure corresponding GIC input as edge/level as the driver does.
+                              irq=spi+32;bank=irq//32;mask=1<<(irq%32)
+                              cfg=gic+0xc00+4*(irq//16);shift=2*(irq%16)
+                              write(cfg,(read(cfg)&~(3<<shift))|((2 if typ in (2,6,7) else 0)<<shift))
+                              pend=gic+0x200+4*bank;clear=gic+0x280+4*bank
+                              en=base+0x10+4*(pin//32);pbit=1<<(pin%32);pcfg=base+0x110+4*pin
+                              write(en,read(en)&~pbit)
+                              line(pin,1 if typ==2 else 0)
+                              write(clear,mask)
+                              write(pcfg,typ);assert read(pcfg)==typ
+                              # Disabled input must not propagate.
+                              line(pin,0 if typ==2 else 1);assert read(pend)&mask==0
+                              line(pin,1 if typ==2 else 0)
+                              write(en,read(en)|pbit);assert read(en)&pbit
+                              line(pin,0 if typ==2 else 1)
+                              assert read(pend)&mask, (pin,spi,typ)
+                              if typ==4:
+                                  line(pin,0);assert read(pend)&mask==0
+                              else:
+                                  write(clear,mask);assert read(pend)&mask==0
+                              write(en,read(en)&~pbit);assert read(en)&pbit==0
+                              r['cases'].append({'pin':pin,'spi':spi,'type':typ,'pending_effect':True,'disabled_negative':True})
+                          # Separate SPI configuration register storage observed at the source aperture.
+                          cfg_addr=spi_cfg+4*(727//32);write(cfg_addr,1<<(727%32))
+                          assert read(cfg_addr)==1<<(727%32)
+                          # Invalid type must leave the supported register unchanged; trace records error.
+                          pin=137;pcfg=base+0x110+4*pin;old=read(pcfg);write(pcfg,3);assert read(pcfg)==old
+                          startseq=len(events);cmd('system_reset')
+                          while not any(e['seq']>startseq and e['channel']=='qmp' and isinstance(e['message'],dict) and e['message'].get('event')=='RESET' for e in events):recv()
+                          assert not cmd('query-status')['running']
+                          assert read(cfg_addr)==0 and read(pcfg)==0 and read(base+0x1000)==version and all(read(base+0x10+4*i)==0 for i in range(5))
+                          r['reset_readback']=True
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for path in (qt,qm):path.unlink(missing_ok=True)
+              trace=(o/(name+'.trace')).read_text(errors='replace') if (o/(name+'.trace')).exists() else ''
+              r['unsupported_trace']='rdte-pdc: unsupported access' in trace
+              r['pass']=r.get('exit')==0 and len(r.get('cases',[]))==7 and r.get('reset_readback') and r['unsupported_trace']
+              (o/(name+'.qtest-qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'pdc-mmio-results.json').write_text(json.dumps({'cases':rows,'scope':'Source-derived legacy PDC layout and synthetic GPIO routing to GIC pending state. Version 0x30100 explicitly synthetic for Linux 6.12 legacy bank selection; physical PDC version unknown. Not guest handler delivery, physical reset values, power/wake, secure SCM or stock fidelity'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - name: Boot default and PDC-enabled source-address board diagnostics
+        if: always()
+        run: |
+          set -euo pipefail
+          test -x qemu/build/qemu-system-aarch64
+          cp board/eureka-gic-timer-uart.dtb out/eureka-native-gic-timer-uart.dtb
+          fdtput -t x out/eureka-native-gic-timer-uart.dtb /soc/interrupt-controller@17200000 reg 17200000 10000 17260000 100000
+          python3 - <<'PY'
+          import json,os,pathlib,re,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          rows=[]
+          for name,enabled,dtb in [('generic-control',False,None),('pdc-control',False,'out/eureka-native-gic-timer-uart.dtb'),('pdc-native',True,'out/eureka-native-gic-timer-uart.dtb'),('pdc-native-repeat',True,'out/eureka-native-gic-timer-uart.dtb')]:
+              env=os.environ.copy();env.pop('RDTE_EUREKA_PDC',None);env['RDTE_EUREKA_AFFINITY']='1';env['RDTE_EUREKA_GIC']='1'
+              if enabled:env['RDTE_EUREKA_PDC']='1'
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-serial','file:out/'+name+'.serial','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              if dtb:args+=['-dtb',dtb]
+              start=time.monotonic()
+              with (o/(name+'.stderr')).open('wb') as f:
+                  try:rc=subprocess.run(args,env=env,stdout=f,stderr=f,timeout=45).returncode
+                  except subprocess.TimeoutExpired:rc=124
+              serial=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              row={'name':name,'argv':args,'exit':rc,'seconds':round(time.monotonic()-start,3),'ready':'RDTE_INIT_READY' in serial,'six_online':bool(re.search(r'Brought up .*6 CPUs|Total of 6 processors activated',serial,re.I)),'serial_bytes':len(serial.encode()),'pdc_stack':'qcom_pdc_init' in serial,'spmi_stack':'spmi_pmic_arb_probe' in serial}
+              row['pass']=bool(row['six_online'] and (row['ready'] and rc==0 if dtb is None else row['pdc_stack'] if not enabled else not row['pdc_stack']))
+              rows.append(row);print(row,flush=True)
+          (o/'pdc-boot-results.json').write_text(json.dumps({'cases':rows,'scope':'Diagnostic hybrid board still uses virtual timer and PL011; not stock readiness. PDC progression and actual downstream failure independently classified.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-pdc-mmio-r08
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
