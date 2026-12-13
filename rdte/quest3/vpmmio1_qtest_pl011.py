@@ -364,6 +364,15 @@ def run(out):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=4)
+            # Startup before QMP did not supply a protocol transcript. Retain the
+            # actual native QEMU process diagnostics in the failed public artifact.
+            # Do not publish host paths/command-line details as target data.
+            if (out / "NOT_ACCEPTED.txt").exists():
+                stdout, stderr = proc.communicate(timeout=3)
+                (out / "qemu-first-failure-stdout.txt").write_bytes(stdout[:8192])
+                (out / "qemu-first-failure-stderr.txt").write_bytes(stderr[:8192])
+                (out / "qemu-first-failure-exit.txt").write_text(
+                    str(proc.returncode) + "\\n", encoding="utf-8")
 
 
 def main():
