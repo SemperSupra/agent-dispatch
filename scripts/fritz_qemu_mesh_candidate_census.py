@@ -24,6 +24,23 @@ SCHEMA = "cre.public.fritz-e2-documented-binary-census/v1"
 NAMES = {"meshd": "meshDaemon", "meshd_config": "meshConfigurationHelper"}
 MAX_MATCHES = 32
 
+EXPECTED_BYTES = 42393600
+EXPECTED_SHA256 = "267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d"
+PUBLIC_INPUTS = {
+    "official-vendor": "https://download.avm.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image",
+    "historical-exact-candidate": "https://avm.ottertel.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image",
+}
+
+
+def source_binding(args: argparse.Namespace) -> None:
+    """Refuse undeclared source transitions before any download or unpacking."""
+    if (args.source_class not in PUBLIC_INPUTS
+            or args.firmware_url != PUBLIC_INPUTS[args.source_class]
+            or args.expected_size != EXPECTED_BYTES
+            or args.expected_sha256.lower() != EXPECTED_SHA256):
+        raise ValueError("unadmitted source binding")
+
+
 
 def candidate_census(root: Path) -> dict:
     """Identify exact public-name files without emitting recovered paths/bytes."""
@@ -61,6 +78,7 @@ def candidate_census(root: Path) -> dict:
 
 
 def run_probe(args: argparse.Namespace) -> dict:
+    source_binding(args)
     work = Path(args.work_dir).resolve()
     firmware = work / "original" / "firmware.image"
     payload, roots, scratch = (work / "payload", work / "roots", work / "scratch")
@@ -77,6 +95,8 @@ def run_probe(args: argparse.Namespace) -> dict:
         "schema": SCHEMA,
         "mode": args.mode,
         "target": {
+            "sourceClass": args.source_class,
+            "acceptedForProductSource": False,
             "expectedBytes": args.expected_size,
             "expectedSha256": args.expected_sha256.lower(),
             "observedBytes": observed["bytes"],
@@ -87,7 +107,8 @@ def run_probe(args: argparse.Namespace) -> dict:
         "candidates": None,
         "qemuControl": None,
         "safety": {
-            "source": "official-public-download",
+            "source": args.source_class,
+            "historicalCandidateNotPromoted": True,
             "rawFirmwarePublished": False,
             "rootfsPublished": False,
             "binaryPayloadPublished": False,
@@ -133,6 +154,7 @@ def run_probe(args: argparse.Namespace) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--firmware-url", required=True)
+    p.add_argument("--source-class", choices=tuple(PUBLIC_INPUTS), required=True)
     p.add_argument("--expected-size", required=True, type=int)
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--work-dir", required=True)
@@ -147,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         # Never publish an exception message containing firmware-owned text.
         record = {
-            "schema": SCHEMA, "mode": args.mode, "oracleSatisfied": False,
+            "schema": SCHEMA, "mode": args.mode, "sourceClass": args.source_class,
+            "oracleSatisfied": False,
             "classification": "HARNESS_OR_SOURCE_FAILURE",
             "failureClass": type(exc).__name__,
             "safety": {"rawFirmwarePublished": False,

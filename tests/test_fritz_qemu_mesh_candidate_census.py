@@ -93,10 +93,10 @@ class CensusTests(unittest.TestCase):
             root = Path(d) / "root"
             write(root, "usr/sbin/meshd", fake_elf())
             args = argparse.Namespace(work_dir=str(Path(d) / "work"),
-                firmware_url="public-test-url", expected_size=10,
-                expected_sha256="a" * 64, mode="census")
+                firmware_url=audit.PUBLIC_INPUTS["official-vendor"], expected_size=audit.EXPECTED_BYTES,
+                expected_sha256=audit.EXPECTED_SHA256, source_class="official-vendor", mode="census")
             named = (root / "bin/true", [], {"machineName": "MIPS"})
-            observed = {"bytes": 10, "sha256": "a" * 64}
+            observed = {"bytes": audit.EXPECTED_BYTES, "sha256": audit.EXPECTED_SHA256}
             with mock.patch.object(audit.base, "download_exact", return_value=observed), \
                  mock.patch.object(audit.base, "extract_outer", return_value=[]), \
                  mock.patch.object(audit.base, "extract_squashfs_roots", return_value=[root]), \
@@ -108,6 +108,8 @@ class CensusTests(unittest.TestCase):
                  }) as execution:
                 census = audit.run_probe(args)
                 self.assertTrue(census["oracleSatisfied"])
+                self.assertEqual(census["target"]["sourceClass"],"official-vendor")
+                self.assertFalse(census["target"]["acceptedForProductSource"])
                 self.assertFalse(census["safety"]["originalMeshDaemonExecuted"])
                 execution.assert_not_called()
                 args.mode = "qemu-control"
@@ -117,12 +119,38 @@ class CensusTests(unittest.TestCase):
                 self.assertIsNone(control["candidates"])
                 self.assertFalse(control["safety"]["nativeMeshMembershipInferred"])
 
+    def test_exact_historical_class_requires_explicit_pinned_url(self):
+        for name,url in audit.PUBLIC_INPUTS.items():
+            args=argparse.Namespace(source_class=name,firmware_url=url,
+                expected_size=audit.EXPECTED_BYTES,expected_sha256=audit.EXPECTED_SHA256)
+            audit.source_binding(args)
+            args.firmware_url=audit.PUBLIC_INPUTS["historical-exact-candidate"
+                if name=="official-vendor" else "official-vendor"]
+            with self.assertRaisesRegex(ValueError,"unadmitted"):
+                audit.source_binding(args)
+
+    def test_wrong_version_and_hash_refused_before_acquisition(self):
+        args=argparse.Namespace(source_class="historical-exact-candidate",
+             firmware_url=audit.PUBLIC_INPUTS["historical-exact-candidate"],
+             expected_size=audit.EXPECTED_BYTES,
+             expected_sha256=audit.EXPECTED_SHA256)
+        with mock.patch.object(audit.base,"download_exact") as download:
+            args.expected_size+=1
+            with self.assertRaisesRegex(ValueError,"unadmitted"):
+                audit.run_probe(args)
+            args.expected_size-=1
+            args.expected_sha256="0"*64
+            with self.assertRaisesRegex(ValueError,"unadmitted"):
+                audit.run_probe(args)
+            download.assert_not_called()
+
     def test_digest_mismatch_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            args = argparse.Namespace(work_dir=d,firmware_url="public-test-url",
-                  expected_size=10,expected_sha256="a"*64,mode="census")
+            args = argparse.Namespace(work_dir=d,firmware_url=audit.PUBLIC_INPUTS["official-vendor"],
+                  expected_size=audit.EXPECTED_BYTES,expected_sha256=audit.EXPECTED_SHA256,
+                  source_class="official-vendor",mode="census")
             with mock.patch.object(audit.base,"download_exact",
-                                   return_value={"bytes":10,"sha256":"b"*64}), \
+                                   return_value={"bytes":audit.EXPECTED_BYTES,"sha256":"b"*64}), \
                  mock.patch.object(audit.base,"extract_outer",return_value=[]), \
                  mock.patch.object(audit.base,"extract_squashfs_roots",return_value=[Path(d)]):
                 with self.assertRaisesRegex(ValueError, "identity"):
@@ -133,8 +161,10 @@ class CensusTests(unittest.TestCase):
             out=Path(d)/"receipt.json"
             with mock.patch.object(audit.base,"download_exact",
                                    side_effect=ValueError("private-secret-value")):
-                rc=audit.main(["--mode","census","--firmware-url","synthetic",
-                         "--expected-size","10","--expected-sha256","a"*64,
+                rc=audit.main(["--mode","census","--source-class","official-vendor",
+                         "--firmware-url",audit.PUBLIC_INPUTS["official-vendor"],
+                         "--expected-size",str(audit.EXPECTED_BYTES),
+                         "--expected-sha256",audit.EXPECTED_SHA256,
                          "--work-dir",str(Path(d)/"work"),"--receipt",str(out)])
             self.assertEqual(rc,3)
             serialized=out.read_text()

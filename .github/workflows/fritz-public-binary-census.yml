@@ -24,6 +24,7 @@ jobs:
       - run: python3 -m py_compile scripts/fritz_qemu_mesh_candidate_census.py tests/test_fritz_qemu_mesh_candidate_census.py
 
   exact-source-census:
+    if: github.event_name == 'workflow_dispatch'
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -46,6 +47,7 @@ jobs:
           set +e
           python3 scripts/fritz_qemu_mesh_candidate_census.py \
             --mode census \
+            --source-class official-vendor \
             --firmware-url 'https://download.avm.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
             --expected-size 42393600 \
             --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
@@ -104,6 +106,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/exact-qemu" "$RUNNER_TEMP/qemu-receipt"
           python3 scripts/fritz_qemu_mesh_candidate_census.py \
             --mode qemu-control \
+            --source-class official-vendor \
             --firmware-url 'https://download.avm.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
             --expected-size 42393600 \
             --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
@@ -126,6 +129,110 @@ jobs:
           if-no-files-found: warn
       - if: always()
         run: rm -rf "$RUNNER_TEMP/exact-qemu"
+
+  historical-candidate-census:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    outputs:
+      source_ready: ${{ steps.census.outputs.source_ready }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static
+      - name: Explicit historical source only — exact verified bytes, no vendor-provenance promotion
+        id: census
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive-census" "$RUNNER_TEMP/archive-receipt"
+          set +e
+          python3 scripts/fritz_qemu_mesh_candidate_census.py \
+            --mode census --source-class historical-exact-candidate \
+            --firmware-url 'https://avm.ottertel.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
+            --expected-size 42393600 \
+            --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
+            --work-dir "$RUNNER_TEMP/archive-census" \
+            --receipt "$RUNNER_TEMP/archive-receipt/receipt.json"
+          rc=$?
+          set -e
+          python3 - "$RUNNER_TEMP/archive-receipt/receipt.json" "$rc" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1],encoding="utf-8"))
+          code=int(sys.argv[2])
+          assert r["schema"]=="cre.public.fritz-e2-documented-binary-census/v1"
+          if code==0:
+              assert r["oracleSatisfied"] is True
+              assert r["target"]["sourceClass"]=="historical-exact-candidate"
+              assert r["target"]["acceptedForProductSource"] is False
+              assert r["target"]["exactOriginalVerified"] is True
+              assert r["safety"]["historicalCandidateNotPromoted"] is True
+              assert r["safety"]["originalMeshDaemonExecuted"] is False
+              print("EXACT_BYTES_HISTORICAL_CANDIDATE_CENSUS",r["candidates"]["matchedRegularFiles"])
+          else:
+              assert code==3 and r["oracleSatisfied"] is False
+              assert r["claimCeiling"]=="NONE"
+              print("HISTORICAL_CANDIDATE_UNAVAILABLE",r["failureClass"])
+          PY
+          if test "$rc" -eq 0; then echo "source_ready=true" >> "$GITHUB_OUTPUT"; else echo "source_ready=false" >> "$GITHUB_OUTPUT"; fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fritz-historical-exact-census
+          path: ${{ runner.temp }}/archive-receipt/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/archive-census"
+
+  historical-candidate-qemu:
+    needs: [contract, historical-candidate-census]
+    if: needs.historical-candidate-census.outputs.source_ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils qemu-user-static
+      - name: Execute only pinned original shipped harmless MIPS executable
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive-qemu" "$RUNNER_TEMP/archive-qemu-receipt"
+          python3 scripts/fritz_qemu_mesh_candidate_census.py \
+            --mode qemu-control --source-class historical-exact-candidate \
+            --firmware-url 'https://avm.ottertel.de/fritzbox/fritzbox-7590/deutschland/fritz.os/FRITZ.Box_7590-08.25.image' \
+            --expected-size 42393600 \
+            --expected-sha256 267ef427337d2141736ad6ed5d9389722a6a1234dd590bb7d4ebf11a00616c0d \
+            --work-dir "$RUNNER_TEMP/archive-qemu" \
+            --receipt "$RUNNER_TEMP/archive-qemu-receipt/receipt.json"
+          python3 - "$RUNNER_TEMP/archive-qemu-receipt/receipt.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert r["target"]["sourceClass"]=="historical-exact-candidate"
+          assert r["target"]["acceptedForProductSource"] is False
+          assert r["target"]["exactOriginalVerified"] is True
+          assert r["qemuControl"]["oracleSatisfied"] is True
+          assert r["qemuControl"]["emulator"]=="qemu-mips-static"
+          assert r["safety"]["originalMeshDaemonExecuted"] is False
+          assert r["safety"]["nativeMeshMembershipInferred"] is False
+          print("HISTORICAL_VERIFIED_BYTES_ORIGINAL_SHIPPED_MIPS_QEMU_CONTROL_PASS")
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fritz-historical-shipped-mips-qemu
+          path: ${{ runner.temp }}/archive-qemu-receipt/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/archive-qemu"
 
   independent-mips-tcg-control:
     runs-on: ubuntu-24.04
