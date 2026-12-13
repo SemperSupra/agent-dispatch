@@ -1,0 +1,115 @@
+{
+  "schema": "agent-dispatch-method-trials-mutants/v1",
+  "source_repository": "SemperSupra/agent-dispatch",
+  "source_commit": "4ca40e735b522212fa3a5fda4df2ded66683719f",
+  "source_path": "scripts/provider_packet_contract.py",
+  "source_git_blob": "ab0c2dd3c2235a21328055f4e8d05b0cb3f6437b",
+  "freeze_date": "2026-12-06",
+  "provenance": "Fault author inspected the existing public source and baseline tests. Fault definitions were frozen before exposure to the forthcoming property suite or any mutant test outcomes. Each fault is applied separately to the unchanged public source; the equivalent control is not a fault.",
+  "mutations": [
+    {
+      "id": "manifest_upper_bound_relaxed",
+      "kind": "fault",
+      "description": "Admit one byte beyond the maximum manifest size.",
+      "old": "10 <= len(raw) <= MAX_MANIFEST_BYTES",
+      "new": "10 <= len(raw) <= MAX_MANIFEST_BYTES + 1",
+      "contract_expectation": "Every manifest longer than MAX_MANIFEST_BYTES is denied, including otherwise valid JSON padded to exactly 2049 bytes."
+    },
+    {
+      "id": "duplicate_field_guard_removed",
+      "kind": "fault",
+      "description": "Disable the duplicate JSON field rejection before dictionary construction.",
+      "old": "if key in result:",
+      "new": "if False and key in result:",
+      "contract_expectation": "Any duplicate JSON field is denied even when duplicate values agree or the last value is otherwise valid."
+    },
+    {
+      "id": "unknown_fields_allowed",
+      "kind": "fault",
+      "description": "Permit additional top-level manifest fields while retaining all required fields.",
+      "old": "set(doc) != FIELDS",
+      "new": "not FIELDS.issubset(doc)",
+      "contract_expectation": "Only the exact artifact-packet/v1 field set is accepted; extra permissions, metadata or unknown fields are denied."
+    },
+    {
+      "id": "artifact_id_minimum_relaxed",
+      "kind": "fault",
+      "description": "Accept a two-character artifact identifier instead of the published minimum of three characters.",
+      "old": "ID_PATTERN = re.compile(r\"[a-z][a-z0-9-]{2,63}\\Z\")",
+      "new": "ID_PATTERN = re.compile(r\"[a-z][a-z0-9-]{1,63}\\Z\")",
+      "contract_expectation": "Artifact identifiers contain 3 to 64 lowercase ASCII letters, digits or hyphens, beginning with a letter; a two-character identifier is denied."
+    },
+    {
+      "id": "source_binding_removed",
+      "kind": "fault",
+      "description": "Ignore equality between the manifest source revision and the independently trusted source revision.",
+      "old": "doc[\"source_sha\"] != trusted_source_sha",
+      "new": "False",
+      "contract_expectation": "The manifest source SHA must match the independently supplied trusted source SHA; a valid but different SHA is denied."
+    },
+    {
+      "id": "private_data_class_allowed",
+      "kind": "fault",
+      "description": "Permit private classification in the public-synthetic-only manifest.",
+      "old": "if doc[\"data_class\"] != \"public-synthetic\":",
+      "new": "if doc[\"data_class\"] not in (\"public-synthetic\", \"private\"):",
+      "contract_expectation": "The sole admitted data_class is public-synthetic; a private value is denied."
+    },
+    {
+      "id": "locator_prefix_only",
+      "kind": "fault",
+      "description": "Replace the complete fixture locator grammar with a scheme-prefix check.",
+      "old": "not LOCATOR_PATTERN.fullmatch(doc[\"locator\"])",
+      "new": "not doc[\"locator\"].startswith(\"fixture://\")",
+      "contract_expectation": "Only the complete two-segment fixture locator grammar is accepted; traversal, query strings, fragments and child paths are denied."
+    },
+    {
+      "id": "boolean_payload_size_allowed",
+      "kind": "fault",
+      "description": "Treat bool as an integer payload size through Python subtype membership.",
+      "old": "type(doc[\"size_bytes\"]) is not int",
+      "new": "not isinstance(doc[\"size_bytes\"], int)",
+      "contract_expectation": "Payload size is a JSON integer, excluding booleans; true and false are denied even when they numerically equal a byte length."
+    },
+    {
+      "id": "maximum_payload_rejected",
+      "kind": "fault",
+      "description": "Reject a payload whose length equals the published inclusive maximum.",
+      "old": "0 <= doc[\"size_bytes\"] <= MAX_PAYLOAD_BYTES",
+      "new": "0 <= doc[\"size_bytes\"] < MAX_PAYLOAD_BYTES",
+      "contract_expectation": "Payload sizes from zero through MAX_PAYLOAD_BYTES inclusive are admitted when all other fields and payload bytes satisfy the contract."
+    },
+    {
+      "id": "observed_revision_binding_removed",
+      "kind": "fault",
+      "description": "Ignore disagreement between observed and manifest revisions while retaining the type check.",
+      "old": "observed_revision != doc[\"revision\"]",
+      "new": "False",
+      "contract_expectation": "The independently observed revision must exactly match the manifest revision; a different well-formed revision is denied."
+    },
+    {
+      "id": "payload_length_binding_removed",
+      "kind": "fault",
+      "description": "Ignore manifest byte length while retaining the payload bytes type check.",
+      "old": "len(payload) != doc[\"size_bytes\"]",
+      "new": "False",
+      "contract_expectation": "Actual payload length must equal manifest size_bytes; disagreement is denied before digest-based acceptance."
+    },
+    {
+      "id": "payload_digest_binding_removed",
+      "kind": "fault",
+      "description": "Disable the comparison between independently computed payload digest and manifest digest.",
+      "old": "if digest != doc[\"sha256\"]:",
+      "new": "if False and digest != doc[\"sha256\"]:",
+      "contract_expectation": "A same-length payload with a different SHA-256 digest is denied."
+    },
+    {
+      "id": "equivalent_payload_limit_expression",
+      "kind": "equivalent_control",
+      "description": "Express the same integer payload limit as a power-of-two shift.",
+      "old": "MAX_PAYLOAD_BYTES = 65536",
+      "new": "MAX_PAYLOAD_BYTES = 1 << 16",
+      "contract_expectation": "All accepted and denied inputs and receipt fields remain identical to the unmodified implementation; this is a declared equivalent control excluded from fault detection denominators."
+    }
+  ]
+}

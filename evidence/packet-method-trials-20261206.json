@@ -1,0 +1,2643 @@
+{
+  "scope": "Public synthetic artifact-packet validator method trials",
+  "date": "2026-12-06",
+  "public_pr": "https://github.com/SemperSupra/agent-dispatch/pull/1452",
+  "record_kind": "Material receipt excerpts with native locators and complete-receipt digests; property ledgers are reproducible from frozen code and seeds.",
+  "failed_preflight": {
+    "run_id": 47608683221,
+    "url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608683221",
+    "candidate": "7caf97c8bcce90777b8efac92f43c83ed7f23eff",
+    "jobs": 6,
+    "comparison_receipts": 0,
+    "reason": "Local source staging added a final newline; source identity gate stopped before comparison. Exact repository bytes and test bytes were subsequently restored and pinned."
+  },
+  "records": [
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682629,
+      "job_name": "Packet trial (ubuntu-22.04, seed 303)",
+      "job_conclusion": "failure",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682629",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:37.417603+00:00",
+      "environment": {
+        "image_os": "ubuntu22",
+        "image_version": "20261129.378.1",
+        "platform": "Linux-6.8.0-1073-azure-x86_64-with-glibc2.35",
+        "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "f34e1c00f2e7466a0e1a955ce3d7071bc36a7758a9998720a93ed1f9ab309674",
+      "classification": "EXECUTED_FAILED",
+      "comparison_admissible": false,
+      "comparative_summary": null,
+      "inadmissibility_reason": "Original reference control raised RecursionError; v1 raw mutation totals must not be used.",
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": false,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0023639099999854807,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.058715592999988075
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.007122446000039417,
+          "failed_examples": [
+            {
+              "error_code": "UNEXPECTED_RecursionError",
+              "expected": "DENY",
+              "id": "json-root/deep-array-within-byte-limit",
+              "observed": "ERROR",
+              "pass": false
+            }
+          ],
+          "failure_count": 1,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "c48a656ce8cdcde065065324ef0eb4ef9ae0c1710a864932d53063e69e618760",
+          "passed": false,
+          "unexpected_errors": 1,
+          "wall_seconds": 0.0651544439999725
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 1069,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "e3246e67e5fee7e3789c857bd1d144c8a890750853f4ca247f36a911c1b48a3c"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 24,
+          "properties_observation_sha256": "23c379f9b3dd58c96ece3c981cae21fb7e1c5c97b74fa7277ea5bec591113dc0"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 4,
+          "properties_observation_sha256": "ca1fb102676313d19c5ff41889de51c4fee26d52edc11891b39a02bc9650f9f9"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "4272490075b10dd6841349d8fd5a8537ab63dec631b0c97a0c15e6a7f70ac65b"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "c900dff9fa0afe5b8781230b5ebae96a86597f7225a272dfd552882e31c3d7c3"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "66202ea1cb50c42f56a27eb863fbbe060c7476eda7cfccce75b4c463d1f9fa9d"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "f19d3b1eeca9e4dfb89bd23f99541cbb10ac5ddb75ca15c7fa9746525ea5d2cb"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "e5f77fcd6dc18b1827f7d047de950778e2813a6e38d7c63d1e1a3f283a4eb71f"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "45c4daf91f718a171ba26c854716d05a03de04510c4059603971aa9af87e14e4"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 10,
+          "properties_observation_sha256": "eb57fde0cdb8c761655f4c3d97e54b055aac454083136ea929359a237293d9fc"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "cc8d578cb4e4846737826945471a6150e70658d96db2e73788473030ea93e59c"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "8d316d5b515c006d63ff6aa2b6ad732ed47177b79e22e7496be82627a231f31f"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"size_bytes\": 56,\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"size_bytes\": 56,\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"size_bytes\": 56\n}\n",
+        "original_sha256": "992acc68267e60f7e345e6dc5782b4b807316cb80f17541e5aea03a703a12885",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "9a9a041a60716190864c5976885831bd741016051d5ffea73865990179a63d6b",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682784,
+      "job_name": "Packet trial (ubuntu-22.04, seed 101)",
+      "job_conclusion": "failure",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682784",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:27.398771+00:00",
+      "environment": {
+        "image_os": "ubuntu22",
+        "image_version": "20261129.378.1",
+        "platform": "Linux-6.8.0-1073-azure-x86_64-with-glibc2.35",
+        "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "329ca666baea87ac2a4341f58883b8b5c6bfab6294272a29d137367d742a0119",
+      "classification": "EXECUTED_FAILED",
+      "comparison_admissible": false,
+      "comparative_summary": null,
+      "inadmissibility_reason": "Original reference control raised RecursionError; v1 raw mutation totals must not be used.",
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": false,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0024974289999590837,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.061354456000003665
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.007364106000068205,
+          "failed_examples": [
+            {
+              "error_code": "UNEXPECTED_RecursionError",
+              "expected": "DENY",
+              "id": "json-root/deep-array-within-byte-limit",
+              "observed": "ERROR",
+              "pass": false
+            }
+          ],
+          "failure_count": 1,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "c48a656ce8cdcde065065324ef0eb4ef9ae0c1710a864932d53063e69e618760",
+          "passed": false,
+          "unexpected_errors": 1,
+          "wall_seconds": 0.06908683799997561
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 974,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "e3246e67e5fee7e3789c857bd1d144c8a890750853f4ca247f36a911c1b48a3c"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 24,
+          "properties_observation_sha256": "23c379f9b3dd58c96ece3c981cae21fb7e1c5c97b74fa7277ea5bec591113dc0"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 4,
+          "properties_observation_sha256": "ca1fb102676313d19c5ff41889de51c4fee26d52edc11891b39a02bc9650f9f9"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "4272490075b10dd6841349d8fd5a8537ab63dec631b0c97a0c15e6a7f70ac65b"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "c900dff9fa0afe5b8781230b5ebae96a86597f7225a272dfd552882e31c3d7c3"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "66202ea1cb50c42f56a27eb863fbbe060c7476eda7cfccce75b4c463d1f9fa9d"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "f19d3b1eeca9e4dfb89bd23f99541cbb10ac5ddb75ca15c7fa9746525ea5d2cb"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "e5f77fcd6dc18b1827f7d047de950778e2813a6e38d7c63d1e1a3f283a4eb71f"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "45c4daf91f718a171ba26c854716d05a03de04510c4059603971aa9af87e14e4"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 10,
+          "properties_observation_sha256": "eb57fde0cdb8c761655f4c3d97e54b055aac454083136ea929359a237293d9fc"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "cc8d578cb4e4846737826945471a6150e70658d96db2e73788473030ea93e59c"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "8d316d5b515c006d63ff6aa2b6ad732ed47177b79e22e7496be82627a231f31f"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"size_bytes\": 56,\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"size_bytes\": 56\n}\n",
+        "original_sha256": "a112e266df4291fec53cced6411e143647cdbddc8977d10d361a734f8ee4186c",
+        "minimized_json": "{\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\"\n}\n",
+        "minimized_sha256": "099755b4b701b1e71dbd16773df2683842e3480babe1c426f43716edecf1cc56",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682806,
+      "job_name": "Packet trial (ubuntu-22.04, seed 202)",
+      "job_conclusion": "failure",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682806",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:27.088451+00:00",
+      "environment": {
+        "image_os": "ubuntu22",
+        "image_version": "20261129.378.1",
+        "platform": "Linux-6.8.0-1073-azure-x86_64-with-glibc2.35",
+        "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "83a8e8f87f81247196090670c1704d85fbee080b89455184d8afa37c7a2a807e",
+      "classification": "EXECUTED_FAILED",
+      "comparison_admissible": false,
+      "comparative_summary": null,
+      "inadmissibility_reason": "Original reference control raised RecursionError; v1 raw mutation totals must not be used.",
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": false,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0017423249999986012,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.04761849699999843
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.0048726780000016845,
+          "failed_examples": [
+            {
+              "error_code": "UNEXPECTED_RecursionError",
+              "expected": "DENY",
+              "id": "json-root/deep-array-within-byte-limit",
+              "observed": "ERROR",
+              "pass": false
+            }
+          ],
+          "failure_count": 1,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "c48a656ce8cdcde065065324ef0eb4ef9ae0c1710a864932d53063e69e618760",
+          "passed": false,
+          "unexpected_errors": 1,
+          "wall_seconds": 0.05040213700000251
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 1139,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "e3246e67e5fee7e3789c857bd1d144c8a890750853f4ca247f36a911c1b48a3c"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 24,
+          "properties_observation_sha256": "23c379f9b3dd58c96ece3c981cae21fb7e1c5c97b74fa7277ea5bec591113dc0"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 4,
+          "properties_observation_sha256": "ca1fb102676313d19c5ff41889de51c4fee26d52edc11891b39a02bc9650f9f9"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "4272490075b10dd6841349d8fd5a8537ab63dec631b0c97a0c15e6a7f70ac65b"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "c900dff9fa0afe5b8781230b5ebae96a86597f7225a272dfd552882e31c3d7c3"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "66202ea1cb50c42f56a27eb863fbbe060c7476eda7cfccce75b4c463d1f9fa9d"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 12,
+          "properties_observation_sha256": "f19d3b1eeca9e4dfb89bd23f99541cbb10ac5ddb75ca15c7fa9746525ea5d2cb"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "e5f77fcd6dc18b1827f7d047de950778e2813a6e38d7c63d1e1a3f283a4eb71f"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "45c4daf91f718a171ba26c854716d05a03de04510c4059603971aa9af87e14e4"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 10,
+          "properties_observation_sha256": "eb57fde0cdb8c761655f4c3d97e54b055aac454083136ea929359a237293d9fc"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "cc8d578cb4e4846737826945471a6150e70658d96db2e73788473030ea93e59c"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "8d316d5b515c006d63ff6aa2b6ad732ed47177b79e22e7496be82627a231f31f"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"revision\": \"rev-ddmin\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"size_bytes\": 56,\n  \"schema\": \"artifact-packet/v1\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"data_class\": \"public-synthetic\"\n}\n",
+        "original_sha256": "81a576bec8556e6f167fb283950bacd2f8bcf850948b2c8a247e8d6d38293df3",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "1a63d84d2b5d40291953b44b07036971af420bead2e1190f8a40e0c129706db2",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682824,
+      "job_name": "Packet trial (ubuntu-24.04, seed 202)",
+      "job_conclusion": "success",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682824",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:50.941716+00:00",
+      "environment": {
+        "image_os": "ubuntu24",
+        "image_version": "20261129.29.1",
+        "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "dce9eedcdc7adf51f6cc5c4f291f0e269e0821338f4a20290feb829b63e65517",
+      "classification": "EXECUTED_PASSED",
+      "comparison_admissible": true,
+      "comparative_summary": {
+        "additional_detected": [
+          "artifact_id_minimum_relaxed",
+          "manifest_upper_bound_relaxed",
+          "maximum_payload_rejected"
+        ],
+        "baseline_detected": [
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "baseline_only_detected": [
+          "payload_length_binding_removed"
+        ],
+        "properties_detected": [
+          "manifest_upper_bound_relaxed",
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "artifact_id_minimum_relaxed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "maximum_payload_rejected",
+          "observed_revision_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "survived_both": [],
+        "unique_faults": 12
+      },
+      "inadmissibility_reason": null,
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": true,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0013613910000032092,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.047213662999993744
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.004579947999999945,
+          "failed_examples": [],
+          "failure_count": 0,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "03f2282dfd631e27a2a9fc069b8f2c6302a6d50f6f47d9d596ff386c69069f4d",
+          "passed": true,
+          "unexpected_errors": 0,
+          "wall_seconds": 0.050669756000004895
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 1139,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "49e7f0dc0595a4270b7c62bce3ddfb4092c749ffb06a4bb4becb6ba93d18a3c3"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests.test_duplicate_json_key_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 23,
+          "properties_observation_sha256": "c4c0c07f4e3cbd05d2f29ec0d01b8b431ec7a6eeeecc9d9a7e6416f27cc8281f"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "1e973132494b4e0b4248c395e8b3e7d6df4d5b6527d669cb030ca90465033779"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "860679c447e1e1941bc05774ca1e8e174e598acd157e9cc5eb0b99bf9b9174c0"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests.test_source_binding_not_self_attested)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "19768fb76d990bcf08b4cb70859ff6a0bfec761da81884fcf24c14364265bc8a"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "e0b1fa77fdf91e988c893331723a882b9bc0636d7532a8542a9302ab690b051c"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "21c79b24beb7ec42974a11973740beb932110bb7be223a2e24d41813c7635f89"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests.test_bool_size_or_nan_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "44ca4da7bef312768b04b735878fcf9a72ced108b735d581d911d3a217f92a23"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "bb22f4e63452d99af9d07a8c437e5351ce56d6ad4c2f9e3928ce1a6f4de0cf32"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests.test_revision_conflict_and_no_implicit_overwrite)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "2c2b7caf5bbb91a97df26ae88573c2b69ab87686c427348180cc208cb614af71"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": true,
+          "properties_case_count": 300,
+          "properties_failure_count": 0,
+          "properties_observation_sha256": "213bf8a1adb4b0100ee286f1b0f0474b4d68c969d1944a8aa2028f8ce15a4789"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 8,
+          "properties_observation_sha256": "1fe2b36e53d25829c22c520e35f1d48f7c34d982a1ceeb7db8138d7f4d9172b3"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"revision\": \"rev-ddmin\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"size_bytes\": 56,\n  \"schema\": \"artifact-packet/v1\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"data_class\": \"public-synthetic\"\n}\n",
+        "original_sha256": "81a576bec8556e6f167fb283950bacd2f8bcf850948b2c8a247e8d6d38293df3",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "1a63d84d2b5d40291953b44b07036971af420bead2e1190f8a40e0c129706db2",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682840,
+      "job_name": "Packet trial (ubuntu-24.04, seed 303)",
+      "job_conclusion": "success",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682840",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:46.030404+00:00",
+      "environment": {
+        "image_os": "ubuntu24",
+        "image_version": "20261129.29.1",
+        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "da800333abccc2082f67272b18b6e03c027141f361c9ef10cf8ae593318faf2a",
+      "classification": "EXECUTED_PASSED",
+      "comparison_admissible": true,
+      "comparative_summary": {
+        "additional_detected": [
+          "artifact_id_minimum_relaxed",
+          "manifest_upper_bound_relaxed",
+          "maximum_payload_rejected"
+        ],
+        "baseline_detected": [
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "baseline_only_detected": [
+          "payload_length_binding_removed"
+        ],
+        "properties_detected": [
+          "manifest_upper_bound_relaxed",
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "artifact_id_minimum_relaxed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "maximum_payload_rejected",
+          "observed_revision_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "survived_both": [],
+        "unique_faults": 12
+      },
+      "inadmissibility_reason": null,
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": true,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0020617169999965768,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.06335237100000057
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.006157652999995378,
+          "failed_examples": [],
+          "failure_count": 0,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "03f2282dfd631e27a2a9fc069b8f2c6302a6d50f6f47d9d596ff386c69069f4d",
+          "passed": true,
+          "unexpected_errors": 0,
+          "wall_seconds": 0.0697833629999991
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 1069,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "49e7f0dc0595a4270b7c62bce3ddfb4092c749ffb06a4bb4becb6ba93d18a3c3"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests.test_duplicate_json_key_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 23,
+          "properties_observation_sha256": "c4c0c07f4e3cbd05d2f29ec0d01b8b431ec7a6eeeecc9d9a7e6416f27cc8281f"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "1e973132494b4e0b4248c395e8b3e7d6df4d5b6527d669cb030ca90465033779"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "860679c447e1e1941bc05774ca1e8e174e598acd157e9cc5eb0b99bf9b9174c0"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests.test_source_binding_not_self_attested)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "19768fb76d990bcf08b4cb70859ff6a0bfec761da81884fcf24c14364265bc8a"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "e0b1fa77fdf91e988c893331723a882b9bc0636d7532a8542a9302ab690b051c"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "21c79b24beb7ec42974a11973740beb932110bb7be223a2e24d41813c7635f89"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests.test_bool_size_or_nan_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "44ca4da7bef312768b04b735878fcf9a72ced108b735d581d911d3a217f92a23"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "bb22f4e63452d99af9d07a8c437e5351ce56d6ad4c2f9e3928ce1a6f4de0cf32"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests.test_revision_conflict_and_no_implicit_overwrite)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "2c2b7caf5bbb91a97df26ae88573c2b69ab87686c427348180cc208cb614af71"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": true,
+          "properties_case_count": 300,
+          "properties_failure_count": 0,
+          "properties_observation_sha256": "213bf8a1adb4b0100ee286f1b0f0474b4d68c969d1944a8aa2028f8ce15a4789"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 8,
+          "properties_observation_sha256": "1fe2b36e53d25829c22c520e35f1d48f7c34d982a1ceeb7db8138d7f4d9172b3"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"size_bytes\": 56,\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"size_bytes\": 56,\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"size_bytes\": 56\n}\n",
+        "original_sha256": "992acc68267e60f7e345e6dc5782b4b807316cb80f17541e5aea03a703a12885",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "9a9a041a60716190864c5976885831bd741016051d5ffea73865990179a63d6b",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R1",
+      "run_id": 47608866784,
+      "job_id": 145953682886,
+      "job_name": "Packet trial (ubuntu-24.04, seed 101)",
+      "job_conclusion": "success",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47608866784/job/145953682886",
+      "candidate": "3f37cef068be48f1ea5bdf1cc362465a03a98e37",
+      "recorded_at": "2026-12-06T04:34:36.944955+00:00",
+      "environment": {
+        "image_os": "ubuntu24",
+        "image_version": "20261129.29.1",
+        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "run_attempt": "1",
+        "run_id": "47608866784",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "d61a1e718904c64df3096b9a8afad432bcba6ed6ba46512592c4a02fb3dee00e",
+      "classification": "EXECUTED_PASSED",
+      "comparison_admissible": true,
+      "comparative_summary": {
+        "additional_detected": [
+          "artifact_id_minimum_relaxed",
+          "manifest_upper_bound_relaxed",
+          "maximum_payload_rejected"
+        ],
+        "baseline_detected": [
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "baseline_only_detected": [
+          "payload_length_binding_removed"
+        ],
+        "properties_detected": [
+          "manifest_upper_bound_relaxed",
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "artifact_id_minimum_relaxed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "maximum_payload_rejected",
+          "observed_revision_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "survived_both": [],
+        "unique_faults": 12
+      },
+      "inadmissibility_reason": null,
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "62a42c14bbf08e08d129e2b211af911badfc64996189c49c753bfd235f716a34",
+        "experiments/method_trials_r1/README.md": "a1aae60d53db9c4da34aa3d7132f28b62863606233e2c370bd5578a4c394fe17",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "7da9a494fe26735ee27da7e2082b78e820b8f970c202fe24a9122eaa19a2ed57",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "kind": "original",
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "original_and_equivalent_pass": true,
+        "reduction_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.002123313000002014,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.06599882700000137
+        },
+        "id": "original",
+        "kind": "original",
+        "properties": {
+          "cases_run": 300,
+          "elapsed_seconds": 0.006429879999998889,
+          "failed_examples": [],
+          "failure_count": 0,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 300,
+          "observation_sha256": "03f2282dfd631e27a2a9fc069b8f2c6302a6d50f6f47d9d596ff386c69069f4d",
+          "passed": true,
+          "unexpected_errors": 0,
+          "wall_seconds": 0.07340405199999722
+        },
+        "subject_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de"
+      },
+      "depth_diagnostic": null,
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 974,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "d8cd3070437ba8ab7e0e4d953d65ab9fc93f096635952db8055a4e7d368e6edf",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "49e7f0dc0595a4270b7c62bce3ddfb4092c749ffb06a4bb4becb6ba93d18a3c3"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "c70a8f830eed4210cb44bf2f488145c19640933c1ca3624262388e9c1e7e6391",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests.test_duplicate_json_key_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 23,
+          "properties_observation_sha256": "c4c0c07f4e3cbd05d2f29ec0d01b8b431ec7a6eeeecc9d9a7e6416f27cc8281f"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "7eae36f6e3473bcbd1ffe49aae8be5865a8bd6b245106a02b880aad16b6b1867",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "1e973132494b4e0b4248c395e8b3e7d6df4d5b6527d669cb030ca90465033779"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "6fd4368f166a1df579efa799d8248241f1b65bc2f788afa35c38235f6d668df0",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "860679c447e1e1941bc05774ca1e8e174e598acd157e9cc5eb0b99bf9b9174c0"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "914e156e2b139759a8a7103d5f15058fff7b557373f262a6228473600aeb7eb7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests.test_source_binding_not_self_attested)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "19768fb76d990bcf08b4cb70859ff6a0bfec761da81884fcf24c14364265bc8a"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "5eaaab2a5ec2874abc1dfbd86ae121a4abb0b534e4302ea6743a17f1882512e8",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "e0b1fa77fdf91e988c893331723a882b9bc0636d7532a8542a9302ab690b051c"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "6a0ef29e4392fcad497f974d3f1d2fc85052a8d88f905870c6207e59b1add9bb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "21c79b24beb7ec42974a11973740beb932110bb7be223a2e24d41813c7635f89"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "a100dfc8dfe08bfaf958894a65b6f15f30e13ad700d386520c46dcb08b61dafa",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests.test_bool_size_or_nan_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "44ca4da7bef312768b04b735878fcf9a72ced108b735d581d911d3a217f92a23"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5ee4fcbca2f594dd8f45dc86ba62fecc3643cfc5e99a3ecb269ff2f379c68f9a",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "bb22f4e63452d99af9d07a8c437e5351ce56d6ad4c2f9e3928ce1a6f4de0cf32"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "0357ad8d325eb7a33c1cb37437518b2bc848c899ccfbd0439912e2c74e05aff7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests.test_revision_conflict_and_no_implicit_overwrite)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "2c2b7caf5bbb91a97df26ae88573c2b69ab87686c427348180cc208cb614af71"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "cae7dd53e212a0308c3b1dcc7402ea755725720e92e367b7cf1faea0e575c4b7",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": true,
+          "properties_case_count": 300,
+          "properties_failure_count": 0,
+          "properties_observation_sha256": "213bf8a1adb4b0100ee286f1b0f0474b4d68c969d1944a8aa2028f8ce15a4789"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "264e9ae45d797e30feef4c53b8226384d29c5582b55fd812f371ec1049f8c56c",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 300,
+          "properties_failure_count": 8,
+          "properties_observation_sha256": "1fe2b36e53d25829c22c520e35f1d48f7c34d982a1ceeb7db8138d7f4d9172b3"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"size_bytes\": 56,\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"schema\": \"artifact-packet/v1\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"size_bytes\": 56,\n  \"size_bytes\": 56,\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"size_bytes\": 56\n}\n",
+        "original_sha256": "a112e266df4291fec53cced6411e143647cdbddc8977d10d361a734f8ee4186c",
+        "minimized_json": "{\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"data_class\": \"public-synthetic\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\"\n}\n",
+        "minimized_sha256": "099755b4b701b1e71dbd16773df2683842e3480babe1c426f43716edecf1cc56",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R2",
+      "run_id": 47609299550,
+      "job_id": 145955053737,
+      "job_name": "Packet trial (ubuntu-24.04, seed 404)",
+      "job_conclusion": "success",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47609299550",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47609299550/job/145955053737",
+      "candidate": "7201b9d7e612e58e70905576c8e82c8f81b802f8",
+      "recorded_at": "2026-12-06T04:39:54.733534+00:00",
+      "environment": {
+        "image_os": "ubuntu24",
+        "image_version": "20261129.29.1",
+        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "run_attempt": "1",
+        "run_id": "47609299550",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "a8d050fcf934d7a786f91a42d6b748d1d2062d52b0169af182c5fcef98f64f67",
+      "classification": "EXECUTED_PASSED",
+      "comparison_admissible": true,
+      "comparative_summary": {
+        "additional_detected": [
+          "artifact_id_minimum_relaxed",
+          "manifest_upper_bound_relaxed",
+          "maximum_payload_rejected"
+        ],
+        "baseline_detected": [
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "baseline_only_detected": [],
+        "comparison_admissible": true,
+        "properties_detected": [
+          "manifest_upper_bound_relaxed",
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "artifact_id_minimum_relaxed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "maximum_payload_rejected",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "survived_both": [],
+        "unique_faults": 12
+      },
+      "inadmissibility_reason": null,
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "e703a8f62c081adaa1e9b8151a7038c968949962ca9dcc7cf0a4cd3426c8b7b9",
+        "experiments/method_trials_r1/README.md": "f5821ab36b8052d48075584023f28dc66f49a1244f5f7451ded3eccadfda3ab7",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/properties_r2.py": "7c09d305aae6d0f959dc4a41edf3bfedb70f9b28078bd8f5c3a182e6be65555e",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "9f1220a20d75fc42f778ba6841c424ccc52fe2bff61a7577df6cf28e3871edd0",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "base_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "kind": "json-depth-guard",
+        "new": "except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:",
+        "old": "except (UnicodeDecodeError, json.JSONDecodeError) as exc:",
+        "subject_sha256": "a46647bbfc4a5fcb7970f69bf2b30221e42f3ddcdcb3117d02f7f9d0fa144c99"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "reduction_pass": true,
+        "reference_and_equivalent_pass": true,
+        "reference_depth_contract_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0023322419999978194,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.06802354300000246
+        },
+        "id": "json_depth_guard_reference",
+        "kind": "reference",
+        "properties": {
+          "cases_run": 302,
+          "elapsed_seconds": 0.006313282999997227,
+          "failed_examples": [],
+          "failure_count": 0,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 302,
+          "observation_sha256": "2de589c7ad82fc6a2c30a45cda088fca752f1f06d9d5979fedb4d90462c50ba6",
+          "passed": true,
+          "unexpected_errors": 0,
+          "wall_seconds": 0.07559839400000001
+        },
+        "subject_sha256": "a46647bbfc4a5fcb7970f69bf2b30221e42f3ddcdcb3117d02f7f9d0fa144c99"
+      },
+      "depth_diagnostic": {
+        "trial_reference": {
+          "contract_conforms": true,
+          "expected": "DENY",
+          "input_bytes": 2011,
+          "input_sha256": "fc25c0dfd3b6abed94eff93490a4506f5d9a7d49c01ea988bff9d2b4dfcfdd84",
+          "observed": "DENY",
+          "reason": "MANIFEST_SCHEMA_DENIED"
+        },
+        "unmodified_base": {
+          "contract_conforms": true,
+          "expected": "DENY",
+          "input_bytes": 2011,
+          "input_sha256": "fc25c0dfd3b6abed94eff93490a4506f5d9a7d49c01ea988bff9d2b4dfcfdd84",
+          "observed": "DENY",
+          "reason": "MANIFEST_SCHEMA_DENIED"
+        }
+      },
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 981,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "adc57af6889adb4d7dd7e536f2715e2c392c57fc74e969495edc7dd3a040cb5e",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "e46bc5737b5a4925c4ac620d54dfa8e0bf030966984b280a3010d905b1e8b078"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "76a464cbe4ae122936360a8ec8260262fe9869fbd855c9b20076c5129befabbe",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests.test_duplicate_json_key_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 23,
+          "properties_observation_sha256": "622b40f1af81960de902801b2bfcc7a013f93a05bb74c1f8aa71e0adb7443f37"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "1412820f6730c67e81874bcc56018ae62586672dae5b3c152a345a679f146788",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "18c0b7fbed5c6e3112251514c004da204b04b14be41357904352762d6e3c5430"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "c5b20b34c5869b10273f43e876ca319bba2686905c5a831e5dafc20a12e39cc5",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "1cf42b978d526d8bf0933b5be598832e8f2ffc85008dcc351322c2e605368361"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "5385c15469e9f37710f93a6adccb0faed1e517a8c5902d6aaf0dbd875247f320",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests.test_source_binding_not_self_attested)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "c41cdbe905555a8b032134ba75604f37c16ad8f7ff67d0e2883f9819e701e2be"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "c24fd833270657d82c49dec6ea0fb59b873525d1deedb2e80a6b8a1a37da346b",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests.test_data_class_and_unknown_fields) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "0bbe2cb605f47f5721f6b2032764aa3e86f5338d0a38da72b50e412b0af5d086"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "9ca1c11632dd92e913650901427dd8b29d18e8b753fd25133afa49b267702a51",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests.test_locator_confinement) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "177fcb731f3bee15ca180d7e75d5f843d11e1ccfd5562524adb137578e11c6fa"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "3606e6fb08ccc06e8195bd6b3b46737f7fe29d4cde7d6d359334f2c9e9caf39d",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests.test_bool_size_or_nan_denied)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "3cab08ab36c89a9110396cc4a1c7f37bc1b2207a9966046e12f6c5ae9f5cdc8c"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5a14aa1df7c725b85c0f2e5791fd1e92f0f5487213d7de552ff8d8a3adc953c4",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "38267d026bb617e67c0e463e85488b622955f064564671fb93189923d8ef5f18"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "8fec55344343d92aabb754d8e2058436f83896966505813f39993184e22c95cb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests.test_revision_conflict_and_no_implicit_overwrite)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "0e9d6afc1707be5d1cb7789858ce71f6bdbbfd5523e7c0c1baafea08a2f93745"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "8830be6259bd0f1f51778c980ab704a8a109f7731c5cafa6f6590a21f1445f3e",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "31653366479fed4fbaece88d36fd402a36f4cdfa10064ed13ec6ac7a557a521f"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "b2d96769719e4880b23792ce2bcd53da98e4eab5078201a6cf078444165f6652",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests.test_hash_and_length_tamper)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 8,
+          "properties_observation_sha256": "7bae143c1a041ac07a5ad40536c361f3a6d634df081874c572bbbec1272edfa8"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"data_class\": \"public-synthetic\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"size_bytes\": 56,\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "original_sha256": "5f9fc14cd19025be39a3d0ae106c2e0f45126d4f81cc2ca38c1e7cb4eac5a70e",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"schema\": \"artifact-packet/v1\",\n  \"data_class\": \"public-synthetic\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "8c27008353ba69073060c19d3c69b7eaa322e109e5cd0fa9bcdc14652ed2ba91",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "round": "R2",
+      "run_id": 47609299550,
+      "job_id": 145955053949,
+      "job_name": "Packet trial (ubuntu-22.04, seed 404)",
+      "job_conclusion": "success",
+      "run_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47609299550",
+      "job_url": "https://github.com/SemperSupra/agent-dispatch/actions/runs/47609299550/job/145955053949",
+      "candidate": "7201b9d7e612e58e70905576c8e82c8f81b802f8",
+      "recorded_at": "2026-12-06T04:39:54.006667+00:00",
+      "environment": {
+        "image_os": "ubuntu22",
+        "image_version": "20261129.378.1",
+        "platform": "Linux-6.8.0-1073-azure-x86_64-with-glibc2.35",
+        "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
+        "run_attempt": "1",
+        "run_id": "47609299550",
+        "runner_arch": "X64",
+        "runner_os": "Linux"
+      },
+      "emitted_receipt_sha256": "b721bae0ae345db8430269f4c62bfd9e83507b49fd8b51000fdec3c7db6bc7d9",
+      "classification": "EXECUTED_PASSED",
+      "comparison_admissible": true,
+      "comparative_summary": {
+        "additional_detected": [
+          "artifact_id_minimum_relaxed",
+          "manifest_upper_bound_relaxed",
+          "maximum_payload_rejected"
+        ],
+        "baseline_detected": [
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "baseline_only_detected": [],
+        "comparison_admissible": true,
+        "properties_detected": [
+          "manifest_upper_bound_relaxed",
+          "duplicate_field_guard_removed",
+          "unknown_fields_allowed",
+          "artifact_id_minimum_relaxed",
+          "source_binding_removed",
+          "private_data_class_allowed",
+          "locator_prefix_only",
+          "boolean_payload_size_allowed",
+          "maximum_payload_rejected",
+          "observed_revision_binding_removed",
+          "payload_length_binding_removed",
+          "payload_digest_binding_removed"
+        ],
+        "survived_both": [],
+        "unique_faults": 12
+      },
+      "inadmissibility_reason": null,
+      "file_sha256": {
+        ".github/workflows/packet-method-trials.yml": "e703a8f62c081adaa1e9b8151a7038c968949962ca9dcc7cf0a4cd3426c8b7b9",
+        "experiments/method_trials_r1/README.md": "f5821ab36b8052d48075584023f28dc66f49a1244f5f7451ded3eccadfda3ab7",
+        "experiments/method_trials_r1/mutants.json": "bb0aa26db06177388da4759fea2c8a73709afdf031b63602ab42ad8bcf258b00",
+        "experiments/method_trials_r1/properties.py": "07ff040cd5f2b6ce7f41a6270efa09458c91dd40898922f99ec6d79d7136baf2",
+        "experiments/method_trials_r1/properties_r2.py": "7c09d305aae6d0f959dc4a41edf3bfedb70f9b28078bd8f5c3a182e6be65555e",
+        "experiments/method_trials_r1/reduction.py": "d951b30e3d811f30fbe0243f7f38e3b1e9f2845a454810d49fa24ac184b8ac01",
+        "experiments/method_trials_r1/run.py": "9f1220a20d75fc42f778ba6841c424ccc52fe2bff61a7577df6cf28e3871edd0",
+        "scripts/provider_packet_contract.py": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "tests/test_provider_packet_contract.py": "b84790c944503c3b64342d1b73cf695ce8fba8b530aea605a53c6e8ad68e885b"
+      },
+      "subject_derivation": {
+        "base_sha256": "4050a615c9d2bb7e7e6e64883007f755034efb87d86a5e5000d7865dd2e941de",
+        "kind": "json-depth-guard",
+        "new": "except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:",
+        "old": "except (UnicodeDecodeError, json.JSONDecodeError) as exc:",
+        "subject_sha256": "a46647bbfc4a5fcb7970f69bf2b30221e42f3ddcdcb3117d02f7f9d0fa144c99"
+      },
+      "controls": {
+        "equivalent_observations_match": true,
+        "measurement_negative_controls_rejected": true,
+        "reduction_pass": true,
+        "reference_and_equivalent_pass": true,
+        "reference_depth_contract_pass": true,
+        "workers_executed": true
+      },
+      "reference": {
+        "baseline": {
+          "all_calls": 40,
+          "elapsed_seconds": 0.0016433429999977989,
+          "errors": 0,
+          "failure_ids": [],
+          "failures": 0,
+          "harness_status": "EXECUTED",
+          "passed": true,
+          "skipped": 0,
+          "suite": "existing_examples",
+          "tests_run": 11,
+          "top_level_calls": 34,
+          "wall_seconds": 0.05206324099999904
+        },
+        "id": "json_depth_guard_reference",
+        "kind": "reference",
+        "properties": {
+          "cases_run": 302,
+          "elapsed_seconds": 0.005372364000010066,
+          "failed_examples": [],
+          "failure_count": 0,
+          "false_accepts": 0,
+          "false_rejects": 0,
+          "harness_status": "EXECUTED",
+          "invocation_count": 302,
+          "observation_sha256": "5dfe464c8b5847a2f821b9fb14e8b71754a51dd1cf7b5902c71234c3e0311d77",
+          "passed": true,
+          "unexpected_errors": 0,
+          "wall_seconds": 0.05760758799999621
+        },
+        "subject_sha256": "a46647bbfc4a5fcb7970f69bf2b30221e42f3ddcdcb3117d02f7f9d0fa144c99"
+      },
+      "depth_diagnostic": {
+        "trial_reference": {
+          "contract_conforms": true,
+          "expected": "DENY",
+          "input_bytes": 2011,
+          "input_sha256": "fc25c0dfd3b6abed94eff93490a4506f5d9a7d49c01ea988bff9d2b4dfcfdd84",
+          "observed": "DENY",
+          "reason": "MANIFEST_JSON_INVALID"
+        },
+        "unmodified_base": {
+          "contract_conforms": false,
+          "error_type": "RecursionError",
+          "expected": "DENY",
+          "input_bytes": 2011,
+          "input_sha256": "fc25c0dfd3b6abed94eff93490a4506f5d9a7d49c01ea988bff9d2b4dfcfdd84",
+          "observed": "ERROR"
+        }
+      },
+      "measurement_calibration": {
+        "empty_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 0,
+          "tests_run": 0,
+          "worker_passed": true
+        },
+        "inconsistent_property_ledger": {
+          "harness_status": "INVALID_CASE_LEDGER"
+        },
+        "skipped_suite": {
+          "harness_status": "INVALID_BASELINE_LEDGER",
+          "skipped": 11,
+          "tests_run": 11,
+          "worker_passed": true
+        },
+        "unchanged_module_reduction": {
+          "oracle_calls": 4,
+          "original_observation": {
+            "added_duplicate_count": 16,
+            "json_syntax_valid": true,
+            "manifest_bytes": 981,
+            "mutant": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "original": {
+              "reason": "DUPLICATE_FIELD",
+              "status": "DENY"
+            },
+            "verdict": "PASS"
+          },
+          "reduction_status": "ORIGINAL_NOT_REPRODUCED",
+          "status": "ORIGINAL_NOT_REPRODUCED"
+        }
+      },
+      "fault_observations": [
+        {
+          "id": "manifest_upper_bound_relaxed",
+          "subject_sha256": "adc57af6889adb4d7dd7e536f2715e2c392c57fc74e969495edc7dd3a040cb5e",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "24000a0a408beed6700ffc590833e165899d64ab24488edd824854c0f3770537"
+        },
+        {
+          "id": "duplicate_field_guard_removed",
+          "subject_sha256": "76a464cbe4ae122936360a8ec8260262fe9869fbd855c9b20076c5129befabbe",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_duplicate_json_key_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 23,
+          "properties_observation_sha256": "6b67cabaa4a55cba6beaad287d821e7f91efc8771a574ba27c8f3441539a8671"
+        },
+        {
+          "id": "unknown_fields_allowed",
+          "subject_sha256": "1412820f6730c67e81874bcc56018ae62586672dae5b3c152a345a679f146788",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'token': 'secret'})",
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'max_cost_usd': 10})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 3,
+          "properties_observation_sha256": "ecdbb8a714bd13e021b94506d32ed928b89de11f94f77be61afff45651ef6c12"
+        },
+        {
+          "id": "artifact_id_minimum_relaxed",
+          "subject_sha256": "c5b20b34c5869b10273f43e876ca319bba2686905c5a831e5dafc20a12e39cc5",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "3d90e761ef6dbdda2ded14a29f590852090ef45abb8128bb77a5e89db29fe521"
+        },
+        {
+          "id": "source_binding_removed",
+          "subject_sha256": "5385c15469e9f37710f93a6adccb0faed1e517a8c5902d6aaf0dbd875247f320",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_source_binding_not_self_attested (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "fcecf187447ea9a6e65b3f6db85b6016327c3bded913c60eb241f0af2f085c70"
+        },
+        {
+          "id": "private_data_class_allowed",
+          "subject_sha256": "c24fd833270657d82c49dec6ea0fb59b873525d1deedb2e80a6b8a1a37da346b",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_data_class_and_unknown_fields (packet_original_tests.PacketContractTests) (changes={'data_class': 'private'})"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 1,
+          "properties_observation_sha256": "dac7a5c63c31b46275a40768f1e9e24a80ef5418a762b15983a7d3865cb8f0e7"
+        },
+        {
+          "id": "locator_prefix_only",
+          "subject_sha256": "9ca1c11632dd92e913650901427dd8b29d18e8b753fd25133afa49b267702a51",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/../escape')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/./object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01?token=abc')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01/child')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/%2e%2e')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01\\\\object-01')",
+            "test_locator_confinement (packet_original_tests.PacketContractTests) (locator='fixture://bucket-01/object-01#fragment')"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 11,
+          "properties_observation_sha256": "a02f1f0162a1013250a2932db8959e5e1447f8f768bd621f6d7d08f1aa513b92"
+        },
+        {
+          "id": "boolean_payload_size_allowed",
+          "subject_sha256": "3606e6fb08ccc06e8195bd6b3b46737f7fe29d4cde7d6d359334f2c9e9caf39d",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_bool_size_or_nan_denied (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "54e189c234d0275c3d785179f93af22407c0a45aa0c31d7c2ba570d1192cd35d"
+        },
+        {
+          "id": "maximum_payload_rejected",
+          "subject_sha256": "5a14aa1df7c725b85c0f2e5791fd1e92f0f5487213d7de552ff8d8a3adc953c4",
+          "baseline_pass": true,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "a61a40e2625e330cbaaae26aa01d83182e8b44bb394f6fbfdd6c6ceab521913a"
+        },
+        {
+          "id": "observed_revision_binding_removed",
+          "subject_sha256": "8fec55344343d92aabb754d8e2058436f83896966505813f39993184e22c95cb",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_revision_conflict_and_no_implicit_overwrite (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 9,
+          "properties_observation_sha256": "b999768023854782cb3af25549e5479e637f133da7dc6e3a2b9b7134a5fb5b10"
+        },
+        {
+          "id": "payload_length_binding_removed",
+          "subject_sha256": "8830be6259bd0f1f51778c980ab704a8a109f7731c5cafa6f6590a21f1445f3e",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 2,
+          "properties_observation_sha256": "3b84d815bae5c7085c2d094eaaf18cc4d23cc7f1c54847f1780e8e2ba0e76245"
+        },
+        {
+          "id": "payload_digest_binding_removed",
+          "subject_sha256": "b2d96769719e4880b23792ce2bcd53da98e4eab5078201a6cf078444165f6652",
+          "baseline_pass": false,
+          "baseline_tests_run": 11,
+          "baseline_failure_ids": [
+            "test_hash_and_length_tamper (packet_original_tests.PacketContractTests)"
+          ],
+          "properties_pass": false,
+          "properties_case_count": 302,
+          "properties_failure_count": 8,
+          "properties_observation_sha256": "362c5eb156454d39c994ff87db3ff2940da600ab1c4bc38474ebd30d7aa97f90"
+        }
+      ],
+      "reduction": {
+        "status": "PASS",
+        "original_duplicates": 16,
+        "minimized_duplicates": 1,
+        "oracle_calls": 11,
+        "one_minimal": true,
+        "scope": "One-minimal in the optional-occurrence domain; not global byte or token minimality",
+        "original_json": "{\n  \"schema\": \"artifact-packet/v1\",\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"data_class\": \"public-synthetic\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"schema\": \"artifact-packet/v1\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"schema\": \"artifact-packet/v1\",\n  \"locator\": \"fixture://method-trials/reduction-case\",\n  \"revision\": \"rev-ddmin\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"revision\": \"rev-ddmin\",\n  \"schema\": \"artifact-packet/v1\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"data_class\": \"public-synthetic\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"size_bytes\": 56,\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "original_sha256": "5f9fc14cd19025be39a3d0ae106c2e0f45126d4f81cc2ca38c1e7cb4eac5a70e",
+        "minimized_json": "{\n  \"sha256\": \"a51c7ef3447b2615df16fc5ca2c420573ac3eaebdfa5f7be78077ab4f035f54d\",\n  \"source_sha\": \"4ca40e735b522212fa3a5fda4df2ded66683719f\",\n  \"size_bytes\": 56,\n  \"schema\": \"artifact-packet/v1\",\n  \"data_class\": \"public-synthetic\",\n  \"revision\": \"rev-ddmin\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"artifact_id\": \"ddmin-public-fixture\",\n  \"locator\": \"fixture://method-trials/reduction-case\"\n}\n",
+        "minimized_sha256": "8c27008353ba69073060c19d3c69b7eaa322e109e5cd0fa9bcdc14652ed2ba91",
+        "initial_verdict": "FAIL",
+        "final_verdict": "FAIL",
+        "single_deletion_verdicts": [
+          {
+            "removed_index": 0,
+            "verdict": "PASS"
+          }
+        ]
+      }
+    }
+  ],
+  "review": {
+    "separate_actor_readback": "All eight evidence-producing job logs, checkout/input identities and complete receipt hashes were independently checked by a separate actor.",
+    "independence_limit": "Actors share model/source ancestry; this is separate authorship and review, not failure-domain-diverse independent corroboration.",
+    "patch": "evidence/packet-validator-hardening.patch",
+    "patch_sha256": "f7255dc5682771b3466c9ff8a0c006c57e8d4ab01aa4ab76f4786713f8b1b06a",
+    "patched_source_sha256": "a46647bbfc4a5fcb7970f69bf2b30221e42f3ddcdcb3117d02f7f9d0fa144c99",
+    "compact_test_validation": "Patch applied with git apply --check and git apply in a temporary directory; 16 tests passed on Python 3.12.16. Same repaired source passed the original 11 methods and 302 generated cases on both native cloud interpreters."
+  },
+  "limitations": [
+    "One hand-selected population of12 faults on one component.",
+    "R1 added suite has300 calls versus34 baseline calls; not equal-budget efficacy.",
+    "R2 is learned regression repair on exposed faults, not held-out efficacy.",
+    "Seed/runtime repetitions are not independent defect populations.",
+    "Python3.10 R1 raw mutation totals are inadmissible because the original control fails.",
+    "No native provider operation, real-world model performance or production deployment claim."
+  ]
+}
