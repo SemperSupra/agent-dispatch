@@ -266,7 +266,7 @@ def native() -> dict:
             stdout, stderr = process.communicate(timeout=5)
             need(process.returncode == 7, "QEMU_POSITIVE_EXIT")
             need(len(stdout) <= 1024, "UNEXPECTED_GUEST_OUTPUT")
-            measurements = parse_plugin_log(stderr)
+            measurements = parse_plugin_log(stderr.decode("utf-8", errors="replace"))
         finally:
             if process.poll() is None:
                 process.kill()
