@@ -1,0 +1,111 @@
+name: Quest 3 VP-GH1 QEMU executed-TB Ghidra correlation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vpgh1-qemu-ghidra-tb.yml'
+      - 'rdte/quest3/vpgh1_qemu_ghidra_tb.py'
+      - 'rdte/quest3/VP-GH1.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  host-negative-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout proposal without credential persistence
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile static oracle and test fail-closed synthetic evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vpgh1_qemu_ghidra_tb.py
+          python3 rdte/quest3/vpgh1_qemu_ghidra_tb.py selftest
+          python3 - <<'PY'
+          import importlib.util
+          import subprocess
+          spec = importlib.util.spec_from_file_location('q3', 'rdte/quest3/vpgh1_qemu_ghidra_tb.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          subprocess.run(['cc', '-std=gnu11', '-O0', '-Wall', '-Wextra',
+                          '-Werror', '-fsyntax-only', '-x', 'c', '-'],
+                         check=True, text=True, input=module.FIXTURE)
+          print('VP-GH1 HOST C SYNTAX:PASS')
+          PY
+
+  native-arm64-qemu-ghidra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: workcell
+          persist-credentials: false
+      - name: Reuse existing pinned public Ghidra exporter without editing its branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 2ae22a7613ab068c3d0cf0e6109c0102376a95e7
+          path: ghidra-reference
+          persist-credentials: false
+      - name: Verify the exact exporter Git blob
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C ghidra-reference hash-object scripts/ghidra/ReversingExportFunctions.java)" = c1a21f15f265ad07dd054652a54c4b18f2374e71
+          git -C ghidra-reference rev-parse HEAD
+      - name: Install public cross compiler and QEMU TCG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu             libc6-dev-arm64-cross binutils-aarch64-linux-gnu qemu-user             openjdk-21-jdk-headless unzip
+          command -v aarch64-linux-gnu-gcc
+          command -v qemu-aarch64
+          aarch64-linux-gnu-gcc --version | head -n 1
+          qemu-aarch64 --version | head -n 1
+      - name: Obtain official pinned Ghidra distribution and verify original bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          "$JAVA_HOME/bin/java" -version
+          curl --fail --location --retry 2 --silent --show-error             'https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip'             --output "$RUNNER_TEMP/ghidra.zip"
+          echo "ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  $RUNNER_TEMP/ghidra.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ghidra"
+          unzip -q "$RUNNER_TEMP/ghidra.zip" -d "$RUNNER_TEMP/ghidra"
+          rm -f "$RUNNER_TEMP/ghidra.zip"
+          test -x "$RUNNER_TEMP/ghidra/ghidra_12.1.4_PUBLIC/support/analyzeHeadless"
+          echo "GHIDRA_HOME=$RUNNER_TEMP/ghidra/ghidra_12.1.4_PUBLIC" >> "$GITHUB_ENV"
+          echo "GHIDRA_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+      - name: Execute ARM64 under QEMU user-mode TCG and correlate Ghidra intervals
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 workcell/rdte/quest3/vpgh1_qemu_ghidra_tb.py run             --ghidra-home "$GHIDRA_HOME"             --ghidra-script ghidra-reference/scripts/ghidra/ReversingExportFunctions.java             --out workcell/out/quest3-vpgh1
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          p = Path('workcell/out/quest3-vpgh1')
+          d = json.loads((p/'receipt.json').read_text())
+          assert d['schema'] == 'quest3-vpgh1-qemu-ghidra/v1'
+          assert d['verdict'] == 'EXECUTED_PASSED'
+          assert d['target_entry_tb_events'] >= 1
+          for name, key in [('qemu-executed-tbs.log','qemu_raw_trace_sha256'),
+                            ('ghidra-export.json','ghidra_export_sha256')]:
+              assert hashlib.sha256((p/name).read_bytes()).hexdigest() == d[key]
+          assert (p/'guest-stdout.txt').read_text().strip() == 'VPGH1:RUN:PASS'
+          print('VP-GH1 SECOND PROCESS RAW-RECEIPT HASH CHECK:PASS')
+          PY
+      - name: Retain raw synthetic source-independent native evidence and first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vpgh1-qemu-ghidra-native
+          path: workcell/out/quest3-vpgh1/
+          retention-days: 7
+          if-no-files-found: warn
