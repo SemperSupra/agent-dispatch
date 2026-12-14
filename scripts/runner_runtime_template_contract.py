@@ -120,6 +120,14 @@ def validate(doc: dict[str, Any]) -> None:
     enhanced: set[str] = set()
     compat: set[str] = set()
     for name, row in candidates.items():
+        # Public source is a compatibility projection, never a live host catalog.
+        if not isinstance(name, str) or not name.startswith("synthetic-") or not isinstance(row, dict):
+            raise ContractError("public catalog requires synthetic candidate objects")
+        if row.get("status") != "DISCOVERY":
+            raise ContractError(f"{name}: public candidate must remain DISCOVERY")
+        host = row.get("host_class")
+        if not isinstance(host, str) or not host.startswith("fictional-"):
+            raise ContractError(f"{name}: public host class must be fictional")
         classification = row.get("classification")
         if classification not in CLASSIFICATIONS:
             raise ContractError(f"{name}: invalid classification {classification!r}")
