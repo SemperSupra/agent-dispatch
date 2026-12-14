@@ -33,6 +33,13 @@ class PublicMetadataPreflightTests(unittest.TestCase):
             repository.replace("/", "&#47;"),
             repository.replace("/", "\\"),
             repository.replace("/", "／"),
+            repository.replace("/", "\u2215"),
+            repository.replace("/", "\u2044"),
+            repository.replace("/", "\u29f8"),
+            repository.replace("-", "\u2010"),
+            repository.replace("-", "\u2011"),
+            repository.replace("-", "\u2013"),
+            repository.replace("-", "\u2212"),
             repository.replace("/", "/\u200b"),
             repository.replace("/", "/") + "%2D" + "extra",
         )
