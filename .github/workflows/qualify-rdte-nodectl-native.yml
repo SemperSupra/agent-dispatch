@@ -83,6 +83,29 @@ jobs:
           grep -Fq 'rdte-ephemeral-node-toolbelt/v1' out/describe.json
           grep -Fq 'read-only public workflow observation and preview' out/describe.json
           go version -m "out/$executable" > out/build-info.txt
+          # Black-box refusal checks against this *native* binary. No live provider access.
+          cat > out/synthetic-claim.json <<'JSON'
+          {"schema":"rdte-ephemeral-node-claim/v1","state":"CLAIMED","request_issue":41,"source_issue":43,"claim_comment_id":42,"provider":"github-actions","public_repo":"SemperSupra/agent-dispatch","head_branch":"rdte/truenas-owner-stock-t5-r2-20261211","head_sha":"0201c178cb34d6ea8902bbac548dc95d3919b648","base_branch":"rdte/truenas-doe-cold-native-20261211","workflow":".github/workflows/qualify-truenas-owner-stock-t5-r2-one-shot.yml","manifest_path":"config/truenas-owner-stock-t5-r2-20261211.json","manifest_blob":"062bf4792bf6d355ccb7e376e2848cf5d131acd3","target":"26.0.0-BETA.3","runtime":"stock","max_heavyweight_guests":1,"attempt":1,"consumer_capsules":[],"no_retry":true}
+          JSON
+          unset GITHUB_TOKEN GH_TOKEN || true
+          export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=
+          : > out/negative-controls.txt
+          assert_denied() {
+            local label="$1" needle="$2" rc=0
+            shift 2
+            "./out/$executable" "$@" > out/probe.stdout 2> out/probe.stderr || rc=$?
+            if [ "$rc" -ne 2 ] || [ -s out/probe.stdout ] || ! grep -Fq "$needle" out/probe.stderr; then
+              printf "NEGATIVE_CONTROL_FAILED:%s exit=%s\n" "$label" "$rc" >&2
+              exit 1
+            fi
+            printf "%s=PASS\n" "$label" >> out/negative-controls.txt
+          }
+          assert_denied start_apply "start is read-only" start --plan out/synthetic-claim.json --coordinator-source-issue 43 --apply
+          assert_denied coordinator_mismatch "independently supplied coordinator source issue" start --plan out/synthetic-claim.json --coordinator-source-issue 44
+          assert_denied no_run_id "invalid run ID" status --plan out/synthetic-claim.json
+          assert_denied unbounded_watch "unbounded watch options" watch --plan out/synthetic-claim.json --run-id 123 --count 31
+          assert_denied unsupported_command "unknown command" delete --plan out/synthetic-claim.json
+          rm out/probe.stdout out/probe.stderr
           {
             printf 'repository=%s\nsource_sha=%s\nref=%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF"
             printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
@@ -94,10 +117,10 @@ jobs:
           (
             cd out
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$executable" describe.json build-info.txt provenance.txt > SHA256SUMS
+              sha256sum "$executable" describe.json build-info.txt provenance.txt synthetic-claim.json negative-controls.txt > SHA256SUMS
               sha256sum -c SHA256SUMS
             else
-              shasum -a 256 "$executable" describe.json build-info.txt provenance.txt > SHA256SUMS
+              shasum -a 256 "$executable" describe.json build-info.txt provenance.txt synthetic-claim.json negative-controls.txt > SHA256SUMS
               shasum -a 256 -c SHA256SUMS
             fi
           )
