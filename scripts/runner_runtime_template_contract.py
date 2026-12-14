@@ -49,7 +49,7 @@ def _nonempty_list(value: Any, label: str) -> list[str]:
 def validate(doc: dict[str, Any]) -> None:
     if doc.get("schema") != SCHEMA:
         raise ContractError(f"unexpected schema: {doc.get('schema')!r}")
-    if doc.get("authority") != "SemperSupra/agent-dispatch-private#514":
+    if doc.get("authority") != "owner-review-required":
         raise ContractError("runtime-template authority drifted")
 
     policy = doc.get("policy")
