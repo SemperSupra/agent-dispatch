@@ -161,7 +161,14 @@ func parsePlan(r io.Reader) (Plan,error) {
   if !ok{return p,errors.New("invalid JSON plan key")}
   // All defined wire fields are lowercase ASCII. Do not silently interpret
   // differently cased aliases or last-wins duplicate values as authority.
-  if key!=strings.ToLower(key){return p,errors.New("noncanonical JSON plan key")}
+  // Go's JSON decoder also matches Unicode simple-fold aliases (for
+  // example U+017F LONG S against ASCII 's'). Require exact lowercase
+  // ASCII wire-field names so those aliases cannot evade duplicate checks.
+  for _, ch := range key {
+   if (ch < 'a' || ch > 'z') && ch != '_' {
+    return p,errors.New("noncanonical JSON plan key")
+   }
+  }
   if seen[key]{return p,errors.New("duplicate JSON plan key")}
   seen[key]=true
   var value json.RawMessage
