@@ -104,6 +104,30 @@ jobs:
           "./out/$exe" stop --plan out/public-historical-plan.json --run-id 48793815879 > out/stop.json
           grep -Fq '"state": "ALREADY_TERMINAL_NO_NEW_EFFECT"' out/stop.json
           grep -Fq '"retirement": "UNKNOWN_REQUIRES_INDEPENDENT_RECEIPT"' out/stop.json
+          # Native identity negatives against real public GET results; no API writes.
+          sed 's/0201c178cb34d6ea8902bbac548dc95d3919b648/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+            out/public-historical-plan.json > out/wrong-source-plan.json
+          sed 's/"attempt":1/"attempt":2/' out/public-historical-plan.json > out/replayed-attempt-plan.json
+          sed 's/SemperSupra\\/agent-dispatch/ExampleOrg\\/not-this-public-repo/' out/public-historical-plan.json > out/wrong-repository-plan.json
+          sed 's/qualify-truenas-owner-stock-t5-r2-one-shot/qualify-truenas-owner-stock-t5-r3-one-shot/' \
+            out/public-historical-plan.json > out/wrong-workflow-plan.json
+          : > out/negative-controls.txt
+          assert_denied() {
+            local label="$1" needle="$2" rc=0
+            shift 2
+            "./out/$exe" "$@" > out/probe.stdout 2> out/probe.stderr || rc=$?
+            if [ "$rc" -ne 2 ] || [ -s out/probe.stdout ] || ! grep -Fq "$needle" out/probe.stderr; then
+              echo "LIVE_PUBLIC_READBACK_NEGATIVE_FAILED:$label (exit=$rc)" >&2
+              exit 1
+            fi
+            printf '%s=PASS\\n' "$label" >> out/negative-controls.txt
+          }
+          assert_denied source_drift "native run identity mismatch" status --plan out/wrong-source-plan.json --run-id 48793815879
+          assert_denied foreign_run "native run identity mismatch" status --plan out/public-historical-plan.json --run-id 49249058731
+          assert_denied workflow_drift "native run identity mismatch" status --plan out/wrong-workflow-plan.json --run-id 48793815879
+          assert_denied replayed_attempt "unbounded, replayed or consumer-mutating claim" status --plan out/replayed-attempt-plan.json --run-id 48793815879
+          assert_denied wrong_repository "unbound repository, issue or coordinator claim" status --plan out/wrong-repository-plan.json --run-id 48793815879
+          rm out/probe.stdout out/probe.stderr
           {
             printf 'repository=%s\nsource_sha=%s\nrun_id=%s\nrun_attempt=%s\n' \
               "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
@@ -118,10 +142,10 @@ jobs:
           (
             cd out
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$exe" describe.json public-historical-plan.json status.json evidence.json stop.json provenance.txt build-info.txt > SHA256SUMS
+              sha256sum "$exe" describe.json public-historical-plan.json status.json evidence.json stop.json wrong-source-plan.json replayed-attempt-plan.json wrong-repository-plan.json wrong-workflow-plan.json negative-controls.txt provenance.txt build-info.txt > SHA256SUMS
               sha256sum -c SHA256SUMS
             else
-              shasum -a 256 "$exe" describe.json public-historical-plan.json status.json evidence.json stop.json provenance.txt build-info.txt > SHA256SUMS
+              shasum -a 256 "$exe" describe.json public-historical-plan.json status.json evidence.json stop.json wrong-source-plan.json replayed-attempt-plan.json wrong-repository-plan.json wrong-workflow-plan.json negative-controls.txt provenance.txt build-info.txt > SHA256SUMS
               shasum -a 256 -c SHA256SUMS
             fi
           )
