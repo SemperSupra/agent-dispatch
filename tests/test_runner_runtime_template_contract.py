@@ -51,6 +51,30 @@ class RunnerRuntimeTemplateContractTests(unittest.TestCase):
         self.assertTrue(all(row["host_class"].startswith("fictional-") for row in rows.values()))
         self.assertFalse(any(row.get("release_admitted") is True for row in rows.values()))
 
+    def test_public_validator_denies_nonfictional_or_promoted_candidate(self):
+        for status in ("OPEN", "CANDIDATE", "QUALIFIED", "ADMITTED"):
+            with self.subTest(status=status):
+                doc = copy.deepcopy(self.doc)
+                doc["sovereign_template_candidates"]["synthetic-linux-x64-vm"]["status"] = status
+                with self.assertRaisesRegex(contract.ContractError, "must remain DISCOVERY"):
+                    contract.validate(doc)
+        for modification, reason in (
+            (lambda d: d["sovereign_template_candidates"].update(
+                {"unreviewed-target": d["sovereign_template_candidates"].pop("synthetic-linux-x64-vm")}),
+             "synthetic candidate"),
+            (lambda d: d["sovereign_template_candidates"]["synthetic-linux-x64-vm"].update(
+                host_class="unreviewed-host"),
+             "must be fictional"),
+            (lambda d: d["sovereign_template_candidates"].update(
+                {"synthetic-linux-x64-vm": []}),
+             "synthetic candidate"),
+        ):
+            with self.subTest(reason=reason):
+                doc = copy.deepcopy(self.doc)
+                modification(doc)
+                with self.assertRaisesRegex(contract.ContractError, reason):
+                    contract.validate(doc)
+
     def test_public_catalog_excludes_private_coordinates(self):
         text = CATALOG.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+-private", text, re.I))
