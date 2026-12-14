@@ -324,3 +324,31 @@ func TestPlanParseRejectsTrailingData(t *testing.T){
  p:=testPlan();raw,_:=json.Marshal(p)
  if _,err:=parsePlan(strings.NewReader(string(raw)+"{}"));err==nil{t.Fatal("trailing data accepted")}
 }
+
+func TestPlanParseRejectsDuplicateAndNoncanonicalFields(t *testing.T) {
+ p:=testPlan()
+ raw,err:=json.Marshal(p)
+ if err!=nil{t.Fatal(err)}
+ base:=string(raw)
+ if got,err:=parsePlan(strings.NewReader(base));err!=nil || got.HeadSHA!=p.HeadSHA || got.RequestIssue!=p.RequestIssue || !got.NoRetry {
+  t.Fatalf("valid synthetic plan refused or changed: %v",err)
+ }
+ cases:=[]struct{name,raw,want string}{
+  {"identical duplicate", strings.Replace(base, `"request_issue":41`, `"request_issue":41,"request_issue":41`,1), "duplicate JSON plan key"},
+  {"conflicting repository first", strings.Replace(base, `"public_repo":"SemperSupra/agent-dispatch"`, `"public_repo":"ExampleOrg/not-this-public-repo","public_repo":"SemperSupra/agent-dispatch"`,1), "duplicate JSON plan key"},
+  {"conflicting attempt", strings.Replace(base, `"attempt":1`, `"attempt":2,"attempt":1`,1), "duplicate JSON plan key"},
+  {"conflicting no retry", strings.Replace(base, `"no_retry":true`, `"no_retry":false,"no_retry":true`,1), "duplicate JSON plan key"},
+  {"encoded duplicate key", strings.Replace(base, `"public_repo":`, `"\u0070ublic_repo":"ExampleOrg/not-this-public-repo","public_repo":`,1), "duplicate JSON plan key"},
+  {"case alias", strings.Replace(base, `"head_sha":`, `"HEAD_SHA":`,1), "noncanonical JSON plan key"},
+  {"unknown input", strings.Replace(base, `"schema":`, `"unknown_plan_property":true,"schema":`,1), "unknown field"},
+  {"wrong top-level type", `[]`, "plan must be a JSON object"},
+  {"excessive size", strings.Repeat(" ",32769)+base, "plan exceeds maximum size"},
+ }
+ for _,tc:=range cases{
+  t.Run(tc.name,func(t *testing.T){
+   if tc.raw==base {t.Fatal("synthetic negative fixture not distinct from baseline")}
+   _,err:=parsePlan(strings.NewReader(tc.raw))
+   if err==nil||!strings.Contains(err.Error(),tc.want) {t.Fatalf("expected bounded %q refusal; got: %v",tc.want,err)}
+  })
+ }
+}
