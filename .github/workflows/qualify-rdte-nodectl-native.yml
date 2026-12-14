@@ -1,0 +1,135 @@
+name: RDT&E node tool native three-platform product qualification
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qualify-rdte-nodectl-native.yml
+      - tools/rdte-nodectl/**
+
+permissions:
+  contents: read
+
+jobs:
+  native-nodectl:
+    name: Native ${{ matrix.target }} CLI and product
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-amd64
+            goos: linux
+            goarch: amd64
+            runner_os: Linux
+            runner_arch: X64
+            extension: ''
+          - os: windows-2025
+            target: windows-amd64
+            goos: windows
+            goarch: amd64
+            runner_os: Windows
+            runner_arch: X64
+            extension: '.exe'
+          - os: macos-15
+            target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+            runner_os: macOS
+            runner_arch: ARM64
+            extension: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact public PR revision without persistent credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Go 1.26.11 toolchain on Apple Silicon
+        if: matrix.target == 'darwin-arm64'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      - name: Native Go test, executable, description and provenance
+        shell: bash
+        working-directory: tools/rdte-nodectl
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          CGO_ENABLED: '0'
+          EXPECTED_GOOS: ${{ matrix.goos }}
+          EXPECTED_GOARCH: ${{ matrix.goarch }}
+          EXPECTED_RUNNER_OS: ${{ matrix.runner_os }}
+          EXPECTED_RUNNER_ARCH: ${{ matrix.runner_arch }}
+          TARGET: ${{ matrix.target }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$RUNNER_OS" = "$EXPECTED_RUNNER_OS"
+          test "$RUNNER_ARCH" = "$EXPECTED_RUNNER_ARCH"
+          test "$(go env GOOS)" = "$EXPECTED_GOOS"
+          test "$(go env GOARCH)" = "$EXPECTED_GOARCH"
+          go version
+          go test -count=1 -timeout 120s ./...
+          go vet ./...
+          mkdir -p out
+          executable="rdte-nodectl-$TARGET$EXTENSION"
+          go build -trimpath -o "out/$executable" .
+          "./out/$executable" describe > out/describe.json
+          grep -Fq 'rdte-ephemeral-node-toolbelt/v1' out/describe.json
+          grep -Fq 'read-only public workflow observation and preview' out/describe.json
+          go version -m "out/$executable" > out/build-info.txt
+          # Black-box refusal checks against this *native* binary. No live provider access.
+          cat > out/synthetic-claim.json <<'JSON'
+          {"schema":"rdte-ephemeral-node-claim/v1","state":"CLAIMED","request_issue":41,"source_issue":43,"claim_comment_id":42,"provider":"github-actions","public_repo":"SemperSupra/agent-dispatch","head_branch":"rdte/truenas-owner-stock-t5-r2-20261211","head_sha":"0201c178cb34d6ea8902bbac548dc95d3919b648","base_branch":"rdte/truenas-doe-cold-native-20261211","workflow":".github/workflows/qualify-truenas-owner-stock-t5-r2-one-shot.yml","manifest_path":"config/truenas-owner-stock-t5-r2-20261211.json","manifest_blob":"062bf4792bf6d355ccb7e376e2848cf5d131acd3","target":"26.0.0-BETA.3","runtime":"stock","max_heavyweight_guests":1,"attempt":1,"consumer_capsules":[],"no_retry":true}
+          JSON
+          unset GITHUB_TOKEN GH_TOKEN || true
+          export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=
+          : > out/negative-controls.txt
+          assert_denied() {
+            local label="$1" needle="$2" rc=0
+            shift 2
+            "./out/$executable" "$@" > out/probe.stdout 2> out/probe.stderr || rc=$?
+            if [ "$rc" -ne 2 ] || [ -s out/probe.stdout ] || ! grep -Fq "$needle" out/probe.stderr; then
+              printf "NEGATIVE_CONTROL_FAILED:%s exit=%s\n" "$label" "$rc" >&2
+              exit 1
+            fi
+            printf "%s=PASS\n" "$label" >> out/negative-controls.txt
+          }
+          assert_denied start_apply "start is read-only" start --plan out/synthetic-claim.json --coordinator-source-issue 43 --apply
+          assert_denied coordinator_mismatch "independently supplied coordinator source issue" start --plan out/synthetic-claim.json --coordinator-source-issue 44
+          assert_denied no_run_id "invalid run ID" status --plan out/synthetic-claim.json
+          assert_denied unbounded_watch "unbounded watch options" watch --plan out/synthetic-claim.json --run-id 123 --count 31
+          assert_denied unsupported_command "unknown command" delete --plan out/synthetic-claim.json
+          rm out/probe.stdout out/probe.stderr
+          {
+            printf 'repository=%s\nsource_sha=%s\nref=%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF"
+            printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'runner_os=%s\nrunner_arch=%s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+            printf 'native_goos=%s\nnative_goarch=%s\n' "$(go env GOOS)" "$(go env GOARCH)"
+            printf 'native_executable_ran=true\nprovider_write_authority=false\n'
+            go version
+          } > out/provenance.txt
+          (
+            cd out
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$executable" describe.json build-info.txt provenance.txt synthetic-claim.json negative-controls.txt > SHA256SUMS
+              sha256sum -c SHA256SUMS
+            else
+              shasum -a 256 "$executable" describe.json build-info.txt provenance.txt synthetic-claim.json negative-controls.txt > SHA256SUMS
+              shasum -a 256 -c SHA256SUMS
+            fi
+          )
+          echo "NATIVE_NODECTL_PRODUCT_PASS:$TARGET"
+
+      - name: Retain native executable and inspectable evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-nodectl-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tools/rdte-nodectl/out/
+          if-no-files-found: error
+          retention-days: 7
