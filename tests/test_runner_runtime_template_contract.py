@@ -54,7 +54,15 @@ class RunnerRuntimeTemplateContractTests(unittest.TestCase):
     def test_public_catalog_excludes_private_coordinates(self):
         text = CATALOG.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+-private", text, re.I))
-        self.assertIsNone(re.search(r"\\b(?:192\\.168\\.|10\\.\\d+\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.)\\d+\\.\\d+\\b", text))
+        self.assertIsNone(re.search(r"\b(?:192\.168\.|10\.\d+\.|172\.(?:1[6-9]|2\d|3[01])\.)\d+\.\d+\b", text))
+        # Control the detector itself with computed, fictional RFC1918 addresses.
+        private_lan = re.compile(r"\\b(?:192\\.168\\.|10\\.\\d+\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.)\\d+\\.\\d+\\b")
+        for parts in (("192", "168", "254", "254"),
+                      ("10", "254", "254", "254"),
+                      ("172", "31", "254", "254")):
+            with self.subTest(prefix=parts[0]):
+                self.assertIsNotNone(private_lan.search(".".join(parts)))
+        self.assertIsNone(private_lan.search(".".join(("203", "0", "113", "10"))))
         self.assertNotIn("owner-private-repository", text)
 
     def test_policy_requires_real_evidence_before_placement(self):
