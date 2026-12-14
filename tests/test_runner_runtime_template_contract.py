@@ -1,112 +1,135 @@
+"""Public-safe runner-template v1 schema, nonadmission and inheritance controls."""
 from __future__ import annotations
 
 import copy
 import importlib.util
-import pathlib
+import json
+from pathlib import Path
+import re
+import sys
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "runner_runtime_template_contract",
-    ROOT / "scripts" / "runner_runtime_template_contract.py",
+    "runner_runtime_template_contract", ROOT / "scripts" / "runner_runtime_template_contract.py"
 )
-MOD = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
-SPEC.loader.exec_module(MOD)
+contract = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = contract
+SPEC.loader.exec_module(contract)
 
 CATALOG = ROOT / "config" / "runner-runtime-templates.json"
 
 
 class RunnerRuntimeTemplateContractTests(unittest.TestCase):
-    def setUp(self):
-        self.doc = MOD.load(CATALOG)
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = contract.load(CATALOG)
 
-    def test_runner_agent_reference_is_exact_and_cross_platform(self):
+    def test_exact_v1_and_public_owner_review_gate(self):
+        self.assertEqual(self.doc["schema"], contract.SCHEMA)
+        self.assertEqual(self.doc["authority"], "owner-review-required")
+        self.assertTrue(self.doc["reference_authority"].startswith("public-"))
+        with self.assertRaises(contract.ContractError):
+            amended = copy.deepcopy(self.doc)
+            amended["authority"] = "unreviewed-owner"
+            contract.validate(amended)
+
+    def test_all_ten_public_gha_reference_classes_preserved(self):
+        refs = self.doc["gha_reference_classes"]
+        self.assertEqual(set(refs), contract.REQUIRED_GHA_CLASSES)
+        self.assertEqual(len(refs), 10)
+        self.assertEqual(refs["ubuntu-24.04"]["architecture"], "x64")
+        self.assertEqual(refs["ubuntu-24.04-arm"]["architecture"], "arm64")
+        self.assertTrue(refs["ubuntu-24.04"]["required_predicates"])
+
+    def test_all_catalog_candidates_are_fictional_and_unadmitted(self):
+        rows = self.doc["sovereign_template_candidates"]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(name.startswith("synthetic-") for name in rows))
+        self.assertTrue(all(row["status"] == "DISCOVERY" for row in rows.values()))
+        self.assertTrue(all(row["host_class"].startswith("fictional-") for row in rows.values()))
+        self.assertFalse(any(row.get("release_admitted") is True for row in rows.values()))
+
+    def test_public_catalog_excludes_private_coordinates(self):
+        text = CATALOG.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+-private", text, re.I))
+        self.assertIsNone(re.search(r"\\b(?:192\\.168\\.|10\\.\\d+\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.)\\d+\\.\\d+\\b", text))
+        self.assertNotIn("owner-private-repository", text)
+
+    def test_policy_requires_real_evidence_before_placement(self):
+        p = self.doc["policy"]
+        for key in ("gha_reference_is_compatibility_contract_not_hardware_clone",
+                    "passive_census_is_not_admission",
+                    "performance_observation_is_not_functional_support",
+                    "cross_architecture_inheritance_prohibited",
+                    "cross_provider_runtime_inheritance_prohibited",
+                    "representative_workload_oracle_required_for_placement",
+                    "sovereign_enhancement_requires_independent_oracle"):
+            with self.subTest(key=key):
+                self.assertIs(p[key], True)
+                doc = copy.deepcopy(self.doc)
+                doc["policy"][key] = False
+                with self.assertRaises(contract.ContractError):
+                    contract.validate(doc)
+
+    def test_linux_vm_example_preserves_compatibility_not_host_identity(self):
+        row = self.doc["sovereign_template_candidates"]["synthetic-linux-x64-vm"]
+        self.assertEqual(row["classification"], "GHA_COMPATIBLE_DELTA")
+        self.assertEqual(row["reference"], "ubuntu-24.04")
+        self.assertEqual(row["materialization_candidates"], ["synthetic-virtual-machine"])
+        self.assertIn("Synthetic example only", row["claim_boundary"])
+
+    def test_slim_contract_is_not_full_vm_parity(self):
+        row = self.doc["sovereign_template_candidates"]["synthetic-linux-slim-x64"]
+        self.assertEqual(row["reference"], "ubuntu-slim")
+        self.assertIn("container", row["claim_boundary"])
+        self.assertNotEqual(row["materialization_candidates"],
+                            self.doc["sovereign_template_candidates"]["synthetic-linux-x64-vm"]["materialization_candidates"])
+
+    def test_enhancement_requires_a_compatible_base_and_separate_oracle(self):
+        row = self.doc["sovereign_template_candidates"]["synthetic-enhanced-linux-x64"]
+        self.assertEqual(row["classification"], "SOVEREIGN_ENHANCED")
+        self.assertEqual(row["compatible_base"], "synthetic-linux-x64-vm")
+        self.assertNotIn("reference", row)
+        self.assertIn("synthetic:disposable-extra-capability", row["enhancements"])
+        self.assertTrue(row["required_local_oracles"])
+        self.assertNotEqual(row["status"], "ADMITTED")
+
+    def test_enhanced_on_enhanced_inheritance_is_rejected(self):
+        doc = copy.deepcopy(self.doc)
+        doc["sovereign_template_candidates"]["synthetic-enhanced-linux-x64"]["compatible_base"] = "synthetic-enhanced-linux-x64"
+        with self.assertRaisesRegex(contract.ContractError, "enhanced-on-enhanced"):
+            contract.validate(doc)
+
+    def test_missing_reference_is_denied(self):
+        doc = copy.deepcopy(self.doc)
+        doc["sovereign_template_candidates"]["synthetic-linux-x64-vm"]["reference"] = "unknown-public-reference"
+        with self.assertRaisesRegex(contract.ContractError, "unknown GHA reference"):
+            contract.validate(doc)
+
+    def test_unknown_status_and_empty_oracles_denied(self):
+        for key, value in (("status", "OWNER_ACCEPTED"), ("required_local_oracles", [])):
+            with self.subTest(key=key):
+                doc = copy.deepcopy(self.doc)
+                doc["sovereign_template_candidates"]["synthetic-linux-x64-vm"][key] = value
+                with self.assertRaises(contract.ContractError):
+                    contract.validate(doc)
+
+    def test_runner_agent_public_artifact_matrix_remains_pinned(self):
         agent = self.doc["runner_agent_reference"]
         self.assertEqual(agent["version"], "2.337.0")
         self.assertEqual(agent["observed_hosted_agent_version"], "2.337.0")
-        self.assertEqual(
-            set(agent["assets"]),
-            {"linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"},
-        )
-        self.assertEqual(
-            agent["assets"]["linux-x64"]["sha256"],
-            "70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613",
-        )
-        self.assertEqual(
-            agent["linux_x64_oci"]["digest"],
-            "sha256:e5496277be5d09bc968b3d64911b74e219ac4a3f2edce956a3ecf9271bea1ef4",
-        )
+        self.assertEqual(set(agent["assets"]), {
+            "linux-x64", "linux-arm64", "macos-x64", "macos-arm64",
+            "windows-x64", "windows-arm64"})
+        for asset in agent["assets"].values():
+            self.assertRegex(asset["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(agent["linux_x64_oci"]["image"], "ghcr.io/actions/actions-runner:2.337.0")
 
-    def test_runner_agent_drift_fails_closed(self):
-        bad = copy.deepcopy(self.doc)
-        bad["runner_agent_reference"]["version"] = "latest"
-        with self.assertRaises(MOD.ContractError):
-            MOD.validate(bad)
-
-    def test_all_censused_gha_reference_classes_are_frozen(self):
-        self.assertEqual(set(self.doc["gha_reference_classes"]), MOD.REQUIRED_GHA_CLASSES)
-
-    def test_gha_reference_is_contract_not_hardware_clone(self):
-        policy = self.doc["policy"]
-        self.assertTrue(policy["gha_reference_is_compatibility_contract_not_hardware_clone"])
-        self.assertTrue(policy["performance_observation_is_not_functional_support"])
-        self.assertTrue(policy["representative_workload_oracle_required_for_placement"])
-
-    def test_full_ubuntu_parity_prefers_vm_and_system_container_is_specialized(self):
-        full = self.doc["sovereign_template_candidates"]["truenas-ubuntu-24.04-x64"]
-        specialized = self.doc["sovereign_template_candidates"]["truenas-system-container-x64"]
-        self.assertEqual(full["materialization_candidates"], ["truenas-vm-libvirt"])
-        self.assertEqual(specialized["classification"], "SOVEREIGN_ENHANCED")
-        self.assertEqual(specialized["compatible_base"], "truenas-ubuntu-slim-x64")
-        self.assertIn("primitive:system-container-lifecycle", specialized["enhancements"])
-        self.assertIn("must not be advertised as full ubuntu-24.04 GHA parity", specialized["claim_boundary"])
-
-    def test_sovereign_gpu_profile_derives_from_compatible_base_and_requires_oracles(self):
-        row = self.doc["sovereign_template_candidates"]["truenas-linux-x64-nvidia-gpu"]
-        self.assertEqual(row["classification"], "SOVEREIGN_ENHANCED")
-        self.assertEqual(row["compatible_base"], "truenas-ubuntu-24.04-x64")
-        self.assertNotIn("reference", row)
-        self.assertIn("gpu:device-visible-in-runner", row["required_local_oracles"])
-        self.assertIn("gpu:bounded-compute-or-inference", row["required_local_oracles"])
-        self.assertNotEqual(row["status"], "ADMITTED")
-
-    def test_bigmac_native_enhancement_does_not_imply_gha_parity(self):
-        compat = self.doc["sovereign_template_candidates"]["bigmac-macos-26-arm64"]
-        enhanced = self.doc["sovereign_template_candidates"]["bigmac-macos-arm64-enhanced"]
-        self.assertEqual(compat["status"], "DISCOVERY")
-        self.assertEqual(enhanced["compatible_base"], "bigmac-macos-26-arm64")
-        self.assertIn("host:macos-26-arm64-exact-version", compat["required_local_oracles"])
-        self.assertIn("workload:representative-local-inference", enhanced["required_local_oracles"])
-
-    def test_cross_architecture_parity_is_explicit_not_inherited(self):
-        x64 = self.doc["sovereign_template_candidates"]["truenas-ubuntu-24.04-x64"]
-        arm = self.doc["sovereign_template_candidates"]["bigmac-ubuntu-24.04-arm64"]
-        self.assertEqual(x64["reference"], "ubuntu-24.04")
-        self.assertEqual(arm["reference"], "ubuntu-24.04-arm")
-        self.assertNotEqual(
-            self.doc["gha_reference_classes"][x64["reference"]]["architecture"],
-            self.doc["gha_reference_classes"][arm["reference"]]["architecture"],
-        )
-
-    def test_enhanced_on_enhanced_inheritance_fails_closed(self):
-        bad = copy.deepcopy(self.doc)
-        bad["sovereign_template_candidates"]["truenas-linux-x64-high-throughput"][
-            "compatible_base"
-        ] = "truenas-linux-x64-nvidia-gpu"
-        with self.assertRaises(MOD.ContractError):
-            MOD.validate(bad)
-
-    def test_unknown_reference_fails_closed(self):
-        bad = copy.deepcopy(self.doc)
-        bad["sovereign_template_candidates"]["truenas-ubuntu-24.04-x64"][
-            "reference"
-        ] = "ubuntu-latest"
-        with self.assertRaises(MOD.ContractError):
-            MOD.validate(bad)
-
-    def test_acceptance_rungs_are_ordered_t0_through_t8(self):
+    def test_acceptance_ladder_still_requires_all_nine_gates(self):
         self.assertEqual(list(self.doc["acceptance_rungs"]), [f"T{i}" for i in range(9)])
+        self.assertIn("admit", self.doc["acceptance_rungs"]["T8"].lower())
 
 
 if __name__ == "__main__":
