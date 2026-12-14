@@ -340,6 +340,9 @@ func TestPlanParseRejectsDuplicateAndNoncanonicalFields(t *testing.T) {
   {"conflicting no retry", strings.Replace(base, `"no_retry":true`, `"no_retry":false,"no_retry":true`,1), "duplicate JSON plan key"},
   {"encoded duplicate key", strings.Replace(base, `"public_repo":`, `"\u0070ublic_repo":"ExampleOrg/not-this-public-repo","public_repo":`,1), "duplicate JSON plan key"},
   {"case alias", strings.Replace(base, `"head_sha":`, `"HEAD_SHA":`,1), "noncanonical JSON plan key"},
+  {"unicode simple-fold alias", strings.Replace(base, `"state":"CLAIMED"`, `"ſtate":"CLAIMED"`,1), "noncanonical JSON plan key"},
+  {"unicode simple-fold duplicate", strings.Replace(base, `"state":"CLAIMED"`, `"state":"UNTRUSTED","ſtate":"CLAIMED"`,1), "noncanonical JSON plan key"},
+  {"escaped Unicode simple-fold alias", strings.Replace(base, `"source_issue":43`, `"\u017Fource_issue":43`,1), "noncanonical JSON plan key"},
   {"unknown input", strings.Replace(base, `"schema":`, `"unknown_plan_property":true,"schema":`,1), "unknown field"},
   {"wrong top-level type", `[]`, "plan must be a JSON object"},
   {"excessive size", strings.Repeat(" ",32769)+base, "plan exceeds maximum size"},
@@ -349,6 +352,40 @@ func TestPlanParseRejectsDuplicateAndNoncanonicalFields(t *testing.T) {
    if tc.raw==base {t.Fatal("synthetic negative fixture not distinct from baseline")}
    _,err:=parsePlan(strings.NewReader(tc.raw))
    if err==nil||!strings.Contains(err.Error(),tc.want) {t.Fatalf("expected bounded %q refusal; got: %v",tc.want,err)}
+  })
+ }
+}
+
+
+func TestPlanParseRejectsUnicodeFoldAcrossWireKeys(t *testing.T) {
+ // Regression matrix across every current ASCII wire field containing 's'.
+ // Go's encoding/json folds U+017F LONG S to ASCII s in struct field lookup.
+ // Both a single alias and a conflicting alias preceding the original key
+ // must fail at the top-level canonical key scanner, before typed decode.
+ raw, err := json.Marshal(testPlan())
+ if err != nil { t.Fatal(err) }
+ base := string(raw)
+ keys := []string{
+  "schema", "state", "request_issue", "source_issue", "base_branch",
+  "manifest_path", "manifest_blob", "max_heavyweight_guests", "consumer_capsules",
+ }
+ for _, key := range keys {
+  marker := `"` + key + `":`
+  alias := `"` + strings.Replace(key, "s", "ſ", 1) + `":`
+  if marker == alias || !strings.Contains(base, marker) {
+   t.Fatalf("invalid synthetic alias fixture for %s", key)
+  }
+  t.Run(key, func(t *testing.T) {
+   variants := []string{
+    strings.Replace(base, marker, alias, 1),
+    strings.Replace(base, marker, alias + "null," + marker, 1),
+   }
+   for i, candidate := range variants {
+    _, err := parsePlan(strings.NewReader(candidate))
+    if err == nil || !strings.Contains(err.Error(), "noncanonical JSON plan key") {
+     t.Fatalf("unicode key alias variant %d for %s was not refused: %v", i, key, err)
+    }
+   }
   })
  }
 }
