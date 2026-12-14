@@ -56,7 +56,7 @@ class RunnerRuntimeTemplateContractTests(unittest.TestCase):
         self.assertIsNone(re.search(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+-private", text, re.I))
         self.assertIsNone(re.search(r"\b(?:192\.168\.|10\.\d+\.|172\.(?:1[6-9]|2\d|3[01])\.)\d+\.\d+\b", text))
         # Control the detector itself with computed, fictional RFC1918 addresses.
-        private_lan = re.compile(r"\\b(?:192\\.168\\.|10\\.\\d+\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.)\\d+\\.\\d+\\b")
+        private_lan = re.compile(r"\b(?:192\.168\.|10\.\d+\.|172\.(?:1[6-9]|2\d|3[01])\.)\d+\.\d+\b")
         for parts in (("192", "168", "254", "254"),
                       ("10", "254", "254", "254"),
                       ("172", "31", "254", "254")):
