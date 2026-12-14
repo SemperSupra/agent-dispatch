@@ -47,6 +47,51 @@ class PublicMetadataPreflightTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
                 m.verify("Public title", value)
 
+    def test_denies_multiply_encoded_and_invisible_locator(self):
+        private = "ExampleOrg/fictional" + "-private"
+        deeply_encoded = private
+        for _ in range(4):
+            deeply_encoded = deeply_encoded.replace("%", "%25").replace("/", "%2F")
+        for variant in (
+            deeply_encoded,
+            "ExampleOrg/fictional-" + "\u200e" + "private",
+            "ExampleOrg/fictional-" + "\u2063" + "private",
+            "ExampleOrg/fictional-pri" + "\ufe0f" + "vate",
+            "ExampleOrg/fictional" + "\u00ad" + "-private",
+        ):
+            with self.subTest(case=variant.encode("ascii", "backslashreplace")):
+                with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+                    m.verify("Public title", variant)
+
+    def test_denies_nonformat_invisible_marks_and_diagonal_slash(self):
+        # Fictional coordinates only. These marks can be invisible in rendered
+        # metadata but are not covered by the Unicode Cf category.
+        for mark in ("\u034f", "\u180b", "\u180d", "\u115f", "\u1160",
+                     "\u3164", "\u2800"):
+            with self.subTest(mark=ascii(mark)):
+                hidden = "ExampleOrg/fictional-pri" + mark + "vate"
+                with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+                    m.verify("Synthetic title", hidden)
+        diagonal = "ExampleOrg\u2571fictional" + "-private"
+        with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+            m.verify("Synthetic title", diagonal)
+
+    def test_denies_excessive_nested_encoding_without_echo(self):
+        original = "ExampleOrg/fictional" + "-private"
+        for _ in range(12):
+            original = original.replace("%", "%25").replace("/", "%2F")
+        with self.assertRaisesRegex(m.MetadataDenied, "excessive-nesting"):
+            m.verify("Public title", original)
+
+    def test_allows_multilingual_plain_metadata(self):
+        for content in (
+            "Öffentliche Dokumentation für Berlin",
+            "เอกสารสาธารณะสำหรับระบบทดสอบ",
+            "A public 👩\u200d💻 documentation-only change",
+        ):
+            with self.subTest(text=content):
+                self.assertEqual(m.verify("A normal title", content)["verdict"], "ALLOW")
+
     def test_denies_key_header_without_echo(self):
         with self.assertRaisesRegex(m.MetadataDenied, "title-private-key-header"):
             m.verify("-----BEGIN " + "OPENSSH PRIVATE KEY-----", "")
