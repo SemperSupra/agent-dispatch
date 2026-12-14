@@ -63,6 +63,19 @@ class PublicMetadataPreflightTests(unittest.TestCase):
                 with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
                     m.verify("Public title", variant)
 
+    def test_denies_nonformat_invisible_marks_and_diagonal_slash(self):
+        # Fictional coordinates only. These marks can be invisible in rendered
+        # metadata but are not covered by the Unicode Cf category.
+        for mark in ("\u034f", "\u180b", "\u180d", "\u115f", "\u1160",
+                     "\u3164", "\u2800"):
+            with self.subTest(mark=ascii(mark)):
+                hidden = "ExampleOrg/fictional-pri" + mark + "vate"
+                with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+                    m.verify("Synthetic title", hidden)
+        diagonal = "ExampleOrg\u2571fictional" + "-private"
+        with self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+            m.verify("Synthetic title", diagonal)
+
     def test_denies_excessive_nested_encoding_without_echo(self):
         original = "ExampleOrg/fictional" + "-private"
         for _ in range(12):
