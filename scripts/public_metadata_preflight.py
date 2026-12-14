@@ -25,8 +25,11 @@ _PRIVATE_LOCATOR = re.compile(
     re.IGNORECASE,
 )
 _KEY_HEADER = re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |)PRIVATE KEY-----", re.I)
+# Selected default-ignorable or visually blank *non-Cf* codepoints.
+# Compare-only removal: the published text is never rewritten.
+NONFORMAT_INVISIBLE = frozenset("\u034f\u180b\u180c\u180d\u115f\u1160\u3164\u2800")
 SEPARATOR_CONFUSABLES = str.maketrans({
-    "\u2215": "/", "\u2044": "/", "\u29f8": "/",
+    "\u2215": "/", "\u2044": "/", "\u29f8": "/", "\u2571": "/",
     "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2212": "-",
 })
 
@@ -46,6 +49,7 @@ def canonical(text: str) -> str:
         # repository coordinate. Canonicalize only for comparison, never rewrite
         # the user's intended publication text.
         value = "".join(c for c in value if unicodedata.category(c) != "Cf"
+                        and c not in NONFORMAT_INVISIBLE
                         and not ("\ufe00" <= c <= "\ufe0f")
                         and not ("\U000e0100" <= c <= "\U000e01ef"))
         value = value.translate(SEPARATOR_CONFUSABLES).replace("\\", "/")
