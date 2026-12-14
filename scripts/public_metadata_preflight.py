@@ -25,7 +25,6 @@ _PRIVATE_LOCATOR = re.compile(
     re.IGNORECASE,
 )
 _KEY_HEADER = re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |)PRIVATE KEY-----", re.I)
-INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"), None)
 SEPARATOR_CONFUSABLES = str.maketrans({
     "\u2215": "/", "\u2044": "/", "\u29f8": "/",
     "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2212": "-",
@@ -40,15 +39,23 @@ def canonical(text: str) -> str:
     if not isinstance(text, str) or len(text) > 160_000:
         raise MetadataDenied("invalid-or-unbounded-text")
     value = text
-    for _ in range(3):
+    for _ in range(8):
         previous = value
         value = unicodedata.normalize("NFKC", html.unescape(unquote(value)))
-        value = value.translate(INVISIBLE).translate(SEPARATOR_CONFUSABLES).replace("\\", "/")
+        # Format marks and variation selectors can obscure a visually ordinary
+        # repository coordinate. Canonicalize only for comparison, never rewrite
+        # the user's intended publication text.
+        value = "".join(c for c in value if unicodedata.category(c) != "Cf"
+                        and not ("\ufe00" <= c <= "\ufe0f")
+                        and not ("\U000e0100" <= c <= "\U000e01ef"))
+        value = value.translate(SEPARATOR_CONFUSABLES).replace("\\", "/")
         if len(value) > 320_000:
             raise MetadataDenied("excessive-expansion")
         if value == previous:
-            break
-    return value
+            return value
+    # Deeply nested encodings are unknown, not safe merely because the
+    # normalization iteration bound was reached.
+    raise MetadataDenied("excessive-nesting")
 
 
 def verify(title: str, body: str) -> dict[str, object]:
