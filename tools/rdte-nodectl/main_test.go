@@ -342,7 +342,7 @@ func TestPlanParseRejectsDuplicateAndNoncanonicalFields(t *testing.T) {
   {"case alias", strings.Replace(base, `"head_sha":`, `"HEAD_SHA":`,1), "noncanonical JSON plan key"},
   {"unicode simple-fold alias", strings.Replace(base, `"state":"CLAIMED"`, `"ſtate":"CLAIMED"`,1), "noncanonical JSON plan key"},
   {"unicode simple-fold duplicate", strings.Replace(base, `"state":"CLAIMED"`, `"state":"UNTRUSTED","ſtate":"CLAIMED"`,1), "noncanonical JSON plan key"},
-  {"escaped Unicode simple-fold alias", strings.Replace(base, `"source_issue":43`, `"\\u017Fource_issue":43`,1), "noncanonical JSON plan key"},
+  {"escaped Unicode simple-fold alias", strings.Replace(base, `"source_issue":43`, `"\u017Fource_issue":43`,1), "noncanonical JSON plan key"},
   {"unknown input", strings.Replace(base, `"schema":`, `"unknown_plan_property":true,"schema":`,1), "unknown field"},
   {"wrong top-level type", `[]`, "plan must be a JSON object"},
   {"excessive size", strings.Repeat(" ",32769)+base, "plan exceeds maximum size"},
