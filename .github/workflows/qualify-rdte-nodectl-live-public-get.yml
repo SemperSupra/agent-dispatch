@@ -108,7 +108,7 @@ jobs:
           sed 's/0201c178cb34d6ea8902bbac548dc95d3919b648/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
             out/public-historical-plan.json > out/wrong-source-plan.json
           sed 's/"attempt":1/"attempt":2/' out/public-historical-plan.json > out/replayed-attempt-plan.json
-          sed 's/SemperSupra\\/agent-dispatch/ExampleOrg\\/not-this-public-repo/' out/public-historical-plan.json > out/wrong-repository-plan.json
+          sed 's|SemperSupra/agent-dispatch|ExampleOrg/not-this-public-repo|' out/public-historical-plan.json > out/wrong-repository-plan.json
           sed 's/qualify-truenas-owner-stock-t5-r2-one-shot/qualify-truenas-owner-stock-t5-r3-one-shot/' \
             out/public-historical-plan.json > out/wrong-workflow-plan.json
           : > out/negative-controls.txt
@@ -120,7 +120,7 @@ jobs:
               echo "LIVE_PUBLIC_READBACK_NEGATIVE_FAILED:$label (exit=$rc)" >&2
               exit 1
             fi
-            printf '%s=PASS\\n' "$label" >> out/negative-controls.txt
+            printf '%s=PASS\n' "$label" >> out/negative-controls.txt
           }
           assert_denied source_drift "native run identity mismatch" status --plan out/wrong-source-plan.json --run-id 48793815879
           assert_denied foreign_run "native run identity mismatch" status --plan out/public-historical-plan.json --run-id 49249058731
