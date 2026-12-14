@@ -12,15 +12,19 @@ HEADER=b'P6\n128 96\n255\n'
 BG=(16,24,32)
 FG=(216,80,55)
 
+def require(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
 def sha(b): return hashlib.sha256(b).hexdigest()
 def edge(a,b,p): return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])
 def pixel_matches(observed,expected): return all(abs(int(x)-y)<=1 for x,y in zip(observed,expected))
 def verify_image(data):
-    assert data.startswith(HEADER), 'PPM header invalid'
+    require(data.startswith(HEADER), 'PPM header invalid')
     body=data[len(HEADER):]
-    assert len(body)==W*H*3, 'PPM dimensions invalid'
+    require(len(body)==W*H*3, 'PPM dimensions invalid')
     A,B,C=(36,164),(128,24),(224,160)
-    assert edge(A,B,C)>0
+    require(edge(A,B,C)>0, 'geometry orientation invalid')
     inside=outside=0
     for y in range(H):
         for x in range(W):
@@ -28,12 +32,12 @@ def verify_image(data):
             margin=min(edge(A,B,p),edge(B,C,p),edge(C,A,p))
             rgb=body[3*(y*W+x):3*(y*W+x)+3]
             if margin>=400:
-                assert pixel_matches(rgb,FG),(x,y,'interior mismatch')
+                require(pixel_matches(rgb,FG), (x,y,'interior mismatch'))
                 inside+=1
             elif margin<=-400:
-                assert pixel_matches(rgb,BG),(x,y,'background mismatch')
+                require(pixel_matches(rgb,BG), (x,y,'background mismatch'))
                 outside+=1
-    assert inside>1500 and outside>5000,(inside,outside)
+    require(inside>1500 and outside>5000, (inside,outside))
     return {'strict_interior_pixels':inside,'strict_background_pixels':outside,
             'edge_margin_units':400,'ppm_sha256':sha(data)}
 
@@ -45,7 +49,7 @@ def refused(data):
 def chunk(tag,body):
     return struct.pack('>I',len(body))+tag+body+struct.pack('>I',zlib.crc32(tag+body)&0xffffffff)
 def encode_png(ppm):
-    assert ppm.startswith(HEADER)
+    require(ppm.startswith(HEADER) and len(ppm)==len(HEADER)+W*H*3, 'PNG input invalid')
     rgb=ppm[len(HEADER):]
     scan=b''.join(b'\0'+rgb[y*W*3:(y+1)*W*3] for y in range(H))
     return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))+
@@ -55,7 +59,7 @@ def main(root):
     root=Path(root)
     image=(root/'triangle-mesa.ppm').read_bytes()
     renderer=(root/'renderer.txt').read_text(encoding='utf-8').splitlines()
-    assert renderer and ('llvmpipe' in renderer[0].lower() or 'softpipe' in renderer[0].lower())
+    require(renderer and ('llvmpipe' in renderer[0].lower() or 'softpipe' in renderer[0].lower()), 'software renderer required')
     geometry=verify_image(image)
     wrong_core=bytearray(image);center=len(HEADER)+3*(40*W+64);wrong_core[center:center+3]=b'\0\0\0'
     wrong_bg=bytearray(image);wrong_bg[len(HEADER):len(HEADER)+3]=b'\xff\xff\xff'
@@ -76,7 +80,7 @@ def main(root):
              'pass':all(negatives.values())}
     (root/'independent-verdict.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
     print(json.dumps(receipt,sort_keys=True))
-    assert receipt['pass']
+    require(receipt['pass'], 'independent verdict denied')
 if __name__=='__main__':
     if len(sys.argv)!=2: sys.exit('usage: verify_mesa.py artifact_dir')
     main(sys.argv[1])
