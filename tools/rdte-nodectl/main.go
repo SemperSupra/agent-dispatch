@@ -4,6 +4,7 @@
 package main
 
 import (
+ "bytes"
  "context"
  "encoding/json"
  "errors"
@@ -143,11 +144,37 @@ func decimalHeader(headers http.Header, name string) string {
 
 func parsePlan(r io.Reader) (Plan,error) {
  var p Plan
- d:=json.NewDecoder(io.LimitReader(r,32769))
- d.DisallowUnknownFields()
- if err:=d.Decode(&p);err!=nil{return p,err}
- var next any
- if err:=d.Decode(&next);err!=io.EOF{return p,errors.New("trailing or excessive plan bytes")}
+ // The public plan is small. Retain its exact bytes so independent actors
+ // cannot disagree about ambiguous duplicate JSON field precedence.
+ raw,err:=io.ReadAll(io.LimitReader(r,32769))
+ if err!=nil{return p,err}
+ if len(raw)>32768{return p,errors.New("plan exceeds maximum size")}
+ fields:=json.NewDecoder(bytes.NewReader(raw))
+ opening,err:=fields.Token()
+ if err!=nil{return p,err}
+ if opening!=json.Delim('{'){return p,errors.New("plan must be a JSON object")}
+ seen:=make(map[string]bool)
+ for fields.More(){
+  tok,err:=fields.Token()
+  if err!=nil{return p,err}
+  key,ok:=tok.(string)
+  if !ok{return p,errors.New("invalid JSON plan key")}
+  // All defined wire fields are lowercase ASCII. Do not silently interpret
+  // differently cased aliases or last-wins duplicate values as authority.
+  if key!=strings.ToLower(key){return p,errors.New("noncanonical JSON plan key")}
+  if seen[key]{return p,errors.New("duplicate JSON plan key")}
+  seen[key]=true
+  var value json.RawMessage
+  if err:=fields.Decode(&value);err!=nil{return p,err}
+ }
+ closing,err:=fields.Token()
+ if err!=nil{return p,err}
+ if closing!=json.Delim('}'){return p,errors.New("unterminated JSON plan object")}
+ var extra any
+ if err:=fields.Decode(&extra);err!=io.EOF{return p,errors.New("trailing or excessive plan bytes")}
+ decoded:=json.NewDecoder(bytes.NewReader(raw))
+ decoded.DisallowUnknownFields()
+ if err:=decoded.Decode(&p);err!=nil{return p,err}
  return p,validatePlan(p)
 }
 func loadPlan(file string)(Plan,error){
