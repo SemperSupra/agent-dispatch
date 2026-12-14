@@ -26,6 +26,10 @@ _PRIVATE_LOCATOR = re.compile(
 )
 _KEY_HEADER = re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |)PRIVATE KEY-----", re.I)
 INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"), None)
+SEPARATOR_CONFUSABLES = str.maketrans({
+    "\u2215": "/", "\u2044": "/", "\u29f8": "/",
+    "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2212": "-",
+})
 
 
 class MetadataDenied(ValueError):
@@ -39,7 +43,7 @@ def canonical(text: str) -> str:
     for _ in range(3):
         previous = value
         value = unicodedata.normalize("NFKC", html.unescape(unquote(value)))
-        value = value.translate(INVISIBLE).replace("\\", "/")
+        value = value.translate(INVISIBLE).translate(SEPARATOR_CONFUSABLES).replace("\\", "/")
         if len(value) > 320_000:
             raise MetadataDenied("excessive-expansion")
         if value == previous:
