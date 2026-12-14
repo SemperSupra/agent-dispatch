@@ -355,3 +355,37 @@ func TestPlanParseRejectsDuplicateAndNoncanonicalFields(t *testing.T) {
   })
  }
 }
+
+
+func TestPlanParseRejectsUnicodeFoldAcrossWireKeys(t *testing.T) {
+ // Regression matrix across every current ASCII wire field containing 's'.
+ // Go's encoding/json folds U+017F LONG S to ASCII s in struct field lookup.
+ // Both a single alias and a conflicting alias preceding the original key
+ // must fail at the top-level canonical key scanner, before typed decode.
+ raw, err := json.Marshal(testPlan())
+ if err != nil { t.Fatal(err) }
+ base := string(raw)
+ keys := []string{
+  "schema", "state", "request_issue", "source_issue", "base_branch",
+  "manifest_path", "manifest_blob", "max_heavyweight_guests", "consumer_capsules",
+ }
+ for _, key := range keys {
+  marker := `"` + key + `":`
+  alias := `"` + strings.Replace(key, "s", "ſ", 1) + `":`
+  if marker == alias || !strings.Contains(base, marker) {
+   t.Fatalf("invalid synthetic alias fixture for %s", key)
+  }
+  t.Run(key, func(t *testing.T) {
+   variants := []string{
+    strings.Replace(base, marker, alias, 1),
+    strings.Replace(base, marker, alias + "null," + marker, 1),
+   }
+   for i, candidate := range variants {
+    _, err := parsePlan(strings.NewReader(candidate))
+    if err == nil || !strings.Contains(err.Error(), "noncanonical JSON plan key") {
+     t.Fatalf("unicode key alias variant %d for %s was not refused: %v", i, key, err)
+    }
+   }
+  })
+ }
+}
