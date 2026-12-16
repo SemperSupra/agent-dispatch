@@ -181,34 +181,42 @@ func TestProviderDriftDoesNotCreateClaim(t *testing.T) {
 }
 
 func TestCompetingRunsRequireAtomicCreate(t *testing.T) {
-	f := &fixture{}
-	api := f.api(t)
-	env := environment()
-	second := maps.Clone(env)
-	second["GITHUB_RUN_ID"] = "101"
-	results := make(chan error, 2)
-	for _, scope := range []map[string]string{env, second} {
-		go func() {
-			_, err := reserve(api, envReader(scope), "canary", testSource)
-			results <- err
-		}()
-	}
-	first, other := <-results, <-results
-	if (first == nil) == (other == nil) || len(f.created) != 1 || f.posts != 2 {
-		t.Fatalf("atomic native create did not select one winner: %v %v", first, other)
+	for _, mode := range []string{"canary", "guest"} {
+		t.Run(mode, func(t *testing.T) {
+			f := &fixture{}
+			api := f.api(t)
+			env := stageEnvironment(mode)
+			second := maps.Clone(env)
+			second["GITHUB_RUN_ID"] = "101"
+			results := make(chan error, 2)
+			for _, scope := range []map[string]string{env, second} {
+				go func() {
+					_, err := reserve(api, envReader(scope), mode, testSource)
+					results <- err
+				}()
+			}
+			first, other := <-results, <-results
+			if (first == nil) == (other == nil) || len(f.created) != 1 || !f.created[claimPrefix+testSource+"-"+mode] || f.posts != 2 {
+				t.Fatalf("atomic native create did not select one winner: %v %v", first, other)
+			}
+		})
 	}
 }
 
 func TestAmbiguousAcknowledgementAndRedirectNeverRetry(t *testing.T) {
-	for _, fault := range []string{"lost", "bad-ack", "redirect"} {
-		t.Run(fault, func(t *testing.T) {
-			f := &fixture{fault: fault}
-			_, err := reserve(f.api(t), envReader(environment()), "canary", testSource)
-			if err == nil || f.posts != 1 || len(f.created) != 1 {
-				t.Fatalf("ambiguous outcome did not stop after one POST: %v", err)
-			}
-			if fault == "redirect" && !strings.Contains(err.Error(), "GitHub returned 307") {
-				t.Fatalf("the native redirect was followed: %v", err)
+	for _, mode := range []string{"canary", "guest"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, fault := range []string{"lost", "bad-ack", "redirect"} {
+				t.Run(fault, func(t *testing.T) {
+					f := &fixture{fault: fault}
+					_, err := reserve(f.api(t), envReader(stageEnvironment(mode)), mode, testSource)
+					if err == nil || f.posts != 1 || len(f.created) != 1 || !f.created[claimPrefix+testSource+"-"+mode] {
+						t.Fatalf("ambiguous outcome did not stop after one POST: %v", err)
+					}
+					if fault == "redirect" && !strings.Contains(err.Error(), "GitHub returned 307") {
+						t.Fatalf("the native redirect was followed: %v", err)
+					}
+				})
 			}
 		})
 	}
@@ -241,4 +249,12 @@ func TestGuestBinding(t *testing.T) {
 			t.Fatal("bad prior run ID")
 		}
 	}
+}
+
+func stageEnvironment(mode string) map[string]string {
+	env := environment()
+	if mode == "guest" {
+		env["CANARY_RUN_ID"] = "99"
+	}
+	return env
 }
