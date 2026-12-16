@@ -5,10 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Run the lightweight reservation canary
+        description: Reserve one exact stage
         required: true
         type: choice
-        options: [canary]
+        options: [canary, guest]
+      canary_run_id:
+        description: Required successful run for guest mode only
+        required: false
+        type: string
       source_sha:
         description: Reviewed commit behind the protected executor tag
         required: true
@@ -19,11 +23,12 @@ permissions:
 
 jobs:
   reserve:
-    if: inputs.mode == 'canary' && github.repository == 'SemperSupra/agent-dispatch' && github.actor_id == '324390518' && github.ref_type == 'tag' && github.run_attempt == 1 && github.sha == inputs.source_sha && github.workflow_sha == github.sha
+    if: (inputs.mode == 'canary' || inputs.mode == 'guest') && github.repository == 'SemperSupra/agent-dispatch' && github.actor_id == '324390518' && github.ref_type == 'tag' && github.run_attempt == 1 && github.sha == inputs.source_sha && github.workflow_sha == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -41,6 +46,7 @@ jobs:
         shell: bash
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
+          CANARY_RUN_ID: ${{ inputs.canary_run_id }}
           MODE: ${{ inputs.mode }}
           # Bind from the owner-reviewed native ruleset before tagging this
           # executor. Keep policy metadata out of workflow_dispatch inputs.
@@ -57,5 +63,88 @@ jobs:
         with:
           name: truenas-stock-t5-reservation
           path: ${{ runner.temp }}/t5-reservation.json
+          if-no-files-found: error
+          retention-days: 7
+
+  guest:
+    needs: reserve
+    if: inputs.mode == 'guest' && needs.reserve.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 55
+    concurrency:
+      group: agent-dispatch-heavyweight-rdte
+      queue: max
+      cancel-in-progress: false
+    env:
+      HARNESS_SHA: '0201c178cb34d6ea8902bbac548dc95d3919b648'
+      CANARY_RUN_ID: ${{ inputs.canary_run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.HARNESS_SHA }}
+          persist-credentials: false
+      - name: Check stock KVM prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          python3 scripts/truenas_outer_qemu_profile.py --profile stock --check-admission
+      - name: Exercise one synthetic stock T5 lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/t5"
+          timeout --kill-after=60s 42m bash scripts/gha_kvm_truenas_rdte.sh \
+            --qemu-runtime stock --target-version 25.10.7 --rung t5 \
+            --state-dir "$RUNNER_TEMP/t5/vm" --out "$RUNNER_TEMP/t5/raw.json" \
+            >"$RUNNER_TEMP/t5/private.log" 2>&1
+          touch "$RUNNER_TEMP/t5/completed"
+      - name: Independently check retirement and minimize evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          root = pathlib.Path("t5")
+          retired = (not os.path.lexists(root / "vm") and
+                     subprocess.run(["pgrep", "-x", "qemu-system-x86"],
+                                    stdout=subprocess.DEVNULL).returncode == 1)
+          try:
+              raw = json.loads((root / "raw.json").read_text())
+              required = ("vendor_iso_digest", "installer_install_completed",
+                          "installed_middleware_authenticated", "data_pool_created",
+                          "apps_runtime_exercised", "app_lifecycle_exercised")
+              passed = ((root / "completed").is_file() and
+                        raw["target"] == dict(product="truenas", version="25.10.7",
+                                              rung="T5", compute_fixture=None) and
+                        raw["phase"] == "app-lifecycle" and raw["classification"] == "SUPPORTED" and
+                        raw["oracleSatisfied"] is True and raw["outer_runtime_requested"] == "stock" and
+                        all(raw["oracles"][key] is True for key in required))
+          except (OSError, ValueError, KeyError, TypeError):
+              passed = False
+          report = dict(schema="stock-t5-guest/v1", version="25.10.7",
+                        source=os.environ["GITHUB_SHA"], harness=os.environ["HARNESS_SHA"],
+                        run=os.environ["GITHUB_RUN_ID"], canary=os.environ["CANARY_RUN_ID"],
+                        lifecycle_verified=passed, retirement_verified=retired,
+                        product_accepted=False)
+          pathlib.Path("stock-t5.json").write_text(json.dumps(report) + "\n")
+          if not (passed and retired):
+              raise SystemExit("Stock guest evidence incomplete. Reconcile before any retry.")
+          PY
+      - name: Retain only the fixed public report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: truenas-stock-t5-guest
+          path: ${{ runner.temp }}/stock-t5.json
           if-no-files-found: error
           retention-days: 7
