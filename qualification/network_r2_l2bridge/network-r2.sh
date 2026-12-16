@@ -68,7 +68,7 @@ sudo ip -n "$NS_BR" -o link show down0 | grep -q 'master br0'
 
 # Synthetic router is the single DHCP server. 198.18.0.0/15 is reserved for tests.
 sudo ip netns exec "$NS_UP" dnsmasq --no-daemon --log-dhcp \
-  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --port=0 \
+  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --conf-file=/dev/null --host-record=service.test,198.18.41.77 \
   --dhcp-authoritative --dhcp-range=198.18.41.100,198.18.41.120,255.255.255.0,2m \
   --dhcp-option=3,198.18.41.1 --dhcp-option=6,198.18.41.1 \
   --dhcp-leasefile="$TMP/leases" --pid-file="$TMP/dnsmasq.pid" \
@@ -137,6 +137,13 @@ done
 sudo ip -n "$NS_BR" link del br1
 echo "MEMBERSHIP_RECOVERY_PASS"
 
+verify_dns() {
+  sudo ip netns exec "$NS_STA" busybox nslookup service.test. 198.18.41.1 > "$TMP/dns.out"
+  grep -Eq '(^|[[:space:]])198[.]18[.]41[.]77([[:space:]]|$)' "$TMP/dns.out"
+  echo "ISOLATED_DNS_PASS $1"
+}
+verify_dns initial
+
 # Reversible synthetic link fault; failed ping is expected and MUST be observed.
 sudo ip -n "$NS_BR" link set down0 down
 if sudo ip netns exec "$NS_STA" ping -c 1 -W 1 198.18.41.1 >/dev/null 2>&1; then
@@ -148,6 +155,19 @@ sudo ip -n "$NS_BR" link set down0 up
 sleep 1
 sudo ip netns exec "$NS_STA" ping -c 2 -W 2 198.18.41.1 >/dev/null
 echo "RECONNECT_RECOVERY_PASS"
+
+# A retained address can mask failure of the DHCP path after recovery.
+acks=$(sudo grep -c 'DHCPACK(rtr0)' "$TMP/dnsmasq.log")
+sudo ip -n "$NS_STA" -4 addr flush dev sta0
+test -z "$(sudo ip -n "$NS_STA" -4 -o addr show dev sta0)"
+test -z "$(sudo ip -n "$NS_STA" -4 route show default)"
+sudo ip netns exec "$NS_STA" busybox udhcpc -q -n -t 6 -T 1 -i sta0 -s "$UDHCPC_SCRIPT"
+test "$(sudo grep -c 'DHCPACK(rtr0)' "$TMP/dnsmasq.log")" -gt "$acks"
+sudo ip -n "$NS_STA" -4 -o addr show dev sta0 | grep -Eq '198[.]18[.]41[.](10[0-9]|11[0-9]|120)/24'
+sudo ip -n "$NS_STA" -4 route show default | grep -Fq 'default via 198.18.41.1 dev sta0'
+sudo ip netns exec "$NS_STA" ping -c 1 -W 2 198.18.41.1 >/dev/null
+echo "FRESH_DHCP_AFTER_LINK_RECOVERY_PASS"
+verify_dns reacquired
 
 # Only derived, public-safe observations are retained. This is NOT product admission.
 cat > "$OUTPUT" <<'JSON'
@@ -162,6 +182,7 @@ cat > "$OUTPUT" <<'JSON'
   "port_membership_loss_and_recovery_with_carrier": true,
   "link_down_failure_observed": true,
   "link_up_recovery_observed": true,
+  "fresh_dhcp_ack_and_dns_after_recovery": true,
   "ap_ipv4_forwarding_disabled": true,
   "real_wrt_device_tested": false,
   "real_fritz_device_tested": false,
