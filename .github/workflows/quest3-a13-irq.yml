@@ -1,4 +1,4 @@
-name: Quest 3 A13 paired DSP completion and ARM guest interrupt
+name: Quest 3 A14 reset with pending ARM IRQ
 on:
   pull_request:
     paths:
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: a13-build
+          name: a14-build
           path: out/
           retention-days: 14
           if-no-files-found: warn
@@ -82,17 +82,17 @@ jobs:
       - name: Mutate all observation planes and link both guests
         run: |
           set -euo pipefail
-          python3 rdte/quest3/a13/trial.py --offline
+          python3 rdte/quest3/a13/pending.py --offline
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18
-          python3 -O rdte/quest3/a13/trial.py --compile
+          python3 -O rdte/quest3/a13/pending.py --compile
   deliver:
     needs: build
     strategy:
       fail-fast: false
       matrix:
         cpu: [v68, v73]
-        mode: [arm-first, dsp-first]
+        mode: [waiting, delayed]
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     steps:
@@ -118,12 +118,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libfdt1 clang-18 llvm-18 lld-18
           dpkg-query -W libfdt1 clang-18 llvm-18 lld-18 > out/runtime.txt
-          timeout 90 python3 -O rdte/quest3/a13/trial.py "$CPU"
+          timeout 90 python3 -O rdte/quest3/a13/pending.py "$CPU"
       - name: Preserve original paired evidence even on refusal
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: a13-${{ matrix.cpu }}-${{ matrix.mode }}
+          name: a14-${{ matrix.cpu }}-${{ matrix.mode }}
           path: out/
           retention-days: 14
           if-no-files-found: warn
