@@ -1,0 +1,72 @@
+name: Quest 3 B0-E4 synthetic timer and GICv3
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e4-timer.yml'
+      - 'rdte/quest3/e4/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public build prerequisites
+        run: |
+          set -euo pipefail
+          mkdir out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison device-tree-compiler binutils-aarch64-linux-gnu
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: restore
+        with:
+          path: emulator
+          key: e4-r1-4fc49f46dc95d4a27de2509e7fceb2931e91faeb-${{ hashFiles('rdte/quest3/e4/0001-gic-map.patch') }}
+      - name: Build isolated upstream QEMU with the three-line downstream map
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu apply "$PWD/rdte/quest3/e4/0001-gic-map.patch"
+          mkdir emulator qemu/build
+          git -C qemu rev-parse HEAD > emulator/source
+          git -C qemu diff > emulator/changes.diff
+          root=$PWD
+          cd qemu/build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-debug-info --extra-cflags=-O1 > "$root/out/configure.log" 2>&1 || { tail -60 "$root/out/configure.log"; exit 1; }
+          timeout 1200 ninja -j"$(nproc)" qemu-system-aarch64 > "$root/out/build.log" 2>&1 || { tail -60 "$root/out/build.log"; exit 1; }
+          cd "$root"
+          cp qemu/build/qemu-system-aarch64 emulator/
+          sha256sum emulator/qemu-system-aarch64 > emulator/binary.sha256
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.restore.outputs.cache-hit != 'true'
+        with:
+          path: emulator
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Observe actual generated GIC ranges and timer PPI
+        run: |
+          set -euo pipefail
+          test "$(cat emulator/source)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          sha256sum -c emulator/binary.sha256
+          cp emulator/{binary.sha256,changes.diff,source} out/
+          emulator/qemu-system-aarch64 --version | tee out/version
+          emulator/qemu-system-aarch64 -nodefaults -nic none -display none -cpu cortex-a57,cntfrq=19200000 -m 128M -smp 1 -machine virt,gic-version=3,highmem=off,its=off,dumpdtb=out/model.dtb
+          dtc -q -I dtb -O dts out/model.dtb > out/model.dts
+          fdtget -tx out/model.dtb /intc@17200000 reg | tee out/gic
+          test "$(cat out/gic)" = "0 17200000 0 10000 0 17260000 0 100000"
+          fdtget -tx out/model.dtb /timer interrupts | tee out/timer
+          grep -Eq '^1 d 4 1 e 4 1 b 4 1 a 4' out/timer
+      - name: Preserve original model evidence and diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: b0e4-model
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
