@@ -5,11 +5,20 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
+#include <linux/android/binder.h>
 #ifdef __ANDROID__
 #include <pthread.h>
 #include <dlfcn.h>
 static void *answer(void *p){return p;}
 int main(void){
+    int fd=open("/dev/bfs/m2-test",O_RDWR|O_CLOEXEC);
+    if(fd<0) return errno==ENOENT?61:62;
+    struct binder_version v={0};
+    if(ioctl(fd,BINDER_VERSION,&v)||v.protocol_version!=8)return 63;
+    close(fd);
+    printf("M2:ANDROID_BINDER %d\n",v.protocol_version);
     pthread_t t; void *result=NULL; int token=42;
     Dl_info info;
     if(!dladdr((void*)getpid,&info)|| !strstr(info.dli_fname,"libc.so")) return 21;
@@ -31,6 +40,8 @@ int main(void){
 #else
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <linux/android/binderfs.h>
+#include <sys/sysmacros.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/wait.h>
@@ -49,17 +60,25 @@ int main(void){
     setbuf(stdout,NULL);
     printf("M2:PROC %d\n",mount("proc","/proc","proc",0,NULL));
     printf("M2:SYS %d\n",mount("sysfs","/sys","sysfs",0,NULL));
-    FILE *f=fopen("/proc/misc","r");char line[128];int minor=-1,x;char name[80];
-    while(f&&fgets(line,sizeof line,f))if(sscanf(line,"%d %79s",&x,name)==2&&!strcmp(name,"binder"))minor=x;
-    if(f)fclose(f);
-    if(minor>=0)mknod("/dev/binder",S_IFCHR|0600,(10<<8)|minor);
-    int fd=open("/dev/binder",O_RDWR|O_CLOEXEC);
+    mkdir("/dev/bfs",0755);
+    int m=mount("binder","/dev/bfs","binder",0,NULL);
+    int ctl=open("/dev/bfs/binder-control",O_RDWR|O_CLOEXEC);
+    int before=trial("/system/bin/probe");
+    struct binderfs_device req={.name="m2-test"};
+    int add=ioctl(ctl,BINDER_CTL_ADD,&req);
+    struct stat st;
+    int match=!stat("/dev/bfs/m2-test",&st)&&S_ISCHR(st.st_mode)&&major(st.st_rdev)==req.major&&minor(st.st_rdev)==req.minor;
+    int fd=open("/dev/bfs/m2-test",O_RDWR|O_CLOEXEC);
     struct binder_version v={0};
     int ret=ioctl(fd,BINDER_VERSION,&v);
-    printf("M2:BINDER minor=%d rc=%d version=%d\n",minor,ret,v.protocol_version);
+    printf("M2:BINDER mount=%d add=%d identity=%d rc=%d version=%d\n",m,add,match,ret,v.protocol_version);
     if(fd>=0)close(fd);
     int a=trial("/system/bin/probe"),b=trial("/system/bin/missing"),c=trial("/system/bin/probe");
     printf("M2:DONE %d %d %d\n",a,b,c);
+    int removed=unlink("/dev/bfs/m2-test");
+    int after=trial("/system/bin/probe");
+    if(ctl>=0)close(ctl);
+    printf("M2:LIFETIME before=%d removed=%d after=%d unmount=%d\n",before,removed,after,umount("/dev/bfs"));
     sync();reboot(RB_POWER_OFF);for(;;)pause();
 }
 #endif
