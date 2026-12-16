@@ -116,7 +116,7 @@ def controls():
                 refused += 1
             else:
                 raise RuntimeError(f"mutation accepted {name}/{k}")
-    check(refused == 1995, "incomplete coverage")
+    check(refused == 133 * len(PLAN), "incomplete coverage")
     print(f"{len(PLAN)} stages, {refused} altered observations refused")
     return refused
 
