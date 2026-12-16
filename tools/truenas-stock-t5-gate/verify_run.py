@@ -1,6 +1,10 @@
 """Cross-check saved public Actions metadata and minimized stock T5 receipts."""
 
 import argparse
+import hashlib
+import io
+import zipfile
+import zlib
 import json
 import pathlib
 import re
@@ -36,7 +40,42 @@ def exact(record, fields):
         require(record[key], value)
 
 
-def verify(root, source, tag, canary, guest):
+def archived(root, stem, source, tag, run_id, seen):
+    """Check original bytes before reading the one expected JSON member in memory."""
+    meta = read(root / (stem + "-artifact.json"))
+    report = stem == "stock-t5"
+    member = "stock-t5.json" if report else "t5-reservation.json"
+    require(meta["name"], "truenas-stock-t5-" + ("guest" if report else "reservation"))
+    identity = meta["id"]
+    if type(identity) is not int or identity <= 0 or identity in seen:
+        raise ValueError("invalid or reused artifact ID")
+    seen.add(identity)
+    binding = meta["workflow_run"]
+    for key, expected in dict(id=run_id, head_sha=source, head_branch=tag,
+                              repository_id=1350205857, head_repository_id=1350205857).items():
+        require(binding[key], expected)
+    with (root / (stem + ".zip")).open("rb") as stream:
+        data = stream.read(1048577)
+    if len(data) > 1048576:
+        raise ValueError("oversized archive")
+    require(meta["size_in_bytes"], len(data))
+    require(meta["digest"], "sha256:" + hashlib.sha256(data).hexdigest())
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        require(archive.namelist(), [member])
+        info = archive.getinfo(member)
+        if info.file_size > 65536 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError("unexpected member")
+        return json.loads(archive.read(info), object_pairs_hook=unique)
+
+
+def verify(root, source, tag, canary, guest, archives=False):
+    seen = set()
+
+    def receipt(stem, run_id):
+        if archives:
+            return archived(root, stem, source, tag, run_id, seen)
+        return read(root / (stem + ".json"))
+
     if not (re.fullmatch("[0-9a-f]{40}", source)
             and re.fullmatch(r"ad-rdte-stock-t5-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", tag)
             and 0 < canary != guest > 0):
@@ -70,12 +109,12 @@ def verify(root, source, tag, canary, guest):
         require(ref["ref"], claim)
         require(ref["object"]["type"], "commit")
         require(ref["object"]["sha"], source)
-        exact(read(root / (mode + "-reservation.json")), dict(
+        exact(receipt(mode + "-reservation", run_id), dict(
             schema="truenas-stock-t5-reservation/v1", mode=mode, run_id=run_id,
             attempt=1, source_sha=source, tag=tag, claim_ref=claim,
             ruleset_id=29359575, guest_launched=False,
         ))
-    exact(read(root / "stock-t5.json"), dict(
+    exact(receipt("stock-t5", guest), dict(
         schema="stock-t5-guest/v1", version="25.10.7", source=source,
         harness=HARNESS, run=str(guest), canary=str(canary), lifecycle_verified=True,
         retirement_verified=True, product_accepted=False,
@@ -89,9 +128,13 @@ if __name__ == "__main__":
     parser.add_argument("tag")
     parser.add_argument("canary", type=int)
     parser.add_argument("guest", type=int)
+    parser.add_argument("--archives", action="store_true",
+                        help="Require original ZIPs and artifact metadata for all three receipts")
     args = parser.parse_args()
     try:
         verify(**vars(args))
-    except (ValueError, KeyError, TypeError, OSError, RecursionError):
+    except (ValueError, KeyError, TypeError, OSError, RecursionError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError):
         sys.exit("HOLD: incomplete or inconsistent evidence. Reconcile without retry.")
-    print("Consistent stock T5 records. Origin and artifact custody require independent verification.")
+    print("Archive digests and records consistent." if args.archives else
+          "Extracted records consistent. Archive digests unchecked.")
+    print("Independently verify provider origin before acceptance.")
