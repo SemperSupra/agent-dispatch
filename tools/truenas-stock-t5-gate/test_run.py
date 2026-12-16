@@ -26,6 +26,11 @@ class Qualification(unittest.TestCase):
                     event="workflow_dispatch", status="completed", conclusion="success",
                     path=FLOW, display_title=f"TrueNAS stock T5 {mode} {TAG}",
                     actor=dict(id=324390518), repository=dict(full_name=REPO))
+                jobs = ("reserve",) if mode == "canary" else ("reserve", "guest")
+                for i, job in enumerate(jobs):
+                    records[f"{mode}-{job}-job"] = dict(
+                        id=2*num+i, name=job, run_id=num, run_attempt=1, head_sha=SOURCE,
+                        status="completed", conclusion="success")
                 records[mode + "-ref"] = dict(ref=claim, object=dict(type="commit", sha=SOURCE))
                 records[mode + "-reservation"] = dict(
                     schema="truenas-stock-t5-reservation/v1", mode=mode, run_id=num,
@@ -54,6 +59,14 @@ class Qualification(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     verify(*args)
                 path.write_text(original)
+            guest_job = root / "guest-guest-job.json"
+            original = guest_job.read_text()
+            for change in (dict(conclusion="skipped"), dict(id=198), dict(run_id=99),
+                           dict(head_sha="b"*40), dict(run_attempt=2), dict(name="reserve")):
+                guest_job.write_text(json.dumps({**records["guest-guest-job"], **change}))
+                with self.assertRaises(ValueError):
+                    verify(*args)
+            guest_job.write_text(original)
             for change in (dict(retirement_verified=1), dict(product_accepted=True),
                            dict(canary="100"), dict(version="25.04.2.6")):
                 path.write_text(json.dumps({**records["stock-t5"], **change}))
@@ -74,8 +87,14 @@ class Qualification(unittest.TestCase):
                 root = Path(d)
                 (root / "scripts").mkdir()
                 fake = root / "scripts/gha_kvm_truenas_rdte.sh"
-                fake.write_text("echo PRIVATE_SENTINEL >&2\n" +
-                                ("sleep 11\n" if not status else "") + f"exit {status}\n")
+                fake.write_text("""echo PRIVATE_SENTINEL >&2
+mkdir t5/vm
+echo '{"oracleSatisfied":true,"private":"PRIVATE_SENTINEL"}' >t5/vm/install-result.json
+echo '{"oracleSatisfied":true}' >t5/vm/middleware-health.json
+echo '{"oracleSatisfied":false}' >t5/vm/data-pool.json
+echo '{"oracleSatisfied":true}' >t5/vm/apps-runtime.json
+""" +
+                                ("sleep 11\nrm -r t5/vm\n" if not status else "") + f"exit {status}\n")
                 result = subprocess.run(
                     ["bash", "-c", script], cwd=d, capture_output=True, text=True,
                     timeout=30, env=dict(PATH=os.environ["PATH"], HEARTBEAT_SECONDS=interval,
@@ -85,6 +104,10 @@ class Qualification(unittest.TestCase):
                 self.assertNotIn("PRIVATE_SENTINEL", result.stdout + result.stderr)
                 messages = [json.loads(line) for line in result.stdout.splitlines()]
                 self.assertEqual([msg["event"] for msg in messages], events)
+                if messages:
+                    self.assertIsNone(messages[0]["last_observed"])
+                    self.assertEqual(messages[-1]["last_observed"], "middleware-health")
+                    self.assertTrue(all(msg["seconds_since_advance"] >= 0 for msg in messages))
                 self.assertTrue(all(msg["run"] == "100" for msg in messages))
 
 
