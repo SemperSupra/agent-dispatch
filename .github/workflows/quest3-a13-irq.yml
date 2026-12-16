@@ -14,6 +14,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Install runtime dependencies for cached preflight
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfdt1
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: restore
         with:
@@ -24,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p paired out
-          sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1
           git init -q qemu
           git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
@@ -60,14 +63,67 @@ jobs:
           cat paired/binaries.sha256
           for a in aarch64 hexagon; do
             ldd "paired/qemu-system-$a" > "out/$a.ldd"
-            if ! grep -q 'not found' "out/$a.ldd"; then
-              "paired/qemu-system-$a" --version | tee "out/$a.version"
-            fi
+            "paired/qemu-system-$a" --version | tee "out/$a.version"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: a13-build
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
+  controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Mutate all observation planes and link both guests
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/a13/trial.py --offline
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18
+          python3 -O rdte/quest3/a13/trial.py --compile
+  deliver:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [v68, v73]
+        mode: [paused, live]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: paired
+          key: a13-r1-4fc49f46dc95d4a27de2509e7fceb2931e91faeb-${{ hashFiles('rdte/quest3/a13/*.patch') }}
+          fail-on-cache-miss: true
+      - name: Capture actual completion interrupts and rejection controls
+        env:
+          PIN: ${{ github.event.pull_request.head.sha }}
+          CPU: ${{ matrix.cpu }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          test "$(cat paired/source)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          sha256sum -c paired/binaries.sha256
+          cp paired/{source,changes.diff,binaries.sha256,packages.txt} out/
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfdt1 clang-18 llvm-18 lld-18
+          dpkg-query -W libfdt1 clang-18 llvm-18 lld-18 > out/runtime.txt
+          timeout 90 python3 -O rdte/quest3/a13/trial.py "$CPU"
+      - name: Preserve original paired evidence even on refusal
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a13-${{ matrix.cpu }}-${{ matrix.mode }}
           path: out/
           retention-days: 14
           if-no-files-found: warn
