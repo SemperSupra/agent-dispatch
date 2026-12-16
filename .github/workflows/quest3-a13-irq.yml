@@ -92,7 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         cpu: [v68, v73]
-        mode: [paused, live]
+        mode: [arm-first, dsp-first]
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     steps:

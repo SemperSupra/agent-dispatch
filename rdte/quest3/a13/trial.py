@@ -33,9 +33,10 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def guest(side):
+def guest(side, direct=False):
     # Reuse A12's single, read/execute-only segment linker and ELF checks.
-    prefix, marker, body = (HERE / (side + ".S")).read_text().partition("_start:\n")
+    src = "direct" if side == "dsp" and direct else side
+    prefix, marker, body = (HERE / (src + ".S")).read_text().partition("_start:\n")
     check(marker and prefix.endswith(".text\n.global _start\n"), "guest source header")
     path = a12.compile_guest(side, side, body)
     ident = json.loads((O / (side + ".identity.json")).read_text())
@@ -230,8 +231,9 @@ def machine(td, cpu, side, elf):
                 p.wait(timeout=3)
 
 
-def exercise(cpu, ae, de, live):
-    run = dict(trial=uuid.uuid4().hex, cpu=cpu, mode="live" if live else "paused",
+def exercise(cpu, ae, de, mode):
+    live = mode == "live"
+    run = dict(trial=uuid.uuid4().hex, cpu=cpu, mode=mode,
                source=os.environ["PIN"],
                provider=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"])
     (O / "assignment.json").write_text(json.dumps(run))
@@ -309,27 +311,51 @@ def exercise(cpu, ae, de, live):
             dsp.call("system_reset")
             snapshot("reset-paused")
             check(dsp.events.count("RESET") == 1, "reset missing")
-            dsp.run()
-            snapshot("late")
-            ap.run()
-            snapshot("late-held")
-            pulse(1, "late")
-            snapshot("refused")
-            dsp.paused()
-            check(dsp.test(f"writel {GATE+4:#x} 1") == "OK", "allow fresh computation")
-            dsp.run()
-            snapshot("published")
-            ap.run()
-            snapshot("fresh-held")
-            pulse(2, "fresh")
-            snapshot("accepted")
-            pulse(3, "duplicate")
-            snapshot("duplicate")
+            direct = mode in ("arm-first", "dsp-first")
+            if direct:
+                first, second = (ap, dsp) if mode == "arm-first" else (dsp, ap)
+                first.call("cont")
+                time.sleep(.025)
+                second.call("cont")
+                deadline = time.monotonic() + 4
+                done = 0
+                with ram.open("rb", buffering=0) as f:
+                    while time.monotonic() < deadline:
+                        f.seek(MAIL + 104)
+                        done = int.from_bytes(f.read(4), "little")
+                        if done == 3:
+                            break
+                        time.sleep(.002)
+                record(log, trial=run["trial"], eoi_seen=done, order=mode)
+                time.sleep(.025)
+                second.call("stop")
+                first.call("stop")
+                snapshot("duplicate")
+                check(done == 3, "missing direct completion")
+            else:
+                dsp.run()
+                snapshot("late")
+                ap.run()
+                snapshot("late-held")
+                pulse(1, "late")
+                snapshot("refused")
+                dsp.paused()
+                check(dsp.test(f"writel {GATE+4:#x} 1") == "OK", "allow fresh computation")
+                dsp.run()
+                snapshot("published")
+                ap.run()
+                snapshot("fresh-held")
+                pulse(2, "fresh")
+                snapshot("accepted")
+                pulse(3, "duplicate")
+                snapshot("duplicate")
             dsp.call("cont")
             ap.run()
             dsp.call("stop")
             snapshot("repeat")
-            check(seen == [p for p in PLAN if not (live and p.endswith("-pending"))], "phase order")
+            order = (["ready", "staged", "no-reset", "reset-paused", "duplicate", "repeat"]
+                     if direct else [p for p in PLAN if not (live and p.endswith("-pending"))])
+            check(seen == order, "phase order")
         check("RESET" not in ap.events and dsp.events.count("RESET") == 1, "reset ownership")
         check(serial.read_bytes() == TX, "TX changed after stop")
         trace = (O / (cpu + "-arm.trace")).read_bytes()
@@ -351,8 +377,8 @@ if __name__ == "__main__":
     controls()
     if sys.argv[1:] != ["--offline"]:
         check(sys.argv[1:] in (["--compile"], ["v68"], ["v73"]), "mode")
-        ae, de = guest("arm"), guest("dsp")
+        mode = os.environ.get("MODE", "arm-first")
+        ae, de = guest("arm"), guest("dsp", mode in ("arm-first", "dsp-first"))
         if sys.argv[1] != "--compile":
-            mode = os.environ["MODE"]
-            check(mode in ("live", "paused"), "schedule")
-            exercise(sys.argv[1], ae, de, mode == "live")
+            check(mode in ("live", "paused", "arm-first", "dsp-first"), "schedule")
+            exercise(sys.argv[1], ae, de, mode)
