@@ -1,4 +1,6 @@
 """Offline stock T5 evidence and lifecycle integration tests, run from repo root."""
+import hashlib
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -44,6 +46,41 @@ class Qualification(unittest.TestCase):
                 (root / (name + ".json")).write_text(json.dumps(record))
             args = root, SOURCE, TAG, 99, 100
             verify(*args)
+            for index, stem in enumerate(("canary-reservation", "guest-reservation", "stock-t5")):
+                report = stem == "stock-t5"
+                path = root / (stem + ".zip")
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("stock-t5.json" if report else "t5-reservation.json",
+                               json.dumps(records[stem]))
+                data = path.read_bytes()
+                meta = dict(id=index + 1, size_in_bytes=len(data),
+                            digest="sha256:" + hashlib.sha256(data).hexdigest(),
+                            name="truenas-stock-t5-" + ("guest" if report else "reservation"),
+                            workflow_run=dict(id=100 if index else 99, head_sha=SOURCE,
+                                              head_branch=TAG, repository_id=1350205857,
+                                              head_repository_id=1350205857))
+                (root / (stem + "-artifact.json")).write_text(json.dumps(meta))
+            verify(*args, archives=True)
+            sidecar = root / "stock-t5-artifact.json"
+            for change in (dict(id=1), dict(digest="sha256:" + "0"*64), dict(size_in_bytes=0),
+                           dict(name="wrong"), dict(workflow_run={**meta["workflow_run"], "id": 99})):
+                sidecar.write_text(json.dumps({**meta, **change}))
+                with self.assertRaises(ValueError):
+                    verify(*args, archives=True)
+            sidecar.write_text(json.dumps(meta))
+            path.write_bytes(data + b"x")
+            with self.assertRaises(ValueError):
+                verify(*args, archives=True)
+            with zipfile.ZipFile(path, "a") as z:
+                z.writestr("extra.json", "{}")
+            meta.update(size_in_bytes=path.stat().st_size,
+                        digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+            sidecar.write_text(json.dumps(meta))
+            with self.assertRaises(ValueError):
+                verify(*args, archives=True)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                verify(*args, archives=True)
             for name, record in records.items():
                 path = root / (name + ".json")
                 original = path.read_text()
