@@ -78,6 +78,7 @@ jobs:
       queue: max
       cancel-in-progress: false
     env:
+      HEARTBEAT_SECONDS: '60'
       HARNESS_SHA: '0201c178cb34d6ea8902bbac548dc95d3919b648'
       CANARY_RUN_ID: ${{ inputs.canary_run_id }}
     steps:
@@ -101,10 +102,36 @@ jobs:
           set -euo pipefail
           umask 077
           mkdir "$RUNNER_TEMP/t5"
-          timeout --kill-after=60s 42m bash scripts/gha_kvm_truenas_rdte.sh \
-            --qemu-runtime stock --target-version 25.10.7 --rung t5 \
-            --state-dir "$RUNNER_TEMP/t5/vm" --out "$RUNNER_TEMP/t5/raw.json" \
-            >"$RUNNER_TEMP/t5/private.log" 2>&1
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, time
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t5"
+          interval = int(os.environ["HEARTBEAT_SECONDS"])
+          if not 10 <= interval <= 300:
+              raise SystemExit("Invalid heartbeat interval")
+          started = time.monotonic()
+
+          def emit(event):
+              print(json.dumps(dict(schema="stock-t5-progress/v1", event=event,
+                                    run=os.environ["GITHUB_RUN_ID"], phase="synthetic-t5",
+                                    elapsed_seconds=int(time.monotonic() - started))), flush=True)
+
+          command = ["timeout", "--kill-after=60s", "42m", "bash",
+                     "scripts/gha_kvm_truenas_rdte.sh", "--qemu-runtime", "stock",
+                     "--target-version", "25.10.7", "--rung", "t5",
+                     "--state-dir", str(root / "vm"), "--out", str(root / "raw.json")]
+          with (root / "private.log").open("xb") as log:
+              emit("started")
+              with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as proc:
+                  while True:
+                      try:
+                          status = proc.wait(timeout=interval)
+                          break
+                      except subprocess.TimeoutExpired:
+                          emit("heartbeat")
+              emit("exited" if status == 0 else "failed")
+              if status:
+                  raise SystemExit(1)
+          PY
           touch "$RUNNER_TEMP/t5/completed"
       - name: Independently check retirement and minimize evidence
         if: always()
