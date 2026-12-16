@@ -96,6 +96,47 @@ sudo ip -n "$NS_STA" route show default | grep -q '198.18.41.1'
 sudo ip netns exec "$NS_STA" ping -c 2 -W 2 198.18.41.1 >/dev/null
 echo "REAL_KERNEL_BRIDGE_AND_UPSTREAM_DHCP_PASS"
 
+# Distinguish an operational Ethernet link from correct bridge membership.
+# Both ports stay administratively up throughout this reversible cell.
+verify_membership() {
+  sudo ip netns exec "$NS_BR" python3 - "$1" <<'PY'
+import json, subprocess, sys
+def read(*cmd):
+    return json.loads(subprocess.check_output(cmd))
+expected = {"up0": "br0"}
+if sys.argv[1] != "none":
+    expected["down0"] = sys.argv[1]
+links = read("ip", "-j", "-d", "link", "show")
+members = read("bridge", "-j", "link", "show")
+ports = {x["ifname"]: x for x in links if x["ifname"] in ("up0","down0")}
+if len(ports) != 2 or any(not {"UP","LOWER_UP"} <= set(x["flags"]) for x in ports.values()):
+    raise SystemExit("lost link while testing membership")
+for rows in (links, members):
+    actual = {x["ifname"]:x["master"] for x in rows if "master" in x}
+    if actual != expected:
+        raise SystemExit("membership mismatch: "+repr(actual))
+print("NATIVE_MEMBERSHIP", sys.argv[1], "BOTH_LINKS_UP")
+PY
+}
+sudo ip -n "$NS_BR" link add br1 type bridge
+sudo ip -n "$NS_BR" link set br1 up
+for mode in br0 none br1 br0; do
+  if [ "$mode" = none ]; then
+    sudo ip -n "$NS_BR" link set down0 nomaster
+  else
+    sudo ip -n "$NS_BR" link set down0 master "$mode"
+  fi
+  verify_membership "$mode"
+  rc=0
+  sudo ip netns exec "$NS_STA" ping -c 1 -W 2 198.18.41.1 >/dev/null || rc=$?
+  want=1
+  if [ "$mode" = br0 ]; then want=0; fi
+  test "$rc" = "$want"
+  echo "MEMBERSHIP_PATH $mode ping_exit=$rc"
+done
+sudo ip -n "$NS_BR" link del br1
+echo "MEMBERSHIP_RECOVERY_PASS"
+
 # Reversible synthetic link fault; failed ping is expected and MUST be observed.
 sudo ip -n "$NS_BR" link set down0 down
 if sudo ip netns exec "$NS_STA" ping -c 1 -W 1 198.18.41.1 >/dev/null 2>&1; then
@@ -118,6 +159,7 @@ cat > "$OUTPUT" <<'JSON'
   "single_upstream_dhcp_observed": true,
   "client_dhcp_lease_observed": true,
   "client_gateway_reachable": true,
+  "port_membership_loss_and_recovery_with_carrier": true,
   "link_down_failure_observed": true,
   "link_up_recovery_observed": true,
   "ap_ipv4_forwarding_disabled": true,
