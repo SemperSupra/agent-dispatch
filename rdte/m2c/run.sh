@@ -42,7 +42,8 @@ boot(){
   adb shell service check package |tee "$p.present"
   adb shell service check m2.unregistered |tee "$p.absent"
   adb shell service call package 1598968902 |tee "$p.parcel"
-  adb shell 'sha256sum /system/bin/init /system/bin/servicemanager' |tee "$p.bin"
+  adb shell 'sha256sum /system/bin/init /system/bin/servicemanager' 2>&1 |tee "$p.bin" || echo "binary hashes unavailable under shell policy"
+  adb shell 'ls -lZ /system/bin/init /system/bin/servicemanager /linkerconfig/ld.config.txt; getprop init.svc.zygote' >"$p.metadata" 2>&1 || true
   test "$(head -1 "$p.state")" = 1
 }
 boot first
