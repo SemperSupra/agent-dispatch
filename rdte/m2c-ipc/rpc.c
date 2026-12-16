@@ -73,6 +73,8 @@ static void rpc_server(int ready){
   alarm(10);struct rpc_io io;
   if(rpc_open(&io,NODE))_exit(20);
   int arg=0;if(ioctl(io.fd,BINDER_SET_CONTEXT_MGR,&arg))_exit(21);
+  uint32_t enter=BC_ENTER_LOOPER;
+  if(rpc_rw(io.fd,&enter,sizeof enter,NULL,0,NULL))_exit(27);
   if(write(ready,"r",1)!=1)_exit(22);
   close(ready);struct binder_transaction_data t={0};uint32_t val=0;
   int rc=rpc_read(&io,BR_TRANSACTION,&t);
