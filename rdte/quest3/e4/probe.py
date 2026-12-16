@@ -46,6 +46,20 @@ def verify(i, words, registers):
         need(pending == (i == 1), ("pending", registers))
 
 
+def check_layout(raw):
+    # The generic loader also installs a 1 MiB DTB at the start of virt RAM.
+    need(raw[:6] == b"\x7fELF\x02\x01", "AArch64 ELF64 LE")
+    need(struct.unpack_from("<HH", raw, 16) == (2, 183), "ET_EXEC EM_AARCH64")
+    entry, off = struct.unpack_from("<QQ", raw, 24)
+    need(struct.unpack_from("<HH", raw, 54) == (56, 1), "one program header")
+    kind, flags, pos, va, pa, size, mem, _ = struct.unpack_from("<II6Q", raw, off)
+    need(kind == 1 and flags == 5 and va == pa, "single RX load")
+    need(0 < size <= mem and pos + size <= len(raw), "ELF extent")
+    need(0x40100000 <= pa < pa + mem <= CONTROL, "DTB or mailbox overlap")
+    need(pa <= entry < pa + size and entry == 0x40400000, "entry")
+    return {"start": pa, "end": pa + mem, "entry": entry}
+
+
 def controls():
     count = 0
     for i, regs in enumerate([[0, 0, 0], [0, BIT, 0], [BIT, BIT, BIT], [BIT, 0, 0]]):
@@ -190,8 +204,9 @@ def main(mode):
     elf = OUT / "timer.elf"
     subprocess.run(["aarch64-linux-gnu-as", "--defsym", f"GICD={d}", "--defsym",
                     f"GICR={r}", str(src), "-o", str(obj)], check=True)
-    subprocess.run(["aarch64-linux-gnu-ld", "-Ttext=0x40080000", "-e", "_start",
+    subprocess.run(["aarch64-linux-gnu-ld", "-Ttext=0x40400000", "-e", "_start",
                     str(obj), "-o", str(elf)], check=True)
+    (OUT / "layout.json").write_text(json.dumps(check_layout(elf.read_bytes())))
     with (OUT / "guest.asm").open("wb") as stream:
         subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(elf)], stdout=stream, check=True)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
