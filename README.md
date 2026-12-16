@@ -17,7 +17,7 @@ The real repository and starting branch are supplied through secret-backed polic
 
 The public control plane does not poll long-running sessions and does not expose private result metadata.
 
-## Public reservation canary
+## Governed stock T5 receiver
 
 The [stock T5 reservation workflow](.github/workflows/truenas-stock-t5-governed.yml)
 exercises a one-use GitHub Actions claim on a standard public hosted runner.
@@ -28,8 +28,28 @@ and active tag ruleset before creating a single immutable claim ref.
 Use the admitted controller to dispatch with mode `canary`. Recover the exact
 native run, its claim ref and the `truenas-stock-t5-reservation` artifact to
 verify the result. If the dispatch response is lost, read back the run and
-the claim before making another authority decision. The public workflow has
-one reservation job and does not boot a guest.
+the claim before making another authority decision. A successful canary alone grants no guest authority.
+
+A separately admitted `guest` dispatch requires the same source and tag and
+the successful first-attempt `canary_run_id`. The gate verifies that native
+run and the source claim before atomically claiming the guest stage. The
+read-only heavyweight job uses the fixed public harness at
+`0201c178cb34d6ea8902bbac548dc95d3919b648` for a disposable stock
+25.10.7 T5 synthetic application lifecycle. This is a separate checkout from
+the protected receiver source. No product input or alternate target is accepted.
+
+Check the run conclusion, reservation and `truenas-stock-t5-guest` report
+together. The reservation precedes boot. A missing report, failed job or
+ambiguous claim requires manual reconciliation. Never retry a spent stage.
+The retirement check covers local VM state and QEMU process absence on the
+hosted runner. It cannot certify provider disposal after runner loss.
+
+Offline checks from the repository root require Go 1.24+, Bash and PyYAML.
+
+```sh
+(cd tools/truenas-stock-t5-gate && go test -race -count=1 ./... && go vet ./...)
+python3 tools/truenas-stock-t5-gate/check_workflow.py
+```
 
 ## Task contract
 
