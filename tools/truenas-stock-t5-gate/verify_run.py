@@ -41,6 +41,7 @@ def verify(root, source, tag, canary, guest):
             and re.fullmatch(r"ad-rdte-stock-t5-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", tag)
             and 0 < canary != guest > 0):
         raise ValueError("invalid binding")
+    job_ids = set()
     for mode, run_id in (("canary", canary), ("guest", guest)):
         run = read(root / (mode + "-run.json"))
         for key, value in dict(
@@ -52,6 +53,18 @@ def verify(root, source, tag, canary, guest):
             require(run[key], value)
         require(run["actor"]["id"], 324390518)
         require(run["repository"]["full_name"], REPO)
+        jobs = ("reserve",) if mode == "canary" else ("reserve", "guest")
+        for name in jobs:
+            job = read(root / f"{mode}-{name}-job.json")
+            for key, value in dict(name=name, run_id=run_id, head_sha=source,
+                                   status="completed", conclusion="success").items():
+                require(job[key], value)
+            if "run_attempt" in job:
+                require(job["run_attempt"], 1)
+            identity = job["id"]
+            if type(identity) is not int or identity <= 0 or identity in job_ids:
+                raise ValueError("invalid or reused job")
+            job_ids.add(identity)
         claim = f"refs/tags/ad-rdte-consumed/{source}-{mode}"
         ref = read(root / (mode + "-ref.json"))
         require(ref["ref"], claim)
