@@ -49,7 +49,27 @@ Offline checks from the repository root require Go 1.24+, Bash and PyYAML.
 ```sh
 (cd tools/truenas-stock-t5-gate && go test -race -count=1 ./... && go vet ./...)
 python3 tools/truenas-stock-t5-gate/check_workflow.py
+python3 -B tools/truenas-stock-t5-gate/test_run.py
 ```
+
+The guest emits structured start, heartbeat and exit events correlated by
+run ID. The reviewed workflow fixes the interval at 60 seconds (allowed
+range 10–300). Heartbeats show that the wrapper is waiting. They do not
+prove progress inside the VM. The harness output stays on the runner.
+
+For offline reconciliation, save the original GitHub run JSON, consumed
+tag ref JSON and extracted reservation for each stage as
+`canary-run.json`, `canary-ref.json`, `canary-reservation.json` and the
+corresponding three `guest-` files. Include the extracted `stock-t5.json`.
+Supply the independently reviewed receiver SHA, tag and native run IDs.
+
+```sh
+python3 tools/truenas-stock-t5-gate/verify_run.py "$EVIDENCE" "$SHA" "$TAG" "$CANARY_ID" "$GUEST_ID"
+```
+
+This checks local record consistency only. Independently confirm provider
+origin, original artifact digests and job conclusions before accepting a
+result. Missing or contradictory records require reconciliation without retry.
 
 ## Task contract
 
