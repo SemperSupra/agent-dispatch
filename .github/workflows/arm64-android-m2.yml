@@ -1,0 +1,94 @@
+name: ARM64 Android runtime M2
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-android-m2.yml'
+      - 'rdte/android-m2/**'
+permissions:
+  contents: read
+jobs:
+  probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: |
+          set -euo pipefail
+          mkdir out
+          cp rdte/android-m2/guest.c out/
+          cc=$(find "$ANDROID_HOME/ndk" -name aarch64-linux-android34-clang | sort -V | tail -1)
+          "$cc" --version | tee out/ndk
+          "$cc" -O2 -Wall -Werror -fPIE -pie -o out/probe out/guest.c -ldl
+          readelf -hld out/probe | tee out/elf
+          python3 - <<'PY'
+          from pathlib import Path
+          b=Path('out/probe').read_bytes()
+          assert b.count(b'/system/bin/linker64\0')==1
+          Path('out/missing').write_bytes(b.replace(b'/system/bin/linker64\0',b'/system/bin/absent64\0'))
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          aarch64-linux-gnu-gcc -static -Os -Wall -Werror -o out/init out/guest.c
+          sha256sum out/* > digests
+          mv digests out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: m2-probes
+          path: out
+          retention-days: 7
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - run: |
+          set -euo pipefail
+          mkdir out
+          url='https://android.googlesource.com/platform/prebuilts/runtime/+/9b5c3e053efff6d63907ac49db17006222a01489/mainline/runtime/apex/com.android.runtime-arm64.apex?format=TEXT'
+          echo "$url" > out/origin
+          curl -fsSL --max-time 150 --retry 2 "$url" | base64 -d > runtime.apex
+          unzip -l runtime.apex | tee out/list
+          unzip -p runtime.apex apex_payload.img > payload.img
+          sha256sum runtime.apex payload.img > out/source
+          debugfs -R 'ls -l /etc' payload.img
+          debugfs -R 'ls -l /lib64/bionic' payload.img
+          for p in bin/linker64 lib64/bionic/{libc,libdl,libm}.so etc/NOTICE.html.gz; do
+            debugfs -R "dump /$p out/${p##*/}" payload.img
+            test -s "out/${p##*/}"
+          done
+          gzip -t out/NOTICE.html.gz
+          readelf -hnd out/linker64 out/*.so > out/elf
+          sha256sum out/* > sums
+          mv sums out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: m2-runtime
+          path: out
+          retention-days: 7
+  init-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set -euo pipefail
+          mkdir out
+          rev=bd4b6dd9f6f3640286d4678342392142814226bb
+          echo "$rev" > out/revision
+          for f in main.cpp first_stage_init.cpp selinux.cpp init.cpp Android.bp; do
+            curl -fsSL --max-time 30 --retry 2 "https://android.googlesource.com/platform/system/core/+/$rev/init/$f?format=TEXT" | base64 -d > "$f"
+            sha256sum "$f" >>out/hashes
+            grep -nE 'FirstStageMain|SecondStageMain|SetupSelinux|SelinuxSetupMain|/system/bin/init|LoadBootScripts|StartPropertyService|first_stage_init|second_stage' "$f" > "out/$f.references" || true
+          done
+          grep -q FirstStageMain main.cpp
+          grep -q SecondStageMain main.cpp
+          grep -q SelinuxSetupMain main.cpp
+          grep -q LoadBootScripts init.cpp
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: m2-init
+          path: out
+          retention-days: 7
