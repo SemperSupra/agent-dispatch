@@ -1,0 +1,76 @@
+name: Quest 3 A12 paired guest reset and generation fence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-a12-paired-reset.yml'
+      - 'rdte/quest3/a12_paired_reset.py'
+permissions:
+  contents: read
+jobs:
+  guest-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile synthetic guests and exercise snapshot refusals
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18
+          python3 -O rdte/quest3/a12_paired_reset.py --controls
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build ARM and Hexagon with A10 opt-in shared memory patch
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1 unzip clang-18 lld-18 llvm-18
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('qemu/hw/hexagon/virt.c')
+          s=p.read_text()
+          old='    memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                           ms->ram_size, &error_fatal);\n    memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);'
+          new='    /* Only consume an explicitly supplied backend; retain the private DDR default. */\n    if (ms->memdev) {\n        g_assert(ms->ram);\n        memory_region_add_subregion(vms->sys, 0x0, ms->ram);\n    } else {\n        memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",\n                               ms->ram_size, &error_fatal);\n        memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);\n    }'
+          if s.count(old)!=1:
+              raise RuntimeError('exact source anchor mismatch')
+          p.write_text(s.replace(old,new))
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/hexagon/virt.c > out/candidate.patch
+          sha256sum out/candidate.patch > out/patch-sha.txt
+          echo 'addc88ecd5dc3ed998cb1a5ffcd2dae79cdabffe3905274317fc6912954b8ac2  out/candidate.patch' | sha256sum -c
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu,aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 1100 ninja -j"$(nproc)" qemu-system-hexagon qemu-system-aarch64 > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/dsp-version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/dsp-executable-sha.txt
+          qemu/build/qemu-system-aarch64 --version > out/arm-version.txt
+          sha256sum qemu/build/qemu-system-aarch64 > out/arm-executable-sha.txt
+      - name: Exercise paired guests across Hexagon reset
+        run: |
+          set -euo pipefail
+          timeout 90 python3 rdte/quest3/a12_paired_reset.py
+      - name: Preserve original evidence including first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-a12-paired-reset
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
