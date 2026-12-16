@@ -1,0 +1,31 @@
+name: Android M2c reference
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/hos-m2c-reference.yml'
+      - 'rdte/m2c/**'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - working-directory: rdte/m2c
+        env:
+          API: ${{ matrix.api }}
+        run: bash run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: m2c-${{ matrix.api }}
+          path: rdte/m2c/out
+          retention-days: 7
