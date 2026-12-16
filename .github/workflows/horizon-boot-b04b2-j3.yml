@@ -1,0 +1,38 @@
+name: ARM64 simultaneous controller and policy guest J3
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-boot-b04b2-j3.yml'
+      - 'rdte/horizon/b04b2-j3/init.c'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Cross-compile synthetic static ARM64 PID 1
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          mkdir out
+          cp rdte/horizon/b04b2-j3/init.c out/
+          git rev-parse HEAD > out/source
+          aarch64-linux-gnu-gcc --version > out/compiler
+          aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -Werror -o out/init out/init.c
+          readelf -hl out/init > out/elf
+          grep -Eq 'Machine:.*AArch64' out/elf
+          grep -Eq 'Type:.*EXEC' out/elf
+          if grep -q INTERP out/elf; then exit 1; fi
+          sha256sum out/init out/init.c | tee out/digests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arm64-j3-guest
+          path: out
+          retention-days: 7
+          if-no-files-found: error
