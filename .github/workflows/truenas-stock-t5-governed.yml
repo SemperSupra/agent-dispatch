@@ -110,10 +110,35 @@ jobs:
               raise SystemExit("Invalid heartbeat interval")
           started = time.monotonic()
 
+          milestones = ("install-result", "middleware-health", "data-pool",
+                        "apps-runtime", "app-lifecycle")
+          observed = 0
+          advanced = started
+
           def emit(event):
+              global observed, advanced
+              now = time.monotonic()
+              # The harness can replace partial files and removes the VM directory at exit.
+              # Publish only the last contiguous affirmative observation, never raw values.
+              while observed < len(milestones):
+                  path = root / "vm" / (milestones[observed] + ".json")
+                  try:
+                      with path.open("rb") as stream:
+                          data = stream.read(1048577)
+                      if len(data) > 1048576:
+                          break
+                      value = json.loads(data)
+                      if not isinstance(value, dict) or value.get("oracleSatisfied") is not True:
+                          break
+                  except (OSError, ValueError, RecursionError):
+                      break
+                  observed += 1
+                  advanced = now
               print(json.dumps(dict(schema="stock-t5-progress/v1", event=event,
                                     run=os.environ["GITHUB_RUN_ID"], phase="synthetic-t5",
-                                    elapsed_seconds=int(time.monotonic() - started))), flush=True)
+                                    last_observed=milestones[observed - 1] if observed else None,
+                                    seconds_since_advance=int(now - advanced),
+                                    elapsed_seconds=int(now - started))), flush=True)
 
           command = ["timeout", "--kill-after=60s", "42m", "bash",
                      "scripts/gha_kvm_truenas_rdte.sh", "--qemu-runtime", "stock",
