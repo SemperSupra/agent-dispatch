@@ -12,7 +12,13 @@ pkg="system-images;android-$API;default;x86_64"
 if ! grep -Fq "$pkg " available; then pkg="system-images;android-$API;google_apis;x86_64"; fi
 echo "$pkg" >out/pkg
 sdkmanager "emulator" "$pkg" </dev/null
+export ANDROID_USER_HOME="$RUNNER_TEMP/android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --force -n trial -k "$pkg"
+if ! test -f "$ANDROID_AVD_HOME/trial.ini"; then find "$HOME" "$RUNNER_TEMP" -name trial.ini -exec cp {} "$ANDROID_AVD_HOME/trial.ini" \; ; fi
+test -s "$ANDROID_AVD_HOME/trial.ini"
+emulator -list-avds | grep -x trial
 emulator -version >out/emulator-version
 img="$ANDROID_HOME/${pkg//;//}"
 sha256sum "$img"/{system.img,ramdisk.img,source.properties} >out/inputs
@@ -20,8 +26,9 @@ export ANDROID_SERIAL=emulator-5554
 adb start-server
 emulator @trial -port 5554 -accel on -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > emu.log 2>&1 &
 emu=$!
-trap 'adb emu kill >/dev/null 2>&1 || true; wait "$emu" || true' EXIT
+trap 'tail -35 emu.log; timeout 10 adb emu kill >/dev/null 2>&1 || kill "$emu" || true' EXIT
 bash build.sh >build.log 2>&1 || cat build.log
+kill -0 "$emu"
 boot(){
   timeout 180 adb wait-for-device || { tail -30 emu.log; return 1; }
   for i in {1..100}; do
