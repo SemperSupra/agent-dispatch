@@ -1,0 +1,73 @@
+name: Quest 3 A13 paired DSP completion and ARM guest interrupt
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-a13-irq.yml'
+      - 'rdte/quest3/a13/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: restore
+        with:
+          path: paired
+          key: a13-r1-4fc49f46dc95d4a27de2509e7fceb2931e91faeb-${{ hashFiles('rdte/quest3/a13/*.patch') }}
+      - name: Build source-pinned A12 shared DDR and E4 GICv3 map
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p paired out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison libfdt1
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > paired/source
+          echo 'addc88ecd5dc3ed998cb1a5ffcd2dae79cdabffe3905274317fc6912954b8ac2  rdte/quest3/a13/0001-ddr.patch' | sha256sum -c
+          echo '4fccd3cc1f9ca80d523496d944f3a29f2cd496dae60d5e431770ec06c0b4c998  rdte/quest3/a13/0002-gic.patch' | sha256sum -c
+          for p in rdte/quest3/a13/*.patch; do git -C qemu apply "$PWD/$p"; done
+          git -C qemu diff --check
+          git -C qemu diff > paired/changes.diff
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu,aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-debug-info --extra-cflags=-O1 > "$root/out/configure.log" 2>&1 || { tail -60 "$root/out/configure.log"; exit 1; }
+          timeout 1200 ninja -j"$(nproc)" qemu-system-hexagon qemu-system-aarch64 > "$root/out/build.log" 2>&1 || { tail -60 "$root/out/build.log"; exit 1; }
+          cd "$root"
+          cp qemu/build/qemu-system-{aarch64,hexagon} paired/
+          sha256sum paired/qemu-* > paired/binaries.sha256
+          dpkg-query -W gcc libfdt-dev libglib2.0-dev ninja-build > paired/packages.txt
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.restore.outputs.cache-hit != 'true'
+        with:
+          path: paired
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Verify the build and record both machine identities
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp paired/{source,changes.diff,binaries.sha256,packages.txt} out/
+          test "$(cat paired/source)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          sha256sum -c paired/binaries.sha256
+          cat paired/binaries.sha256
+          for a in aarch64 hexagon; do
+            ldd "paired/qemu-system-$a" > "out/$a.ldd"
+            if ! grep -q 'not found' "out/$a.ldd"; then
+              "paired/qemu-system-$a" --version | tee "out/$a.version"
+            fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a13-build
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
