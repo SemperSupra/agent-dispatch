@@ -59,6 +59,18 @@ func (f *fixture) api(t *testing.T) githubAPI {
 		if req.Method == http.MethodGet {
 			f.reads++
 			switch path {
+			case "/git/ref/tags/ad-rdte-consumed/" + testSource + "-canary":
+				if f.fault == "missing" {
+					return response(404, ""), nil
+				}
+				return response(200, refPayload(claimPrefix+testSource+"-canary", testSource)), nil
+			case "/actions/runs/99":
+				run := map[string]any{"id": 99, "run_attempt": 1, "head_branch": testTag, "head_sha": testSource, "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "display_title": "TrueNAS stock T5 canary " + testTag, "path": ".github/workflows/truenas-stock-t5-governed.yml", "actor": map[string]int{"id": 324390518}, "repository": map[string]string{"full_name": repository}}
+				if _, ok := run[f.fault]; ok {
+					run[f.fault] = nil
+				}
+				body, _ := json.Marshal(run)
+				return response(200, string(body)), nil
 			case "/rulesets/7":
 				updated, bypass, exclude := "2026-12-12T11:20:30.472+01:00", "", "[]"
 				switch f.fault {
@@ -97,7 +109,7 @@ func (f *fixture) api(t *testing.T) githubAPI {
 		}
 		ref := payload["ref"]
 		if len(payload) != 2 || payload["sha"] != testSource ||
-			ref != claimPrefix+testSource+"-canary" {
+			(ref != claimPrefix+testSource+"-canary" && ref != claimPrefix+testSource+"-guest") {
 			return nil, errors.New("test observed an unexpected mutation payload")
 		}
 		if f.created[ref] {
@@ -134,7 +146,7 @@ func TestExactStageProducesExistingReceiptSchema(t *testing.T) {
 	}
 }
 
-func TestGuestModeDoesNotContactGitHub(t *testing.T) {
+func TestGuestWithoutCanaryDoesNotContactGitHub(t *testing.T) {
 	f := &fixture{}
 	if _, err := reserve(f.api(t), envReader(environment()), "guest", testSource); err == nil || f.reads != 0 || f.posts != 0 {
 		t.Fatalf("guest mode reached provider: %v", err)
@@ -199,5 +211,34 @@ func TestAmbiguousAcknowledgementAndRedirectNeverRetry(t *testing.T) {
 				t.Fatalf("the native redirect was followed: %v", err)
 			}
 		})
+	}
+}
+
+func TestGuestBinding(t *testing.T) {
+	e := environment()
+	e["CANARY_RUN_ID"] = "99"
+	for _, fault := range []string{"missing", "id", "run_attempt", "head_branch", "head_sha", "event", "status", "conclusion", "display_title", "path", "actor", "repository", "drift", "branch", "tag-drift"} {
+		t.Run(fault, func(t *testing.T) {
+			f := &fixture{fault: fault}
+			if _, err := reserve(f.api(t), envReader(e), "guest", testSource); err == nil || f.posts != 0 {
+				t.Fatal("unbound guest claim")
+			}
+		})
+	}
+	f := &fixture{}
+	api := f.api(t)
+	r, err := reserve(api, envReader(e), "guest", testSource)
+	if err != nil || r.ClaimRef != claimPrefix+testSource+"-guest" || r.GuestLaunched || r.Mode != "guest" {
+		t.Fatal(r, err)
+	}
+	if _, err = reserve(api, envReader(e), "guest", testSource); err == nil {
+		t.Fatal("duplicate guest")
+	}
+	for _, id := range []string{"100", "0", "01", "invalid"} {
+		e["CANARY_RUN_ID"] = id
+		f := &fixture{}
+		if _, err = reserve(f.api(t), envReader(e), "guest", testSource); err == nil || f.reads != 0 || f.posts != 0 {
+			t.Fatal("bad prior run ID")
+		}
 	}
 }
