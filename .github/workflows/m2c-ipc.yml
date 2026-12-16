@@ -1,0 +1,33 @@
+name: Bionic IPC M2c
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/m2c-ipc.yml'
+      - 'rdte/m2c-ipc/rpc.c'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: |
+          set -euo pipefail
+          mkdir out
+          cp rdte/m2c-ipc/rpc.c out/
+          cc=$(find "$ANDROID_HOME/ndk" -name aarch64-linux-android34-clang | sort -V |tail -1)
+          "$cc" --version >out/compiler
+          "$cc" -O2 -Wall -Werror -fPIE -pie -o out/probe out/rpc.c
+          readelf -hld out/probe >out/elf
+          grep -q '/system/bin/linker64' out/elf
+          sha256sum out/* > digests
+          mv digests out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: m2c-bionic
+          path: out
+          retention-days: 7
