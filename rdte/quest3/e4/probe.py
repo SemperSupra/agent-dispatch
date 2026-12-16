@@ -60,6 +60,13 @@ def check_layout(raw):
     return {"start": pa, "end": pa + mem, "entry": entry}
 
 
+def reset_witness(registers, before, after):
+    # The loader restores its own ROMs. The plain RAM mailbox is not a ROM.
+    need(before == after and len(before) == 48, "unexpected mailbox change on reset")
+    need(len(registers) == 3 and not any(w & BIT for w in registers),
+         ("stale PPI after system_reset", registers))
+
+
 def controls():
     count = 0
     for i, regs in enumerate([[0, 0, 0], [0, BIT, 0], [BIT, BIT, BIT], [BIT, 0, 0]]):
@@ -80,6 +87,16 @@ def controls():
             else:
                 raise RuntimeError(f"false acceptance {i}/{k}")
     need(count == 59, count)
+    retained = struct.pack("<12I", *expected(2))
+    reset_witness([0, 0, 0], retained, retained)
+    for registers, memory in [([BIT, 0, 0], retained), ([0, BIT, 0], retained),
+                              ([0, 0, BIT], retained), ([0, 0, 0], bytes(48))]:
+        try:
+            reset_witness(registers, retained, memory)
+        except ValueError:
+            count += 1
+        else:
+            raise RuntimeError("stale or erased reset witness admitted")
     return count
 
 
@@ -155,16 +172,26 @@ def exercise(mode, d, r, td, stack):
         ch = Channels(td, proc, stack)
         prefix = b""
         observations = []
-        for epoch in (0, 1):
+        resets = []
+        last = None
+        # First reset after clean EOI, second during the live handler at gate 2.
+        for epoch, phases in enumerate((PHASES, PHASES[:3], PHASES)):
             if epoch:
                 ch.call("system_reset")
             need(not ch.call("query-status")["running"], "running during reset")
             need(ch.events.count("RESET") == epoch, ch.events)
+            if epoch:
+                path = OUT / f"{epoch}-reset.bin"
+                ch.call("pmemsave", val=CONTROL, size=48, filename=str(path))
+                regs = [ch.read(r + 0x10000 + off) for off in (0x100, 0x200, 0x300)]
+                reset_witness(regs, last, path.read_bytes())
+                need(uart.read_bytes() == prefix, "phantom output during reset")
+                resets.append(dict(epoch=epoch, previous=prefix[-1:].decode(), registers=regs))
             ids = [ch.read(base + 0xffe8) for base in (d, r)]
             need(all((v & 0xf0) == 0x30 for v in ids), ("PIDR2", ids))
             alt = MAPS["stock" if mode == "mapped" else "mapped"][0]
             need((ch.read(alt + 0xffe8) & 0xf0) != 0x30, "unexpected GIC alias")
-            for i, letter in enumerate(PHASES):
+            for i, letter in enumerate(phases):
                 if i:
                     ch.advance(i)
                 ch.call("cont")
@@ -178,15 +205,25 @@ def exercise(mode, d, r, td, stack):
                 need(not ch.call("query-status")["running"], "unstable snapshot")
                 path = OUT / f"{epoch}-{letter}.bin"
                 ch.call("pmemsave", val=CONTROL, size=48, filename=str(path))
-                words = list(struct.unpack("<12I", path.read_bytes()))
+                last = path.read_bytes()
+                words = list(struct.unpack("<12I", last))
                 regs = [ch.read(r + 0x10000 + off) for off in (0x100, 0x200, 0x300)]
                 need(uart.read_bytes() == prefix, (prefix, uart.read_bytes(), words, regs))
                 verify(i, words, regs)
                 observations.append(dict(epoch=epoch, phase=letter, words=words, registers=regs))
         ch.call("quit")
         need(proc.wait(timeout=4) == 0, "QEMU exit")
-        need(ch.events.count("SHUTDOWN") == 1 and ch.events.count("RESET") == 1, ch.events)
-        return dict(model=mode, events=ch.events, observations=observations, exit=proc.returncode)
+        need(ch.events.count("SHUTDOWN") == 1 and ch.events.count("RESET") == 2, ch.events)
+        trace = (OUT / "exceptions.log").read_bytes()
+        need(trace.count(b"Taking exception") == trace.count(b"Taking exception 5 [IRQ]") == 3,
+             "expected three IRQ entries only")
+        chunks = trace.split(b"Taking exception 5 [IRQ]")[1:]
+        need([chunk.count(b"Exception return") for chunk in chunks] == [1, 0, 1],
+             "expected clean service, interrupted service, clean service")
+        need(b"CPU Reset (CPU 0)" in chunks[1], "missing in-service reset")
+        need(uart.read_bytes() == b"BMAEBMABMAE", "unexpected serial sequence")
+        return dict(model=mode, events=ch.events, observations=observations,
+                    resets=resets, exit=proc.returncode)
     finally:
         if proc.poll() is None:
             proc.kill()
