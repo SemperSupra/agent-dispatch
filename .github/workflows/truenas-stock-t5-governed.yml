@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           python3 - <<'PY'
-          import json, os, pathlib, subprocess
+          import json, os, pathlib, re, subprocess
           root = pathlib.Path("t5")
           retired = (not os.path.lexists(root / "vm") and
                      subprocess.run(["pgrep", "-x", "qemu-system-x86"],
@@ -123,11 +123,18 @@ jobs:
               required = ("vendor_iso_digest", "installer_install_completed",
                           "installed_middleware_authenticated", "data_pool_created",
                           "apps_runtime_exercised", "app_lifecycle_exercised")
+              # Cross-check the writer's summaries against the underlying observations.
+              stages = ("install_result", "installed_middleware", "data_pool",
+                        "apps_runtime", "app_lifecycle")
+              digest = raw["source"]["observed_sha256"]
               passed = ((root / "completed").is_file() and
                         raw["target"] == dict(product="truenas", version="25.10.7",
                                               rung="T5", compute_fixture=None) and
                         raw["phase"] == "app-lifecycle" and raw["classification"] == "SUPPORTED" and
                         raw["oracleSatisfied"] is True and raw["outer_runtime_requested"] == "stock" and
+                        isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None and
+                        digest == raw["source"]["expected_sha256"] and
+                        all(raw[key]["oracleSatisfied"] is True for key in stages) and
                         all(raw["oracles"][key] is True for key in required))
           except (OSError, ValueError, KeyError, TypeError):
               passed = False
