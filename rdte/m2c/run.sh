@@ -1,5 +1,7 @@
 set -euo pipefail
 mkdir -p out
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends libpulse0 libnss3 libxcomposite1 libxcursor1 libxi6 libxtst6 libxkbcommon0 libxrandr2 libglu1-mesa libasound2t64 libxkbcommon-x11-0 libxcb-cursor0
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 echo "$GITHUB_SHA" >out/ref
 ls -l /dev/kvm
@@ -16,12 +18,12 @@ img="$ANDROID_HOME/${pkg//;//}"
 sha256sum "$img"/{system.img,ramdisk.img,source.properties} >out/inputs
 export ANDROID_SERIAL=emulator-5554
 adb start-server
-emulator @trial -port 5554 -accel on -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-metrics > emu.log 2>&1 &
+emulator @trial -port 5554 -accel on -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > emu.log 2>&1 &
 emu=$!
 trap 'adb emu kill >/dev/null 2>&1 || true; wait "$emu" || true' EXIT
 bash build.sh >build.log 2>&1 || cat build.log
 boot(){
-  timeout 180 adb wait-for-device
+  timeout 180 adb wait-for-device || { tail -30 emu.log; return 1; }
   for i in {1..100}; do
     if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]]; then break; fi
     sleep 2
