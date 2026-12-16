@@ -55,10 +55,11 @@ jobs:
           sha256sum runtime.apex payload.img > out/source
           debugfs -R 'ls -l /etc' payload.img
           debugfs -R 'ls -l /lib64/bionic' payload.img
-          for p in bin/linker64 lib64/bionic/{libc,libdl,libm}.so etc/NOTICE.html.gz; do
+          for p in bin/linker64 lib64/bionic/{libc,libdl,libm}.so; do
             debugfs -R "dump /$p out/${p##*/}" payload.img
             test -s "out/${p##*/}"
           done
+          unzip -p runtime.apex assets/NOTICE.html.gz > out/NOTICE.html.gz
           gzip -t out/NOTICE.html.gz
           readelf -hnd out/linker64 out/*.so > out/elf
           sha256sum out/* > sums
@@ -84,7 +85,9 @@ jobs:
           done
           grep -q FirstStageMain main.cpp
           grep -q SecondStageMain main.cpp
-          grep -q SelinuxSetupMain main.cpp
+          grep -q SetupSelinux main.cpp
+          grep -q SetupSelinux selinux.cpp
+          grep -q second_stage selinux.cpp
           grep -q LoadBootScripts init.cpp
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
