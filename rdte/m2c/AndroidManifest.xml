@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.m2test">
+ <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
+ <application android:allowBackup="false">
+  <activity android:name=".Client" android:exported="true"/>
+  <service android:name=".Echo" android:exported="false" android:process=":worker"/>
+ </application>
+</manifest>
