@@ -54,13 +54,20 @@ python3 -B tools/truenas-stock-t5-gate/test_run.py
 
 The guest emits structured start, heartbeat and exit events correlated by
 run ID. The reviewed workflow fixes the interval at 60 seconds (allowed
-range 10–300). Heartbeats show that the wrapper is waiting. They do not
-prove progress inside the VM. The harness output stays on the runner.
+range 10–300). Each heartbeat includes the last contiguous affirmative stage observed in the
+harness files and seconds since that observation advanced. Missing, partial
+or negative evidence stops advancement. The sampled stages are install,
+middleware, pool, Apps runtime and lifecycle. Short-lived records may disappear
+between samples. A stationary counter alone cannot diagnose a stalled VM.
+Only the final receipt and retirement checks determine the job outcome. The harness output stays on the runner.
 
 For offline reconciliation, save the original GitHub run JSON, consumed
 tag ref JSON and extracted reservation for each stage as
 `canary-run.json`, `canary-ref.json`, `canary-reservation.json` and the
-corresponding three `guest-` files. Include the extracted `stock-t5.json`.
+corresponding three `guest-` files. Include the extracted `stock-t5.json` and
+the three original individual job JSON responses named
+`canary-reserve-job.json`, `guest-reserve-job.json` and `guest-guest-job.json`
+(stage, then job name). A skipped guest job cannot establish execution.
 Supply the independently reviewed receiver SHA, tag and native run IDs.
 
 ```sh
