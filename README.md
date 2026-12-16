@@ -74,9 +74,22 @@ Supply the independently reviewed receiver SHA, tag and native run IDs.
 python3 tools/truenas-stock-t5-gate/verify_run.py "$EVIDENCE" "$SHA" "$TAG" "$CANARY_ID" "$GUEST_ID"
 ```
 
-This checks local record consistency only. Independently confirm provider
-origin, original artifact digests and job conclusions before accepting a
-result. Missing or contradictory records require reconciliation without retry.
+For release evidence add `--archives`. Keep the run, job and ref files above.
+Replace the three extracted receipts with the original ZIPs and individual
+GitHub artifact metadata responses. Use the stems `canary-reservation`,
+`guest-reservation` and `stock-t5` with suffixes `.zip` and `-artifact.json`.
+For example, pair `stock-t5.zip` with `stock-t5-artifact.json`.
+
+```sh
+python3 tools/truenas-stock-t5-gate/verify_run.py --archives "$EVIDENCE" "$SHA" "$TAG" "$CANARY_ID" "$GUEST_ID"
+```
+
+Archive mode checks the original size, SHA-256, artifact identity and run
+binding before reading the sole expected member in memory. It never falls
+back to extracted records. Without the flag only local record consistency
+is checked. Independently confirm the provider origin of the metadata and
+archive custody. Missing or contradictory evidence requires reconciliation
+without retry.
 
 ## Task contract
 
