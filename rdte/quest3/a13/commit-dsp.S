@@ -27,11 +27,13 @@ submit:
     memw(r3+#32) = r4
     memw(r7+#0) = r4
 poll:
-    r9 = memw(r3+#104)
-    p0 = cmp.eq(r9,r11)
-    if (!p0) jump next
+    // Sample the request before the retirement counter. A VM can be
+    // stopped mid-poll and resumed after ARM clears the request at EOI.
     r9 = memw(r3+#120)
     r6 = memw(r3+#28)
+    r13 = memw(r3+#104)
+    p0 = cmp.eq(r13,r11)
+    if (!p0) jump next
     p0 = cmp.eq(r9,r6)
     if (p0) jump decide
     p0 = cmp.gtu(r9,r11)
@@ -44,6 +46,7 @@ poll:
     memw(r3+#124) = r10
     jump poll
 decide:
+    r12 = r9
     // One writer, aligned retained word. A matching token survives reboot.
     // The generation in this word decides whether the immutable reply commits.
     r6 = memw(r3+#20)
@@ -55,7 +58,7 @@ decide:
     memw(r3+#20) = r10
     jump poll
 next:
-    r11 = r9
+    r11 = r13
     r6 = memw(r3+#28)
     p0 = cmp.eq(r6,#0)
     if (p0) jump advance
