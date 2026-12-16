@@ -138,8 +138,29 @@ sudo ip -n "$NS_BR" link del br1
 echo "MEMBERSHIP_RECOVERY_PASS"
 
 verify_dns() {
-  sudo ip netns exec "$NS_STA" busybox nslookup service.test. 198.18.41.1 > "$TMP/dns.out"
-  grep -Eq '(^|[[:space:]])198[.]18[.]41[.]77([[:space:]]|$)' "$TMP/dns.out"
+  sudo ip netns exec "$NS_STA" python3 - <<'PY'
+import socket, struct
+# One IPv4 A question inside the synthetic topology.
+q = b'\x07service\x04test\x00\x00\x01\x00\x01'
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(4)
+    client.connect(('198.18.41.1', 53))
+    client.send(struct.pack('!6H', 1234, 256, 1, 0, 0, 0) + q)
+    data = client.recv(4096)
+ident, flags, questions, answers, _, _ = struct.unpack('!6H', data[:12])
+if (ident, flags & 0x820f, questions, answers) != (1234, 0x8000, 1, 1) or data[12:12+len(q)] != q:
+    raise SystemExit("unexpected DNS response header or question")
+answer = data[12+len(q):]
+if answer.startswith(b'\xc0\x0c'):
+    answer = answer[2:]
+elif answer.startswith(q[:-4]):
+    answer = answer[len(q)-4:]
+else:
+    raise SystemExit("unexpected answer name")
+kind, cls, ttl, size = struct.unpack('!HHIH', answer[:10])
+if (kind, cls, size, answer[10:14]) != (1, 1, 4, socket.inet_aton('198.18.41.77')):
+    raise SystemExit("unexpected DNS A record")
+PY
   echo "ISOLATED_DNS_PASS $1"
 }
 verify_dns initial
