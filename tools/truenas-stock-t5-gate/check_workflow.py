@@ -31,7 +31,8 @@ for job in w["jobs"].values():
             subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
 code = j["steps"][-2]["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 keys = "vendor_iso_digest installer_install_completed installed_middleware_authenticated data_pool_created apps_runtime_exercised app_lifecycle_exercised".split()
-for case in [
+stages = ["install_result", "installed_middleware", "data_pool", "apps_runtime", "app_lifecycle"]
+cases = [
     "ok",
     "leftover",
     "no_receipt",
@@ -41,7 +42,12 @@ for case in [
     "wrong_runtime",
     "running",
     "invalid",
-] + keys:
+    "digest_mismatch",
+    "invalid_digest",
+    "missing_stage",
+    "non_boolean_stage",
+] + keys + stages
+for case in cases:
     with tempfile.TemporaryDirectory() as d:
         root = pathlib.Path(d) / "t5"
         root.mkdir()
@@ -63,6 +69,17 @@ for case in [
             oracles={k: k != case for k in keys},
             extra="MUST_NOT_APPEAR",
         )
+        digest = "invalid" if case == "invalid_digest" else "a" * 64
+        raw["source"] = {
+            "expected_sha256": digest,
+            "observed_sha256": "b" * 64 if case == "digest_mismatch" else digest,
+        }
+        for stage in stages:
+            raw[stage] = {"oracleSatisfied": stage != case}
+        if case == "missing_stage":
+            del raw["install_result"]
+        if case == "non_boolean_stage":
+            raw["apps_runtime"]["oracleSatisfied"] = 1
         if case != "no_receipt":
             (root / "raw.json").write_text(
                 "{" if case == "invalid" else json.dumps(raw)
@@ -89,4 +106,4 @@ for case in [
             and "MUST_NOT_APPEAR" not in result
             and json.loads(result)["product_accepted"] is False
         ), case
-print("15 report cases passed")
+print(f"{len(cases)} report cases passed")
