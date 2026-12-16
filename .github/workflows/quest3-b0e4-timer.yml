@@ -7,7 +7,77 @@ on:
 permissions:
   contents: read
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler
+          python3 -O rdte/quest3/e4/probe.py controls
+      - name: Fetch immutable public GPL Meta kernel source once
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/quest3-eureka-kernel"
+          mkdir -p "$K"
+          git -C "$K" init -q
+          git -C "$K" remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C "$K" sparse-checkout init --cone
+          git -C "$K" sparse-checkout set \
+             arch/arm64/boot/dts/oculus arch/arm64/boot/dts/qcom \
+             arch/arm64/boot/dts/vendor include techpack/camera/dt-bindings
+          timeout 240s git -C "$K" -c protocol.version=2 \
+             -c fetch.fsckobjects=true fetch --depth=1 --filter=blob:none \
+             origin dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          timeout 240s git -C "$K" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$K" rev-parse HEAD)" = dbc2bc83a2b673f5d1c24ee9dadb0cd708ffda3f
+          test -L "$K/arch/arm64/boot/dts/oculus/vendor-base"
+          test -f "$K/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h"
+          test -f "$K/include/dt-bindings/camera/msm-camera.h"
+          SOURCE_BYTES="$(du -sb "$K" | cut -f1)"
+          echo "B0E4:HYDRATED_PUBLIC_BYTES=$SOURCE_BYTES"
+          test "$SOURCE_BYTES" -le 629145600
+      - name: Validate the source timer and GIC dependency at the original digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/quest3-eureka-kernel"
+          OUT="$RUNNER_TEMP/quest3-b0e4"
+          mkdir -p "$OUT"
+          python3 rdte/quest3/b0e2b2_eureka_root_dtb.py native \
+             --source "$K" --out "$OUT/root"
+          f="$OUT/root/eureka.dtb"
+          echo "3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  $f" | sha256sum -c -
+          g=/soc/interrupt-controller@17200000
+          test "$(fdtget -tx "$f" /soc ranges)" = "0 0 0 ffffffff"
+          test "$(fdtget -tx "$f" /soc interrupt-parent)" = "$(fdtget -tx "$f" "$g" phandle)"
+          test "$(fdtget -ts "$f" "$g" compatible)" = "arm,gic-v3"
+          test "$(fdtget -tx "$f" "$g" '#interrupt-cells')" = 3
+          test "$(fdtget -tx "$f" "$g" reg)" = "17200000 10000 17260000 100000"
+          test "$(fdtget -tx "$f" "$g" redistributor-stride)" = "0 20000"
+          test "$(fdtget -ts "$f" /soc/timer compatible)" = "arm,armv8-timer"
+          test "$(fdtget -tu "$f" /soc/timer clock-frequency)" = 19200000
+          test "$(fdtget -tx "$f" /soc/timer interrupts)" = "1 d ff08 1 e ff08 1 b ff08 1 c ff08"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: b0e4-source
+          path: ${{ runner.temp }}/quest3-b0e4/
+          retention-days: 14
   native:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [mapped, stock]
+    env:
+      MODEL: ${{ matrix.model }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -24,7 +94,7 @@ jobs:
         id: restore
         with:
           path: emulator
-          key: e4-r1-4fc49f46dc95d4a27de2509e7fceb2931e91faeb-${{ hashFiles('rdte/quest3/e4/0001-gic-map.patch') }}
+          key: e4-${{ matrix.model == 'mapped' && 'r1' || 'stock1' }}-4fc49f46dc95d4a27de2509e7fceb2931e91faeb-${{ hashFiles('rdte/quest3/e4/0001-gic-map.patch') }}
       - name: Build isolated upstream QEMU with the three-line downstream map
         if: steps.restore.outputs.cache-hit != 'true'
         run: |
@@ -33,7 +103,9 @@ jobs:
           git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
           git -C qemu checkout --detach FETCH_HEAD
           test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
-          git -C qemu apply "$PWD/rdte/quest3/e4/0001-gic-map.patch"
+          if [[ "$MODEL" = mapped ]]; then
+            git -C qemu apply "$PWD/rdte/quest3/e4/0001-gic-map.patch"
+          fi
           mkdir emulator qemu/build
           git -C qemu rev-parse HEAD > emulator/source
           git -C qemu diff > emulator/changes.diff
@@ -58,15 +130,26 @@ jobs:
           emulator/qemu-system-aarch64 --version | tee out/version
           emulator/qemu-system-aarch64 -nodefaults -nic none -display none -cpu cortex-a57,cntfrq=19200000 -m 128M -smp 1 -machine virt,gic-version=3,highmem=off,its=off,dumpdtb=out/model.dtb
           dtc -q -I dtb -O dts out/model.dtb > out/model.dts
-          fdtget -tx out/model.dtb /intc@17200000 reg | tee out/gic
-          test "$(cat out/gic)" = "0 17200000 0 10000 0 17260000 0 100000"
+          if [[ "$MODEL" = mapped ]]; then
+            fdtget -tx out/model.dtb /intc@17200000 reg | tee out/gic
+            test "$(cat out/gic)" = "0 17200000 0 10000 0 17260000 0 100000"
+          else
+            test ! -s out/changes.diff
+            fdtget -tx out/model.dtb /intc@8000000 reg | tee out/gic
+            test "$(cat out/gic)" = "0 8000000 0 10000 0 80a0000 0 f60000"
+          fi
           fdtget -tx out/model.dtb /timer interrupts | tee out/timer
           grep -Eq '^1 d 4 1 e 4 1 b 4 1 a 4' out/timer
+      - name: Masked expiry, guest IRQ, independent MMIO readback and reset
+        run: |
+          set -euo pipefail
+          dpkg-query -W gcc binutils-aarch64-linux-gnu device-tree-compiler libfdt-dev libglib2.0-dev > out/packages.txt
+          timeout 60s python3 rdte/quest3/e4/probe.py "$MODEL"
       - name: Preserve original model evidence and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: b0e4-model
+          name: b0e4-${{ matrix.model }}
           path: out/
           retention-days: 14
           if-no-files-found: warn
