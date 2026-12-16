@@ -152,7 +152,8 @@ type reservation struct {
 
 func reserve(api githubAPI, env func(string) string, mode, source string) (reservation, error) {
 	tag, currentRun := env("GITHUB_REF_NAME"), env("GITHUB_RUN_ID")
-	if mode != "canary" || !executorTagPattern.MatchString(tag) ||
+	prior := env("CANARY_RUN_ID")
+	if !((mode == "canary" && prior == "") || (mode == "guest" && positiveDecimal.MatchString(prior) && prior != currentRun)) || !executorTagPattern.MatchString(tag) ||
 		!positiveDecimal.MatchString(currentRun) || !commitSHA.MatchString(source) ||
 		env("GITHUB_REPOSITORY") != repository || env("GITHUB_ACTOR_ID") != appActorID ||
 		env("GITHUB_EVENT_NAME") != "workflow_dispatch" || env("GITHUB_RUN_ATTEMPT") != "1" ||
@@ -177,6 +178,11 @@ func reserve(api githubAPI, env func(string) string, mode, source string) (reser
 	if err := api.call(http.MethodGet, "/git/ref/heads/"+tag, http.StatusNotFound, nil, nil); err != nil {
 		return reservation{}, err
 	}
+	if mode == "guest" {
+		if err := verifyCanary(api, prior, tag, source); err != nil {
+			return reservation{}, err
+		}
+	}
 	claim := claimPrefix + source + "-" + mode
 	var marker protectedRef
 	// Creation is the only mutation. Do not retry on a missed acknowledgement.
@@ -192,7 +198,7 @@ func reserve(api githubAPI, env func(string) string, mode, source string) (reser
 }
 
 func main() {
-	mode := flag.String("mode", "", "reservation stage: canary")
+	mode := flag.String("mode", "", "reservation stage: canary or guest")
 	source := flag.String("source-sha", "", "exact reviewed workflow source SHA")
 	flag.Parse()
 	if flag.NArg() != 0 {
@@ -213,4 +219,37 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+}
+
+// Require both the source claim and the completed native run before a guest claim.
+func verifyCanary(api githubAPI, prior, tag, source string) error {
+	var marker protectedRef
+	if err := api.call(http.MethodGet, "/git/ref/tags/ad-rdte-consumed/"+source+"-canary", http.StatusOK, nil, &marker); err != nil {
+		return err
+	}
+	if !marker.matches(claimPrefix+source+"-canary", source) {
+		return errors.New("canary claim mismatch")
+	}
+	var run struct {
+		ID                              uint64
+		RunAttempt                      int    `json:"run_attempt"`
+		HeadBranch                      string `json:"head_branch"`
+		HeadSHA                         string `json:"head_sha"`
+		DisplayTitle                    string `json:"display_title"`
+		Event, Path, Status, Conclusion string
+		Actor                           struct{ ID uint64 }
+		Repository                      struct {
+			FullName string `json:"full_name"`
+		}
+	}
+	if err := api.call(http.MethodGet, "/actions/runs/"+prior, http.StatusOK, nil, &run); err != nil {
+		return err
+	}
+	if strconv.FormatUint(run.ID, 10) != prior || run.RunAttempt != 1 || run.HeadBranch != tag || run.HeadSHA != source ||
+		run.DisplayTitle != "TrueNAS stock T5 canary "+tag || run.Event != "workflow_dispatch" ||
+		run.Path != ".github/workflows/truenas-stock-t5-governed.yml" || run.Status != "completed" || run.Conclusion != "success" ||
+		strconv.FormatUint(run.Actor.ID, 10) != appActorID || run.Repository.FullName != repository {
+		return errors.New("matching successful first-attempt canary required")
+	}
+	return nil
 }
