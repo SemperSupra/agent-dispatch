@@ -1,0 +1,26 @@
+name: ARM64 first stage controls
+on:
+  pull_request:
+    paths: ['rdte/m2d/**','.github/workflows/m2d.yml']
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30,34]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: bash rdte/m2d/control.sh ${{ matrix.api }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stage-${{ matrix.api }}
+          path: evidence
+          retention-days: 7
