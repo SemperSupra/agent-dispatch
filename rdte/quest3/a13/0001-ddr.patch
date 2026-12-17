@@ -1,0 +1,23 @@
+diff --git a/hw/hexagon/virt.c b/hw/hexagon/virt.c
+index b750472..37ee409 100644
+--- a/hw/hexagon/virt.c
++++ b/hw/hexagon/virt.c
+@@ -244,9 +244,15 @@ static void virt_init(MachineState *ms)
+     vms->apb_clk = clock_new(OBJECT(ms), "apb-pclk");
+     clock_set_hz(vms->apb_clk, 24000000);
+ 
+-    memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",
+-                           ms->ram_size, &error_fatal);
+-    memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);
++    /* Only consume an explicitly supplied backend; retain the private DDR default. */
++    if (ms->memdev) {
++        g_assert(ms->ram);
++        memory_region_add_subregion(vms->sys, 0x0, ms->ram);
++    } else {
++        memory_region_init_ram(&vms->parent_obj.ram, NULL, "ddr.ram",
++                               ms->ram_size, &error_fatal);
++        memory_region_add_subregion(vms->sys, 0x0, &vms->parent_obj.ram);
++    }
+ 
+     if (m_cfg->l2tcm_size) {
+         memory_region_init_ram(&vms->tcm, NULL, "tcm.ram", m_cfg->l2tcm_size,

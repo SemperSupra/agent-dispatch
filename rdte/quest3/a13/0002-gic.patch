@@ -1,0 +1,17 @@
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -179,3 +179,3 @@
+     /* GIC distributor and CPU interfaces sit inside the CPU peripheral space */
+-    [VIRT_GIC_DIST] =           { 0x08000000, 0x00010000 },
++    [VIRT_GIC_DIST] =           { 0x17200000, 0x00010000 },
+     [VIRT_GIC_CPU] =            { 0x08010000, 0x00010000 },
+@@ -187,3 +187,3 @@
+     /* This redistributor space allows up to 2*64kB*123 CPUs */
+-    [VIRT_GIC_REDIST] =         { 0x080A0000, 0x00F60000 },
++    [VIRT_GIC_REDIST] =         { 0x17260000, 0x00100000 },
+     /* The GICv5 uses this address range differently from GICv2/v3/v4 */
+@@ -219,3 +219,3 @@
+     [VIRT_GWDT_CONTROL] =       { 0x0f001000, 0x00001000 },
+-    [VIRT_PCIE_MMIO] =          { 0x10000000, 0x2eff0000 },
++    [VIRT_PCIE_MMIO] =          { 0x18000000, 0x26ff0000 },
+     [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
