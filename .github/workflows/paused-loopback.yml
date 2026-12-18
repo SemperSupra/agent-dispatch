@@ -1,0 +1,164 @@
+name: Paused loopback check
+on:
+  push:
+    branches: ['qualification/paused-loopback-20261218']
+    paths: ['.github/workflows/paused-loopback.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Install distribution emulator
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios
+          qemu-system-x86_64 --version
+      - name: Verify three loopback forwards and release
+        shell: bash
+        run: |
+          set -eu
+          pin=$(sha256sum /usr/bin/qemu-system-x86_64 | cut -d' ' -f1)
+          sudo env -i PATH=/usr/bin:/bin EXPECTED_SHA256="$pin" timeout 35s python3 -IB - <<'PY'
+          """One paused, diskless Linux TCG process. No guest traffic."""
+          import hashlib
+          import signal
+          import sys
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          from contextlib import ExitStack
+          
+          
+          def require(ok):
+              if not ok:
+                  raise RuntimeError("forwarding evidence mismatch")
+          
+          
+          def bind_all(ports):
+              with ExitStack() as stack:
+                  bound = []
+                  for port in ports:
+                      s = stack.enter_context(socket.socket())
+                      s.bind(("127.0.0.1", port))
+                      bound.append(s.getsockname()[1])
+                  return bound
+          
+          
+          def identity(pid):
+              return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+          
+          
+          def exclusive(pid, sockets):
+              mounts = [row.split() for row in Path("/proc/mounts").read_text().splitlines()]
+              opts, = [row[3] for row in mounts if row[1:3] == ["/proc", "proc"]]
+              require(not any(x.startswith("hidepid=") and x not in ("hidepid=0","hidepid=off") for x in opts.split(",")))
+              for proc in Path("/proc").iterdir():
+                  if not proc.name.isdecimal() or int(proc.name) == pid:
+                      continue
+                  try:
+                      for fd in (proc / "fd").iterdir():
+                          try:
+                              require(os.readlink(fd) not in sockets)
+                          except FileNotFoundError:
+                              continue
+                  except (FileNotFoundError, ProcessLookupError):
+                      continue
+          
+          
+          def listeners(pid, ports, birth):
+              require(identity(pid) == birth)
+              sockets = set()
+              root = Path("/proc") / str(pid)
+              owned = {os.readlink(fd) for fd in (root / "fd").iterdir()}
+              found = []
+              for table in ("tcp", "tcp6"):
+                  for line in (root / "net" / table).read_text().splitlines()[1:]:
+                      cols = line.split()
+                      if cols[3] != "0A":
+                          continue
+                      host, number = cols[1].split(":")
+                      port = int(number, 16)
+                      ours = f"socket:[{cols[9]}]" in owned
+                      if ours or port in ports:
+                          require(ours and table == "tcp" and host == "0100007F")
+                          sockets.add(f"socket:[{cols[9]}]")
+                          found.append(port)
+              require(sorted(found) == sorted(ports))
+              exclusive(pid, sockets)
+              require(identity(pid) == birth)
+          
+          
+          def check_table(text, plan):
+              actual = []
+              for line in text.splitlines():
+                  if "HOST_FORWARD" in line:
+                      cols = line.split()
+                      require(cols[0] == "TCP[HOST_FORWARD]" and cols[2] == "127.0.0.1"
+                              and cols[4] == "10.0.2.15")
+                      actual.append((int(cols[3]), int(cols[5])))
+              require(sorted(actual) == sorted(plan))
+          
+          
+          def main(report):
+              binary = Path("/usr/bin/qemu-system-x86_64")
+              report["binary"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+              require(report["binary"] == os.environ.get("EXPECTED_SHA256"))
+              ports = bind_all([0]*3)
+              plan = list(zip(ports, (8000, 8001, 8002), strict=True))
+              nic = "user,model=e1000,restrict=on" + "".join(
+                  f",hostfwd=tcp:127.0.0.1:{src}-10.0.2.15:{dst}" for src, dst in plan)
+              cmd = [str(binary), "-machine", "pc,accel=tcg", "-S", "-m", "64",
+                     "-nodefaults", "-display", "none", "-nic", nic, "-qmp", "stdio"]
+              with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, close_fds=True) as proc:
+                  def reply():
+                      while True:
+                          obj = json.loads(proc.stdout.readline())
+                          if "event" not in obj:
+                              return obj
+          
+                  def command(name, **args):
+                      print(json.dumps(dict(execute=name, arguments=args)), file=proc.stdin, flush=True)
+                      return reply()["return"]
+          
+                  try:
+                      birth = identity(proc.pid)
+                      require(os.path.samefile(binary, f"/proc/{proc.pid}/exe"))
+                      report["version"] = reply()["QMP"]["version"]["qemu"]
+                      command("qmp_capabilities")
+                      require(command("query-status")["running"] is False)
+                      listeners(proc.pid, ports, birth)
+                      table = command("human-monitor-command", **{"command-line": "info usernet"})
+                      report["forward_rows"] = [line.strip() for line in table.splitlines() if "HOST_FORWARD" in line]
+                      check_table(table, plan)
+                      listeners(proc.pid, ports, birth)
+                      command("quit")
+                      require(proc.wait(timeout=5) == 0)
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+              bind_all(ports)
+              report["status"] = "PASS"
+          
+          
+          def expired(*_):
+              raise TimeoutError("deadline")
+          
+          
+          if __name__ == "__main__":
+              report = {"status": "RECONCILIATION_REQUIRED"}
+              signal.signal(signal.SIGALRM, expired)
+              signal.alarm(20)
+              try:
+                  main(report)
+              except Exception as exc:
+                  report["error"] = type(exc).__name__
+                  import traceback
+                  report["lines"] = [f.lineno for f in traceback.extract_tb(exc.__traceback__)]
+              finally:
+                  signal.alarm(0)
+                  print(json.dumps(report))
+              sys.exit(report["status"] != "PASS")
+          PY
