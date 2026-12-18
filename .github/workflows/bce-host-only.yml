@@ -1,0 +1,28 @@
+name: BCE host-only placement
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  placement:
+    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.repository.private == false && github.run_attempt == '1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/bce_host
+      - name: Verify reviewed files and check host without creating a VM
+        working-directory: scripts/bce_host
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'HASHES'
+          e9387c7e894c6c6bc7f611d974ff98cbac8d97fbcd18dde0b145f37c68b0925d  bce_host.py
+          36be1f8950d0ee49e69f780e8c7b759a504639412f5d798e073cae209eb9f3b3  placement.py
+          a770b96729f70d091b558ae722f08e48106dd3d6fdd83b487b64b2782158699d  test_host.py
+          HASHES
+          python3 -IB test_host.py
+          python3 -IB placement.py
