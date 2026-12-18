@@ -30,6 +30,8 @@ RECEIPT_FIELDS = {
     "workload",
 }
 RESULT_FIELDS = {
+    request.STUDIO_PROFILE: {"classification", "oracle_verified", "source_sha256",
+                             "node_version", "exit_code", "counts"},
     toolbelt.PROFILE: {
         "classification", "oracle_verified", "fixture_retired", "runtime_evidence_sha256",
         "harness_commit", "foundry_commit",
@@ -220,6 +222,20 @@ def evaluate(
         raise VerdictError("WORKLOAD_RESULT_FIELDS_UNTRUSTED")
     if result["classification"] != "PASS" or result["oracle_verified"] is not True:
         raise VerdictError("WORKLOAD_ORACLE_NOT_VERIFIED")
+    if p["workload"] == request.STUDIO_PROFILE:
+        # 3 labels x 3 sizes x two binary factors. Every label/size has one
+        # exact match, one benign reorder, and two conflicting rows.
+        blocks = 3 * 3
+        expected = {"mode": "reference simulation", "cells": blocks*4,
+                    "indexWrong": blocks*2, "idWrong": 0, "idStaleOverwrite": blocks*2,
+                    "guardRejected": blocks*3, "guardSafe": blocks, "inputUnchanged": blocks*4,
+                    "rowGuardApplied": blocks*2, "rowGuardRejected": blocks*2}
+        if (result["source_sha256"] != "a619c1bd1110c7170982e5020d33b2709365a83569e772624996678fefdb21e1"
+                or type(result["exit_code"]) is not int or result["exit_code"] != 0
+                or not isinstance(result["node_version"], str)
+                or not re.fullmatch(r"v22[.][0-9]+[.][0-9]+", result["node_version"])
+                or json.dumps(result["counts"], sort_keys=True) != json.dumps(expected, sort_keys=True)):
+            raise VerdictError("STUDIO_ORACLE_MISMATCH")
     if p["workload"] == toolbelt.PROFILE:
         # #1544's independently retained 62-control receipt has no timestamps,
         # session IDs, secrets, or per-run nondeterministic fields.

@@ -23,6 +23,7 @@ FIELDS = {
     "data_class", "max_attempts", "max_cost_usd",
 }
 PROFILES = {
+    profile.STUDIO_PROFILE: profile.STUDIO_PATH,
     "cpu-x64-arithmetic-v1": "requests/gha/cpu-x64-arithmetic-v1.json",
     "browserparity-chromium-fixture-v1": "requests/gha/browserparity-chromium-fixture-v1.json",
     "cpu-arm64-contract-v1": "requests/gha/cpu-arm64-contract-v1.json",

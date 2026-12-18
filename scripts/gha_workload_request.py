@@ -26,7 +26,10 @@ SHAPES = {"ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64"}
 TOOLBELT_PROFILE = "toolbelt-m1-anchored-timeline-v1"
 FOUNDRY_DIRECTORY_PROFILE = "foundry-ioc-directory-custody-v1"
 WORKLOADS = {"arithmetic-oracle", "sealed-contract-native", "microsoft-devproxy-mock", "azurite-blob-transport", "mail-synthetic-baseline", "mail-openworker-policy", "mail-ragmail-loss-witness", "mail-evidence-go-challenge", "mail-openworker-headless-mail", "mail-openworker-scripted", "mail-temporal-swipl-r2","mail-temporal-postgres-r2", "mail-temporal-xtdb-r2","mail-xtdb-frozen-oracle-r3", "mail-qwen-real-cpu"}
-WORKLOADS.update((TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE, "browserparity-chromium-fixture"))
+STUDIO_PROFILE = "studio-replay-v1"
+STUDIO_PATH = "requests/gha/studio-replay-v1.json"
+STUDIO_DIGEST = "8bedd13cb334cfa87ee95b45316bc391042ad06d0c3b5e90f02ed349ea2aebe1"
+WORKLOADS.update((STUDIO_PROFILE, TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE, "browserparity-chromium-fixture"))
 FIELDS = {"schema", "assignment_id", "runner", "workload", "timeout_seconds",
           "data_class", "max_attempts", "max_cost_usd"}
 MAX_BYTES = 4096
@@ -58,6 +61,10 @@ def read_request(name: str) -> tuple[dict, str]:
     if not isinstance(obj["workload"], str) or obj["workload"] not in WORKLOADS:
         raise Denied("WORKLOAD_NOT_ALLOWED")
     fixed_profile = obj["workload"]
+    if (name == STUDIO_PATH or fixed_profile == STUDIO_PROFILE) and (
+            name != STUDIO_PATH or fixed_profile != STUDIO_PROFILE or
+            hashlib.sha256(raw).hexdigest() != STUDIO_DIGEST):
+        raise Denied("STUDIO_FIXED_PROFILE_REQUIRED")
     if fixed_profile in (TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE) and (
         name != f"requests/gha/{fixed_profile}.json"
         or obj["assignment_id"] != fixed_profile
@@ -112,6 +119,9 @@ def plan(name: str) -> dict:
 
 
 def _execute(workload: str, timeout: int) -> dict:
+    if workload == STUDIO_PROFILE:
+        from studio_replay_profile import execute
+        return execute(ROOT, timeout)
     if workload == TOOLBELT_PROFILE:
         from toolbelt_timeline_profile import execute
         return execute(ROOT, timeout)
@@ -819,7 +829,7 @@ def _execute(workload: str, timeout: int) -> dict:
     raise Denied("WORKLOAD_NOT_ALLOWED")
 
 
-def run(name: str, expected_digest: str) -> dict:
+def run(name: str, expected_digest: str, *, typed_assignment=False) -> dict:
     p = plan(name)
     if not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or expected_digest != p["request_sha256"]:
         raise Denied("REQUEST_DIGEST_CHANGED")
@@ -830,6 +840,11 @@ def run(name: str, expected_digest: str) -> dict:
         runner_arch in (("X64",) if machine == "x86_64" else ("ARM64",))
     )
     run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if p["workload"] == STUDIO_PROFILE:
+        if not typed_assignment:
+            raise Denied("STUDIO_REQUIRES_TYPED_ASSIGNMENT")
+        if run_attempt != "1":
+            raise Denied("STUDIO_FIRST_NATIVE_ATTEMPT_REQUIRED")
     if verified and p["workload"] == TOOLBELT_PROFILE and run_attempt != "1":
         raise Denied("TOOLBELT_FIRST_NATIVE_ATTEMPT_REQUIRED")
     if verified and p["workload"] == FOUNDRY_DIRECTORY_PROFILE and run_attempt != "1":
@@ -865,6 +880,8 @@ def main() -> int:
     opts = parser.parse_args()
     try:
         p = plan(opts.request)
+        if p["workload"] == STUDIO_PROFILE:
+            raise Denied("STUDIO_REQUIRES_TYPED_ASSIGNMENT")
         if p["workload"] == "browserparity-chromium-fixture":
             raise Denied("BROWSER_REQUIRES_TYPED_ASSIGNMENT")
         if opts.action == "plan":

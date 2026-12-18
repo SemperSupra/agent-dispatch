@@ -175,6 +175,19 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
         }
     elif profile_id == "cpu-x64-arithmetic-v1":
         fixed_result = profile._execute("arithmetic-oracle", 30)
+    elif profile_id == profile.STUDIO_PROFILE:
+        # Synthetic v2 contract only. test_studio_replay exercises the real Node fixture.
+        fixed_result = {
+            "classification": "PASS", "oracle_verified": True,
+            "source_sha256": "a619c1bd1110c7170982e5020d33b2709365a83569e772624996678fefdb21e1",
+            "node_version": "v22.0.0", "exit_code": 0,
+            "counts": {
+                "mode": "reference simulation", "cells": 36, "indexWrong": 18,
+                "idWrong": 0, "idStaleOverwrite": 18, "guardRejected": 27,
+                "guardSafe": 9, "inputUnchanged": 36, "rowGuardApplied": 18,
+                "rowGuardRejected": 18,
+            },
+        }
     elif profile_id == toolbelt.PROFILE:
         fixed_result = {
             "oracle_verified": True, "classification": "PASS", "fixture_retired": True,
