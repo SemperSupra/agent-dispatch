@@ -358,6 +358,39 @@ class AssignmentExecutionTests(unittest.TestCase):
                 trusted_receipt_sha256=hashlib.sha256(encoded).hexdigest())
 
 
+    def test_assignment_window_includes_issue_and_excludes_expiry(self):
+        doc = fresh()
+        raw = json.dumps(doc)
+        start = contract._timestamp(doc["issued_at"])
+        end = contract._timestamp(doc["expires_at"])
+        tick = timedelta(microseconds=1)
+        for clock in (start - timedelta(seconds=30), start - tick, end, end + tick):
+            with self.subTest(clock=clock), self.assertRaisesRegex(
+                contract.Denied, "ASSIGNMENT_EXPIRED_OR_FUTURE"
+            ):
+                contract.admit(raw, trusted_source_sha=SOURCE, now=clock)
+        for clock in (start, end - tick):
+            with self.subTest(clock=clock):
+                plan = contract.admit(raw, trusted_source_sha=SOURCE, now=clock)
+                self.assertEqual(plan["assignment_id"], doc["assignment_id"])
+
+    def test_execution_rechecks_window_before_work_even_after_valid_plan(self):
+        doc = fresh()
+        raw = json.dumps(doc)
+        start = contract._timestamp(doc["issued_at"])
+        end = contract._timestamp(doc["expires_at"])
+        with patch.object(contract, "datetime", wraps=datetime) as clock, \
+                patch.object(profile, "run") as workload:
+            clock.now.return_value = start
+            digest = execute.plan(raw, SOURCE)["assignment_sha256"]
+            for instant in (start - timedelta(seconds=1), end):
+                clock.now.return_value = instant
+                with self.subTest(instant=instant), self.assertRaisesRegex(
+                    contract.Denied, "ASSIGNMENT_EXPIRED_OR_FUTURE"
+                ):
+                    execute.run(raw, SOURCE, digest)
+            workload.assert_not_called()
+
     def test_historical_oracle_remains_replayable_after_assignment_expiry(self):
         raw, p, receipt, encoded = built()
         recorded = json.loads(raw)
@@ -381,6 +414,8 @@ class AssignmentExecutionTests(unittest.TestCase):
         ).replace(tzinfo=timezone.utc)
         for native_time in (
             (start - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            (start - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            (start - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             recorded["expires_at"],
         ):
             with self.subTest(native_time=native_time), self.assertRaisesRegex(
