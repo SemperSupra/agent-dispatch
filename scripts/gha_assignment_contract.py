@@ -48,7 +48,6 @@ NONCE = re.compile(r"^[0-9a-f]{32}$")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 MAX_BYTES = 2048
 MAX_TTL_SECONDS = 900
-CLOCK_SKEW_SECONDS = 30
 
 
 class Denied(ValueError):
@@ -117,7 +116,8 @@ def admit(raw: str | bytes, *, trusted_source_sha: str,
     clock = now or datetime.now(timezone.utc)
     if clock.tzinfo is None:
         raise Denied("TRUSTED_CLOCK_INVALID")
-    if (issued - clock).total_seconds() > CLOCK_SKEW_SECONDS or expires <= clock:
+    # Live admission and native run evidence must agree on the same interval.
+    if not issued <= clock < expires:
         raise Denied("ASSIGNMENT_EXPIRED_OR_FUTURE")
     for old in prior_identities:
         if not isinstance(old, (list, tuple)) or len(old) != 2:
