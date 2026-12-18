@@ -84,7 +84,14 @@ For example, pair `stock-t5.zip` with `stock-t5-artifact.json`.
 python3 tools/truenas-stock-t5-gate/verify_run.py --archives "$EVIDENCE" "$SHA" "$TAG" "$CANARY_ID" "$GUEST_ID"
 ```
 
-Archive mode checks the original size, SHA-256, artifact identity and run
+Archive mode requires unabridged native responses. It cross-checks the
+workflow, repository IDs, triggering App, attempt, job tag, runner label
+and hosted runner group recorded by GitHub.
+Each named reservation, lifecycle, retirement and evidence step must appear
+once, in workflow order, with a successful conclusion. If these step names
+change, review the verifier and the workflow together.
+
+The verifier checks the original size, SHA-256, artifact identity and run
 binding before reading the sole expected member in memory. It never falls
 back to extracted records. Without the flag only local record consistency
 is checked. Independently confirm the provider origin of the metadata and
