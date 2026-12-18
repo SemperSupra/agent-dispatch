@@ -273,7 +273,10 @@ def run(raw: str, source_sha: str, digest: str) -> dict:
         browser_launch_plan(p, os.environ)
         # Never launch until the exact dependency and evidence custody path is qualified.
         raise contract.Denied("BROWSER_DEPENDENCY_CUSTODY_NOT_QUALIFIED")
-    native = profile.run(p["profile_path"], p["profile_sha256"])
+    if p["profile_id"] == profile.STUDIO_PROFILE:
+        native = profile.run(p["profile_path"], p["profile_sha256"], typed_assignment=True)
+    else:
+        native = profile.run(p["profile_path"], p["profile_sha256"])
     native.update({
         "schema": RECEIPT_V2,
         "assignment_id": p["assignment_id"],
