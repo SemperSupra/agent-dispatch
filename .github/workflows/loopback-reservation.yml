@@ -1,0 +1,81 @@
+name: Loopback reservation
+on:
+  push:
+    branches: ['qualification/loopback-20261218-a']
+    paths: ['.github/workflows/loopback-reservation.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check reservation, timeout and parent disconnect
+        shell: bash
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/loopback_test.py" <<'PY'
+          """Check Linux loopback reservation and release without accepting connections."""
+          import errno
+          import json
+          import select
+          import socket
+          import subprocess
+          import sys
+          import unittest
+          from contextlib import ExitStack
+          
+          
+          def reserve(count):
+              with ExitStack() as stack:
+                  ports = []
+                  for _ in range(count):
+                      handle = stack.enter_context(socket.socket())
+                      handle.bind(("127.0.0.1", 0))
+                      ports.append(handle.getsockname()[1])
+                  print(json.dumps(ports), flush=True)
+                  if not select.select([sys.stdin], [], [], 3)[0]:
+                      return 2
+                  return 0 if sys.stdin.buffer.read(1) == b"R" else 3
+          
+          
+          class Reservation(unittest.TestCase):
+              def exercise(self, count, signal, status):
+                  with subprocess.Popen([sys.executable, "-IB", __file__, "child", str(count)],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={}) as child:
+                      try:
+                          self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                          ports = json.loads(child.stdout.readline(1024))
+                          self.assertEqual(len(ports), count)
+                          self.assertEqual(len(set(ports)), count)
+                          for port in ports:
+                              with socket.socket() as other, self.assertRaises(OSError) as exc:
+                                  other.bind(("127.0.0.1", port))
+                              self.assertEqual(exc.exception.errno, errno.EADDRINUSE)
+                          if signal is None:
+                              child.wait(timeout=6)
+                          else:
+                              child.communicate(signal, timeout=5)
+                          self.assertEqual(child.returncode, status)
+                      finally:
+                          if child.poll() is None:
+                              child.kill()
+                  with ExitStack() as stack:
+                      for port in ports:
+                          stack.enter_context(socket.socket()).bind(("127.0.0.1", port))
+          
+              def test_release(self):
+                  self.exercise(3, b"R", 0)
+          
+              def test_timeout(self):
+                  self.exercise(2, None, 2)
+          
+              def test_eof(self):
+                  self.exercise(1, b"", 3)
+          
+          
+          if __name__ == "__main__":
+              if len(sys.argv) == 3 and sys.argv[1] == "child" and sys.argv[2] in ("1", "2", "3"):
+                  sys.exit(reserve(int(sys.argv[2])))
+              unittest.main()
+          PY
+          python3 -IB "$RUNNER_TEMP/loopback_test.py" -v
