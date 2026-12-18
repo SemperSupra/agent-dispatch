@@ -17,6 +17,47 @@ TAG = "ad-rdte-stock-t5-v1.2.3"
 
 
 class Qualification(unittest.TestCase):
+    def check_archive_bindings(self, args, records):
+        root = args[0]
+        jobs = yaml.load(Path(FLOW).read_text(), Loader=yaml.BaseLoader)["jobs"]
+        mutations = {}
+        for stem, record in records.items():
+            native = dict(record)
+            if stem.endswith("-run"):
+                native.update(workflow_id=451063111, repository=dict(full_name=REPO, id=1350205857),
+                              head_repository=dict(id=1350205857), triggering_actor=dict(id=324390518))
+                changes = [dict(workflow_id=1), dict(repository=dict(full_name=REPO, id=1)),
+                           dict(head_repository=dict(id=1)), dict(triggering_actor=dict(id=1))]
+            elif stem.endswith("-job"):
+                steps = [dict(name=s["name"], status="completed", conclusion="success")
+                         for s in jobs[record["name"]]["steps"] if "name" in s]
+                native.update(head_branch=TAG, labels=["ubuntu-24.04"], runner_group_name="GitHub Actions",
+                              steps=steps)
+                changes = [dict(head_branch="other"), dict(labels=["self-hosted"]),
+                           dict(runner_group_name="other"), dict(steps=[]),
+                           dict(steps=steps[1:]), dict(steps=steps[::-1]), dict(steps=steps + steps[:1])]
+                for change in (dict(conclusion="failure"), dict(conclusion="skipped"), dict(status="in_progress")):
+                    changes.append(dict(steps=steps[:-1] + [{**steps[-1], **change}]))
+            else:
+                continue
+            path = root / (stem + ".json")
+            path.write_text(json.dumps(native))
+            variants = [{**native, **change} for change in changes]
+            if stem.endswith("-job"):
+                variants.append({k: v for k, v in native.items() if k != "run_attempt"})
+            mutations[path] = variants
+        verify(*args, archives=True)
+        for path, variants in mutations.items():
+            original = path.read_text()
+            for index, variant in enumerate(variants):
+                with self.subTest(file=path.name, variant=index):
+                    try:
+                        path.write_text(json.dumps(variant))
+                        with self.assertRaises((ValueError, KeyError)):
+                            verify(*args, archives=True)
+                    finally:
+                        path.write_text(original)
+
     def test_receipts(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -60,7 +101,7 @@ class Qualification(unittest.TestCase):
                                               head_branch=TAG, repository_id=1350205857,
                                               head_repository_id=1350205857))
                 (root / (stem + "-artifact.json")).write_text(json.dumps(meta))
-            verify(*args, archives=True)
+            self.check_archive_bindings(args, records)
             sidecar = root / "stock-t5-artifact.json"
             for change in (dict(id=1), dict(digest="sha256:" + "0"*64), dict(size_in_bytes=0),
                            dict(name="wrong"), dict(workflow_run={**meta["workflow_run"], "id": 99})):
@@ -83,6 +124,7 @@ class Qualification(unittest.TestCase):
                 verify(*args, archives=True)
             for name, record in records.items():
                 path = root / (name + ".json")
+                path.write_text(json.dumps(record))
                 original = path.read_text()
                 for key in record:
                     with self.subTest(name=name, key=key):

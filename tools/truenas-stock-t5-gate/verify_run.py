@@ -12,6 +12,20 @@ import sys
 
 HARNESS = "0201c178cb34d6ea8902bbac548dc95d3919b648"
 REPO = "SemperSupra/agent-dispatch"
+REPO_ID = 1350205857
+REQUIRED_STEPS = {
+    "reserve": [
+        "Build the stock T5 reservation gate",
+        "Verify the exact protected source and consume the one-use reservation",
+        "Retain the native reservation receipt",
+    ],
+    "guest": [
+        "Check stock KVM prerequisites",
+        "Exercise one synthetic stock T5 lifecycle",
+        "Independently check retirement and minimize evidence",
+        "Retain only the fixed public report",
+    ],
+}
 
 
 def unique(pairs):
@@ -52,7 +66,7 @@ def archived(root, stem, source, tag, run_id, seen):
     seen.add(identity)
     binding = meta["workflow_run"]
     for key, expected in dict(id=run_id, head_sha=source, head_branch=tag,
-                              repository_id=1350205857, head_repository_id=1350205857).items():
+                              repository_id=REPO_ID, head_repository_id=REPO_ID).items():
         require(binding[key], expected)
     with (root / (stem + ".zip")).open("rb") as stream:
         data = stream.read(1048577)
@@ -66,6 +80,25 @@ def archived(root, stem, source, tag, run_id, seen):
         if info.file_size > 65536 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError("unexpected member")
         return json.loads(archive.read(info), object_pairs_hook=unique)
+
+
+def check_native_job(job, name, tag):
+    """Cross-check the required steps in the original job response."""
+    require(job["run_attempt"], 1)
+    require(job["head_branch"], tag)
+    require(job["labels"], ["ubuntu-24.04"])
+    require(job["runner_group_name"], "GitHub Actions")
+    if not isinstance(job["steps"], list):
+        raise ValueError("invalid steps")
+    required = REQUIRED_STEPS[name]
+    observed = []
+    for step in job["steps"]:
+        # GitHub also supplies setup, checkout and finalization steps.
+        if step["name"] in required:
+            require(step["status"], "completed")
+            require(step["conclusion"], "success")
+            observed.append(step["name"])
+    require(observed, required)
 
 
 def verify(root, source, tag, canary, guest, archives=False):
@@ -92,13 +125,20 @@ def verify(root, source, tag, canary, guest, archives=False):
             require(run[key], value)
         require(run["actor"]["id"], 324390518)
         require(run["repository"]["full_name"], REPO)
+        if archives:
+            require(run["workflow_id"], 451063111)
+            require(run["repository"]["id"], REPO_ID)
+            require(run["head_repository"]["id"], REPO_ID)
+            require(run["triggering_actor"]["id"], 324390518)
         jobs = ("reserve",) if mode == "canary" else ("reserve", "guest")
         for name in jobs:
             job = read(root / f"{mode}-{name}-job.json")
             for key, value in dict(name=name, run_id=run_id, head_sha=source,
                                    status="completed", conclusion="success").items():
                 require(job[key], value)
-            if "run_attempt" in job:
+            if archives:
+                check_native_job(job, name, tag)
+            elif "run_attempt" in job:
                 require(job["run_attempt"], 1)
             identity = job["id"]
             if type(identity) is not int or identity <= 0 or identity in job_ids:
