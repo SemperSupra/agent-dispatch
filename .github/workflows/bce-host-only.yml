@@ -21,8 +21,8 @@ jobs:
           set -euo pipefail
           sha256sum --strict -c <<'HASHES'
           e9387c7e894c6c6bc7f611d974ff98cbac8d97fbcd18dde0b145f37c68b0925d  bce_host.py
-          3e3cc78b8f6419a1f3c3007f1e763eace9bea4635cfd938c8ae3ed5b7be7d9e9  placement.py
-          7b8b16f3e2dddbf269ae6b97914270d386fca26dbf5f7264292ea7ea029b5635  test_host.py
+          95515b27f8e9d8a8f55b36192a5b0454bad0081155acd840a65793e37ec397e0  placement.py
+          34dbf82f68241bd4b7c2fdd395cf6f4e749a733c0d530dd2831b195117fafe4f  test_host.py
           HASHES
           python3 -IB test_host.py
           python3 -IB placement.py
