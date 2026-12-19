@@ -1,7 +1,7 @@
 {
   "schema": "semper-supra.runner-runtime-templates/v1",
-  "authority": "SemperSupra/agent-dispatch-private#514",
-  "reference_authority": "SemperSupra/agent-dispatch-private#223",
+  "authority": "owner-review-required",
+  "reference_authority": "public-github-hosted-runner-capability-reference",
   "policy": {
     "gha_reference_is_compatibility_contract_not_hardware_clone": true,
     "passive_census_is_not_admission": true,
@@ -151,234 +151,61 @@
     }
   },
   "sovereign_template_candidates": {
-    "truenas-ubuntu-24.04-x64": {
+    "synthetic-linux-x64-vm": {
       "classification": "GHA_COMPATIBLE_DELTA",
+      "status": "DISCOVERY",
+      "host_class": "fictional-disposable-linux-virtual-machine",
       "reference": "ubuntu-24.04",
-      "host_class": "truenas",
       "materialization_candidates": [
-        "truenas-vm-libvirt"
+        "synthetic-virtual-machine"
       ],
-      "status": "OPEN",
       "required_local_oracles": [
-        "template:ubuntu-24.04-x64-exact-source",
-        "runner:github-actions-bootstrap",
-        "lifecycle:ephemeral-retirement",
-        "reference-predicates:all"
+        "primitive:fictional-isolated-boot",
+        "workload:fictional-native-contract"
       ],
-      "claim_boundary": "Full ubuntu-24.04 GHA parity includes Docker, sudo-KVM VCPU, native/docker contract and Android-emulator predicates; use the VM materialization path unless another backend independently reproduces all of them."
+      "claim_boundary": "Synthetic example only. No real host, tested VM, placement, deployment or admission claim."
     },
-    "truenas-ubuntu-26.04-x64": {
+    "synthetic-linux-slim-x64": {
       "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "ubuntu-26.04",
-      "host_class": "truenas",
-      "materialization_candidates": [
-        "truenas-vm-libvirt"
-      ],
-      "status": "OPEN",
-      "required_local_oracles": [
-        "template:ubuntu-26.04-x64-exact-source",
-        "runner:github-actions-bootstrap",
-        "lifecycle:ephemeral-retirement",
-        "reference-predicates:all"
-      ],
-      "claim_boundary": "No 26.04 inheritance from a qualified 24.04 image or from another TrueNAS release."
-    },
-    "bigmac-ubuntu-24.04-arm64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "ubuntu-24.04-arm",
-      "host_class": "bigmac",
-      "materialization_candidates": [
-        "apple-virtualization-framework"
-      ],
-      "status": "OPEN",
-      "required_local_oracles": [
-        "template:ubuntu-24.04-arm64-exact-source",
-        "runner:github-actions-bootstrap",
-        "lifecycle:ephemeral-retirement",
-        "reference-predicates:all"
-      ],
-      "claim_boundary": "Native ARM64 virtualization may satisfy the GHA ARM workload contract without copying GitHub's physical host implementation."
-    },
-    "bigmac-ubuntu-26.04-arm64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "ubuntu-26.04-arm",
-      "host_class": "bigmac",
-      "materialization_candidates": [
-        "apple-virtualization-framework"
-      ],
-      "status": "OPEN",
-      "required_local_oracles": [
-        "template:ubuntu-26.04-arm64-exact-source",
-        "runner:github-actions-bootstrap",
-        "lifecycle:ephemeral-retirement",
-        "reference-predicates:all"
-      ],
-      "claim_boundary": "No 26.04 inheritance from 24.04; Docker and native ARM workload predicates must be proven independently."
-    },
-    "truenas-ubuntu-slim-x64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
+      "status": "DISCOVERY",
+      "host_class": "fictional-disposable-linux-container",
       "reference": "ubuntu-slim",
-      "host_class": "truenas",
       "materialization_candidates": [
-        "truenas-container-v1",
-        "truenas-apps"
+        "synthetic-container"
       ],
-      "status": "OPEN",
       "required_local_oracles": [
-        "runner:github-actions-bootstrap",
-        "workload:agent-dispatch-contract-native",
-        "lifecycle:ephemeral-retirement"
+        "primitive:fictional-container-boundary",
+        "workload:fictional-native-contract"
       ],
-      "claim_boundary": "Reproduce the qualified slim workload contract, not GitHub's proprietary image internals."
+      "claim_boundary": "Synthetic example only. A container does not inherit complete virtual-machine or hosted-runner equivalence."
     },
-    "bigmac-macos-26-arm64": {
+    "synthetic-windows-arm64": {
       "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "macos-26",
-      "host_class": "bigmac",
-      "materialization_candidates": [
-        "native-macos"
-      ],
       "status": "DISCOVERY",
-      "required_local_oracles": [
-        "host:macos-26-arm64-exact-version",
-        "primitive:rosetta-x86_64",
-        "workload:ios-simulator-sdk-compile",
-        "runner:github-actions-bootstrap"
-      ],
-      "claim_boundary": "Native Apple Silicon is a candidate only when the local macOS/toolchain version and GHA reference predicates are current and independently observed."
-    },
-    "bigmac-xcode-27-arm64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "xcode-27",
-      "host_class": "bigmac",
-      "materialization_candidates": [
-        "native-macos"
-      ],
-      "status": "DISCOVERY",
-      "required_local_oracles": [
-        "toolchain:xcode-27-exact-version",
-        "primitive:rosetta-x86_64",
-        "workload:ios-simulator-sdk-compile",
-        "runner:github-actions-bootstrap"
-      ],
-      "claim_boundary": "Xcode label parity is toolchain-contract parity; macOS host differences remain explicit."
-    },
-    "windows-dev-windows-2025-x64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
-      "reference": "windows-2025",
-      "host_class": "windows-dev",
-      "materialization_candidates": [
-        "hyper-v"
-      ],
-      "status": "OPEN",
-      "required_local_oracles": [
-        "template:windows-2025-x64-legal-source",
-        "runner:github-actions-bootstrap",
-        "reference-predicates:all",
-        "lifecycle:ephemeral-retirement"
-      ],
-      "claim_boundary": "Hosted Windows evidence is the compatibility contract; WinBot backend admission remains a separate product gate."
-    },
-    "bigmac-windows-11-arm64": {
-      "classification": "GHA_COMPATIBLE_DELTA",
+      "host_class": "fictional-windows-virtual-machine",
       "reference": "windows-11-arm",
-      "host_class": "bigmac",
       "materialization_candidates": [
-        "apple-virtualization-framework"
+        "synthetic-windows-guest"
       ],
+      "required_local_oracles": [
+        "primitive:fictional-windows-boot",
+        "workload:fictional-windows-contract"
+      ],
+      "claim_boundary": "Synthetic example only. No real device, architecture parity, execution or placement has been qualified."
+    },
+    "synthetic-enhanced-linux-x64": {
+      "classification": "SOVEREIGN_ENHANCED",
       "status": "DISCOVERY",
-      "required_local_oracles": [
-        "template:windows-11-arm64-legal-source",
-        "runner:github-actions-bootstrap",
-        "reference-predicates:all",
-        "lifecycle:ephemeral-retirement"
-      ],
-      "claim_boundary": "ARM Windows materialization requires a legal image path and independent Hyper-V/control-surface evidence; no inference from macOS ARM capability."
-    },
-    "truenas-linux-x64-nvidia-gpu": {
-      "classification": "SOVEREIGN_ENHANCED",
-      "compatible_base": "truenas-ubuntu-24.04-x64",
-      "host_class": "truenas",
-      "status": "OPEN",
+      "host_class": "fictional-enhanced-runtime",
+      "compatible_base": "synthetic-linux-x64-vm",
       "enhancements": [
-        "accelerator:nvidia-gpu",
-        "workload:gpu-compute-or-inference"
+        "synthetic:disposable-extra-capability"
       ],
       "required_local_oracles": [
-        "gpu:device-visible-in-runner",
-        "gpu:driver-runtime-callable",
-        "gpu:bounded-compute-or-inference",
-        "gpu:cleanup-and-reuse"
+        "primitive:fictional-extra-capability",
+        "workload:fictional-enhancement-oracle"
       ],
-      "claim_boundary": "GPU presence in the sovereign census does not imply guest/container passthrough, runtime callability, or workload support."
-    },
-    "truenas-linux-x64-high-throughput": {
-      "classification": "SOVEREIGN_ENHANCED",
-      "compatible_base": "truenas-ubuntu-24.04-x64",
-      "host_class": "truenas",
-      "status": "OPEN",
-      "enhancements": [
-        "capacity:larger-local-memory-envelope",
-        "capacity:local-storage-throughput"
-      ],
-      "required_local_oracles": [
-        "capacity:bounded-memory",
-        "capacity:bounded-storage",
-        "workload:representative-high-throughput"
-      ],
-      "claim_boundary": "Capacity measurements are placement evidence only after a representative workload shows material benefit."
-    },
-    "bigmac-macos-arm64-enhanced": {
-      "classification": "SOVEREIGN_ENHANCED",
-      "compatible_base": "bigmac-macos-26-arm64",
-      "host_class": "bigmac",
-      "status": "DISCOVERY",
-      "enhancements": [
-        "accelerator:apple-metal",
-        "capacity:large-unified-memory",
-        "workload:local-apple-silicon-inference"
-      ],
-      "required_local_oracles": [
-        "metal:device-and-runtime-callable",
-        "memory:bounded-large-working-set",
-        "workload:representative-local-inference"
-      ],
-      "claim_boundary": "Apple Silicon performance and unified-memory advantages are sovereign extensions, not assumptions imported into GHA parity."
-    },
-    "windows-dev-hyperv-enhanced": {
-      "classification": "SOVEREIGN_ENHANCED",
-      "compatible_base": "windows-dev-windows-2025-x64",
-      "host_class": "windows-dev",
-      "status": "OPEN",
-      "enhancements": [
-        "primitive:hyperv-local-control",
-        "primitive:wsl-local-control",
-        "network:sovereign-lan-integration"
-      ],
-      "required_local_oracles": [
-        "hyperv:local-lifecycle",
-        "wsl:local-lifecycle",
-        "network:bounded-sovereign-path"
-      ],
-      "claim_boundary": "Local Hyper-V/WSL/LAN authority is an enhanced sovereign surface and must remain separated from hosted-runner compatibility evidence."
-    },
-    "truenas-system-container-x64": {
-      "classification": "SOVEREIGN_ENHANCED",
-      "compatible_base": "truenas-ubuntu-slim-x64",
-      "host_class": "truenas",
-      "status": "OPEN",
-      "enhancements": [
-        "primitive:system-container-lifecycle",
-        "primitive:systemd-init",
-        "workload:ephemeral-linux-runner"
-      ],
-      "required_local_oracles": [
-        "container:systemd-init",
-        "runner:github-actions-bootstrap",
-        "workload:representative-container-runner",
-        "lifecycle:ephemeral-retirement"
-      ],
-      "claim_boundary": "The TrueNAS system-container runner is a sovereign specialized extension of the lightweight Linux contract; it must not be advertised as full ubuntu-24.04 GHA parity unless it independently proves that class's Docker/KVM/Android predicates."
+      "claim_boundary": "Synthetic inheritance example only; additional capability must be proved independently, and no placement is admitted."
     }
   },
   "acceptance_rungs": {
