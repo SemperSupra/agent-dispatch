@@ -117,6 +117,8 @@ class Placement(unittest.TestCase):
         with patch.object(os, "getgroups", return_value=[]):
             args = p.service_args("bce-123-1.service")
         self.assertFalse(any(a.startswith("--property=SupplementaryGroups=") for a in args))
+        self.assertIn("--property=DeviceAllow=/dev/kvm rw", args)
+        self.assertIn("--property=PrivateDevices=no", args)
 
     def test_child_error_sanitized(self):
         with patch.object(h, "group", return_value=h.ROOT / "other"):
@@ -125,7 +127,7 @@ class Placement(unittest.TestCase):
                 p.child("bce-123-1.service")
             self.assertEqual(ctx.exception.code, 3)
             self.assertEqual(json.loads(buf.getvalue()),
-                             {"stage": "child", "error": "ValueError", "label": "placement"})
+                             {"stage": "child", "step": "check_cgroup", "error": "ValueError", "label": "placement"})
 
         leaf = h.ROOT / "system.slice/bce-123-1.service"
         with patch.object(h, "group", return_value=leaf), \
@@ -138,7 +140,7 @@ class Placement(unittest.TestCase):
                 p.child("bce-123-1.service")
             self.assertEqual(ctx.exception.code, 3)
             self.assertEqual(json.loads(buf.getvalue()),
-                             {"stage": "child", "error": "PermissionError", "errno": 13})
+                             {"stage": "child", "step": "open_kvm", "error": "PermissionError", "errno": 13})
 
     def test_main_called_process_error_stages(self):
         cases = [
@@ -147,8 +149,8 @@ class Placement(unittest.TestCase):
             ("systemd", subprocess.CalledProcessError(1, ["sudo"], stderr=b"Failed to start transient service unit\n"),
              "systemd_run_failed", None),
             ("child", subprocess.CalledProcessError(
-                3, ["sudo"], output=json.dumps({"stage": "child", "error": "PermissionError", "errno": 13}).encode()),
-             "child_failed", {"stage": "child", "error": "PermissionError", "errno": 13}),
+                3, ["sudo"], output=json.dumps({"stage": "child", "step": "open_kvm", "error": "PermissionError", "errno": 13}).encode()),
+             "child_failed", {"stage": "child", "step": "open_kvm", "error": "PermissionError", "errno": 13}),
         ]
         env = {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_ARCH": "X64",
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}

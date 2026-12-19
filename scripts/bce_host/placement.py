@@ -31,22 +31,30 @@ def service_args(name):
                  "--property=CPUQuota=200%", "--property=TasksMax=512",
                  "--property=KillMode=control-group", "--property=RuntimeMaxSec=60",
                  "--property=TimeoutStopSec=10", "--property=NoNewPrivileges=yes",
+                 "--property=DeviceAllow=/dev/kvm rw", "--property=PrivateDevices=no",
                  "--", "/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "--child", name])
     return args
 
 
 def child(name):
+    step = "check_cgroup"
     try:
         leaf = host.group()
         host.check(leaf == host.ROOT / "system.slice" / name, "placement")
+        step = "check_uid"
         host.check(os.getuid() != 0 and len(os.sched_getaffinity(0)) >= 2, "service_identity")
+        step = "check_headroom"
         host.check(host.headroom(leaf.parent, 11*host.GIB) >= 11*host.GIB, "service_ancestors")
+        step = "open_kvm"
         with open("/dev/kvm", "r+b", buffering=0) as device:
+            step = "ioctl_kvm"
             api = fcntl.ioctl(device, 0xAE00)  # KVM_GET_API_VERSION, no VM creation
+        step = "check_kvm_api"
         host.check(api == 12, "kvm_api")
+        step = "counters"
         print(json.dumps(dict(host.counters(leaf), unit=name, uid=os.getuid(), kvm_api=api)))
     except (ValueError, OSError) as exc:
-        detail = {"stage": "child", "error": type(exc).__name__}
+        detail = {"stage": "child", "step": step, "error": type(exc).__name__}
         if isinstance(exc, ValueError) and str(exc).isascii():
             detail["label"] = str(exc)[:64]
         elif isinstance(exc, OSError) and exc.errno is not None:
