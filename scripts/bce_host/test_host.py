@@ -1,5 +1,7 @@
 """Offline resource fixtures and an actual loopback-only process lifecycle."""
 from dataclasses import replace
+import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bce_host as h
+import placement as p
 
 
 class Host(unittest.TestCase):
@@ -104,6 +107,69 @@ class Host(unittest.TestCase):
                     child.stdin.close()
                     if child.poll() is None:
                         child.terminate()
+
+
+class Placement(unittest.TestCase):
+    def test_service_args_supplementary_groups(self):
+        with patch.object(os, "getgroups", return_value=[1001, 108]):
+            args = p.service_args("bce-123-1.service")
+        self.assertIn("--property=SupplementaryGroups=1001 108", args)
+        with patch.object(os, "getgroups", return_value=[]):
+            args = p.service_args("bce-123-1.service")
+        self.assertFalse(any(a.startswith("--property=SupplementaryGroups=") for a in args))
+
+    def test_child_error_sanitized(self):
+        with patch.object(h, "group", return_value=h.ROOT / "other"):
+            buf = io.StringIO()
+            with patch.object(sys, "stdout", buf), self.assertRaises(SystemExit) as ctx:
+                p.child("bce-123-1.service")
+            self.assertEqual(ctx.exception.code, 3)
+            self.assertEqual(json.loads(buf.getvalue()),
+                             {"stage": "child", "error": "ValueError", "label": "placement"})
+
+        leaf = h.ROOT / "system.slice/bce-123-1.service"
+        with patch.object(h, "group", return_value=leaf), \
+             patch.object(os, "getuid", return_value=1001), \
+             patch.object(os, "sched_getaffinity", return_value={0, 1}), \
+             patch.object(h, "headroom", return_value=11 * h.GIB), \
+             patch("builtins.open", side_effect=PermissionError(13, "Permission denied")):
+            buf = io.StringIO()
+            with patch.object(sys, "stdout", buf), self.assertRaises(SystemExit) as ctx:
+                p.child("bce-123-1.service")
+            self.assertEqual(ctx.exception.code, 3)
+            self.assertEqual(json.loads(buf.getvalue()),
+                             {"stage": "child", "error": "PermissionError", "errno": 13})
+
+    def test_main_called_process_error_stages(self):
+        cases = [
+            ("sudo", subprocess.CalledProcessError(1, ["sudo"], stderr=b"sudo: a password is required\n"),
+             "sudo_failed", None),
+            ("systemd", subprocess.CalledProcessError(1, ["sudo"], stderr=b"Failed to start transient service unit\n"),
+             "systemd_run_failed", None),
+            ("child", subprocess.CalledProcessError(
+                3, ["sudo"], output=json.dumps({"stage": "child", "error": "PermissionError", "errno": 13}).encode()),
+             "child_failed", {"stage": "child", "error": "PermissionError", "errno": 13}),
+        ]
+        env = {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_ARCH": "X64",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        distro = {"ID": "ubuntu", "VERSION_ID": "26.04"}
+        for name, exc, expected_reason, expected_child in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp, \
+                 patch.dict(os.environ, dict(env, RUNNER_TEMP=tmp), clear=True), \
+                 patch.object(h, "preflight", return_value={"failed": []}), \
+                 patch.object(p.platform, "freedesktop_os_release", return_value=distro), \
+                 patch.object(os, "getuid", return_value=1001), \
+                 patch.object(h, "absent", return_value=True), \
+                 patch.object(p.subprocess, "run", side_effect=exc):
+                buf = io.StringIO()
+                with patch.object(sys, "stdout", buf):
+                    rc = p.main()
+                self.assertEqual(rc, 2)
+                report = json.loads(buf.getvalue())
+                self.assertEqual(report["failure"], "CalledProcessError")
+                self.assertEqual(report["returncode"], exc.returncode)
+                self.assertEqual(report["reason"], expected_reason)
+                self.assertEqual(report.get("child_error"), expected_child)
 
 
 if __name__ == "__main__":

@@ -22,24 +22,54 @@ def unit():
 
 
 def service_args(name):
-    return ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
-            "--unit=" + name, "--uid=" + str(os.getuid()), "--gid=" + str(os.getgid()),
-            "--property=MemoryMax=10G", "--property=MemorySwapMax=0",
-            "--property=CPUQuota=200%", "--property=TasksMax=512",
-            "--property=KillMode=control-group", "--property=RuntimeMaxSec=60",
-            "--property=TimeoutStopSec=10", "--property=NoNewPrivileges=yes",
-            "--", "/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "--child", name]
+    args = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+            "--unit=" + name, "--uid=" + str(os.getuid()), "--gid=" + str(os.getgid())]
+    groups = os.getgroups()
+    if groups:
+        args.append("--property=SupplementaryGroups=" + " ".join(str(g) for g in groups))
+    args.extend(["--property=MemoryMax=10G", "--property=MemorySwapMax=0",
+                 "--property=CPUQuota=200%", "--property=TasksMax=512",
+                 "--property=KillMode=control-group", "--property=RuntimeMaxSec=60",
+                 "--property=TimeoutStopSec=10", "--property=NoNewPrivileges=yes",
+                 "--", "/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "--child", name])
+    return args
 
 
 def child(name):
-    leaf = host.group()
-    host.check(leaf == host.ROOT / "system.slice" / name, "placement")
-    host.check(os.getuid() != 0 and len(os.sched_getaffinity(0)) >= 2, "service_identity")
-    host.check(host.headroom(leaf.parent, 11*host.GIB) >= 11*host.GIB, "service_ancestors")
-    with open("/dev/kvm", "r+b", buffering=0) as device:
-        api = fcntl.ioctl(device, 0xAE00)  # KVM_GET_API_VERSION, no VM creation
-    host.check(api == 12, "kvm_api")
-    print(json.dumps(dict(host.counters(leaf), unit=name, uid=os.getuid(), kvm_api=api)))
+    try:
+        leaf = host.group()
+        host.check(leaf == host.ROOT / "system.slice" / name, "placement")
+        host.check(os.getuid() != 0 and len(os.sched_getaffinity(0)) >= 2, "service_identity")
+        host.check(host.headroom(leaf.parent, 11*host.GIB) >= 11*host.GIB, "service_ancestors")
+        with open("/dev/kvm", "r+b", buffering=0) as device:
+            api = fcntl.ioctl(device, 0xAE00)  # KVM_GET_API_VERSION, no VM creation
+        host.check(api == 12, "kvm_api")
+        print(json.dumps(dict(host.counters(leaf), unit=name, uid=os.getuid(), kvm_api=api)))
+    except (ValueError, OSError) as exc:
+        detail = {"stage": "child", "error": type(exc).__name__}
+        if isinstance(exc, ValueError) and str(exc).isascii():
+            detail["label"] = str(exc)[:64]
+        elif isinstance(exc, OSError) and exc.errno is not None:
+            detail["errno"] = exc.errno
+        print(json.dumps(detail, sort_keys=True))
+        raise SystemExit(3)
+
+
+def _classify_called_process_error(exc):
+    child_detail = None
+    if exc.stdout:
+        try:
+            parsed = json.loads(exc.stdout)
+            if isinstance(parsed, dict) and parsed.get("stage") == "child":
+                child_detail = parsed
+        except (ValueError, UnicodeDecodeError):
+            pass
+    if child_detail is not None:
+        return "child_failed", child_detail
+    stderr_text = (exc.stderr or b"").decode("utf-8", errors="replace").lower()
+    if "sudo:" in stderr_text or "a password is required" in stderr_text:
+        return "sudo_failed", None
+    return "systemd_run_failed", None
 
 
 def main():
@@ -70,8 +100,17 @@ def main():
                    and host.port_free(host.PORT), "residue")
         report["unit_removed"] = True
         report["placement"] = "HOST_CHECK_ONLY"
+    except subprocess.CalledProcessError as exc:
+        report["failure"] = type(exc).__name__
+        report["returncode"] = exc.returncode
+        reason, child_detail = _classify_called_process_error(exc)
+        report["reason"] = reason
+        if child_detail is not None:
+            report["child_error"] = child_detail
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         report["failure"] = type(exc).__name__
+        if isinstance(exc, ValueError) and str(exc).isascii():
+            report["reason"] = str(exc)[:64]
     print(json.dumps(report, sort_keys=True))
     return 0 if report["placement"] == "HOST_CHECK_ONLY" else 2
 
