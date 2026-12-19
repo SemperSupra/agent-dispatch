@@ -1,5 +1,7 @@
 """One fixed host-only placement check. Does not boot a guest or reserve a slot."""
 import fcntl
+import grp
+import stat
 import json
 import os
 from pathlib import Path
@@ -24,9 +26,14 @@ def unit():
 def service_args(name):
     args = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
             "--unit=" + name, "--uid=" + str(os.getuid()), "--gid=" + str(os.getgid())]
-    groups = os.getgroups()
-    if groups:
-        args.append("--property=SupplementaryGroups=" + " ".join(str(g) for g in groups))
+    # Only add the verified KVM group to this transient unit.
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        info = os.lstat("/dev/kvm")
+        group = grp.getgrnam("kvm")
+        host.check(stat.S_ISCHR(info.st_mode) and info.st_uid == 0
+                   and info.st_gid == group.gr_gid and group.gr_gid > 0
+                   and info.st_mode & 0o060 == 0o060, "kvm_group_unavailable")
+        args.append("--property=SupplementaryGroups=kvm")
     args.extend(["--property=MemoryMax=10G", "--property=MemorySwapMax=0",
                  "--property=CPUQuota=200%", "--property=TasksMax=512",
                  "--property=KillMode=control-group", "--property=RuntimeMaxSec=60",
@@ -93,6 +100,7 @@ def main():
         name = unit()
         leaf = host.ROOT / "system.slice" / name
         host.check(host.absent(leaf), "unit_in_use")
+        report["runner_kvm_rw"] = os.access("/dev/kvm", os.R_OK | os.W_OK)
         with tempfile.TemporaryDirectory(dir=home) as tmp:
             result = subprocess.run(service_args(name), timeout=80, check=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -117,7 +125,9 @@ def main():
             report["child_error"] = child_detail
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         report["failure"] = type(exc).__name__
-        if isinstance(exc, ValueError) and str(exc).isascii():
+        if isinstance(exc, KeyError) and exc.args and "kvm" in str(exc):
+            report["reason"] = "kvm_group_missing"
+        elif isinstance(exc, ValueError) and str(exc).isascii():
             report["reason"] = str(exc)[:64]
     print(json.dumps(report, sort_keys=True))
     return 0 if report["placement"] == "HOST_CHECK_ONLY" else 2

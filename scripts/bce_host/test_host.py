@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -111,14 +112,28 @@ class Host(unittest.TestCase):
 
 class Placement(unittest.TestCase):
     def test_service_args_supplementary_groups(self):
-        with patch.object(os, "getgroups", return_value=[1001, 108]):
+        dev = SimpleNamespace(st_mode=0o20660, st_uid=0, st_gid=108)
+        with patch.object(os, "access", return_value=False), \
+             patch.object(os, "lstat", return_value=dev), \
+             patch.object(p.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=108)):
             args = p.service_args("bce-123-1.service")
-        self.assertIn("--property=SupplementaryGroups=1001 108", args)
-        with patch.object(os, "getgroups", return_value=[]):
+        self.assertIn("--property=SupplementaryGroups=kvm", args)
+        with patch.object(os, "access", return_value=True):
             args = p.service_args("bce-123-1.service")
         self.assertFalse(any(a.startswith("--property=SupplementaryGroups=") for a in args))
         self.assertIn("--property=DeviceAllow=/dev/kvm rw", args)
         self.assertIn("--property=PrivateDevices=no", args)
+
+    def test_refuse_unverified_device(self):
+        for mode, uid, gid, group in [(0o100660, 0, 108, 108), (0o20660, 1, 108, 108),
+                                      (0o20660, 0, 108, 109), (0o20660, 0, 0, 0),
+                                      (0o20600, 0, 108, 108)]:
+            dev = SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+            with self.subTest(dev=dev), patch.object(os, "access", return_value=False), \
+                 patch.object(os, "lstat", return_value=dev), \
+                 patch.object(p.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=group)), \
+                 self.assertRaisesRegex(ValueError, "kvm_group_unavailable"):
+                p.service_args("bce-123-1.service")
 
     def test_child_error_sanitized(self):
         with patch.object(h, "group", return_value=h.ROOT / "other"):
@@ -162,6 +177,7 @@ class Placement(unittest.TestCase):
                  patch.object(p.platform, "freedesktop_os_release", return_value=distro), \
                  patch.object(os, "getuid", return_value=1001), \
                  patch.object(h, "absent", return_value=True), \
+                 patch.object(os, "access", return_value=True), \
                  patch.object(p.subprocess, "run", side_effect=exc):
                 buf = io.StringIO()
                 with patch.object(sys, "stdout", buf):
