@@ -1,0 +1,31 @@
+name: BCE guest qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest-qualification:
+    if: github.repository == 'SemperSupra/agent-dispatch' && github.event.repository.private == false && github.run_attempt == '1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/bce_host
+      - name: Verify reviewed files and run guest qualification preflight
+        working-directory: scripts/bce_host
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'HASHES'
+          e9387c7e894c6c6bc7f611d974ff98cbac8d97fbcd18dde0b145f37c68b0925d  bce_host.py
+          8d22bc9fb3b09eda109c0c0121b8f925b1157045f91ee1f31075af5bd38f3962  placement.py
+          d18c84a9cba0df441fb04b6cc53f8178a8a8c46ffebf3947e5b771ecbcd06184  test_host.py
+          b49cc0b32a168fecfc27d1df2d26d42cf3422ca6f8a2e32ed44a80c8bffc0016  bce_guest_qual.py
+          088196bfc947e018f5af3e541aa59b3be44feba2da879b93d408ccfc6617846f  test_guest_qual.py
+          HASHES
+          python3 -IB test_host.py
+          python3 -IB test_guest_qual.py
+          python3 -IB bce_guest_qual.py --preflight-only
