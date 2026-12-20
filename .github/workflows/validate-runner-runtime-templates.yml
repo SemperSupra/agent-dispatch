@@ -30,3 +30,60 @@ jobs:
         run: python3 scripts/runner_runtime_template_contract.py
       - name: Contract and passive-probe tests
         run: python3 -m unittest -v tests/test_runner_runtime_template_contract.py tests/test_runner_runtime_template_probe.py tests/test_runner_runtime_template_plan.py
+
+      - name: Requalify all public fixture controls under optimized Python
+        run: python3 -O -B -m unittest -v tests/test_runner_runtime_template_contract.py tests/test_runner_runtime_template_probe.py tests/test_runner_runtime_template_plan.py
+
+      - name: Execute the actual public plan CLI and retain nonadmission evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          dir="$RUNNER_TEMP/public-template-product"
+          mkdir -p "$dir"
+          python3 scripts/runner_runtime_template_contract.py > "$dir/schema-check.json"
+          python3 scripts/runner_runtime_template_plan.py \
+            --candidate synthetic-linux-x64-vm --out "$dir/synthetic-plan.json" > /dev/null
+          python3 - "$dir" <<'PY'
+          import hashlib, json, pathlib, sys, os
+          folder=pathlib.Path(sys.argv[1])
+          catalog=json.loads(pathlib.Path("config/runner-runtime-templates.json").read_text())
+          plan=json.loads((folder/"synthetic-plan.json").read_text())
+          schema=json.loads((folder/"schema-check.json").read_text())
+          if schema.get("classification") != "SUPPORTED" or schema.get("sovereign_template_candidates") != 4:
+              raise SystemExit("PUBLIC_SYNTHETIC_SCHEMA_DENIED")
+          if (plan.get("candidate_id") != "synthetic-linux-x64-vm" or
+              plan.get("t8_placement_admission") is not False or
+              plan.get("t5_lifecycle_required") is not True or
+              plan.get("t6_garm_runner_required") is not True or
+              plan.get("external_oracles_required") != []):
+              raise SystemExit("PUBLIC_SYNTHETIC_PLAN_DENIED")
+          if (len(catalog["gha_reference_classes"]) != 10 or
+              any(not key.startswith("synthetic-") or row["status"] != "DISCOVERY"
+                  for key,row in catalog["sovereign_template_candidates"].items())):
+              raise SystemExit("PUBLIC_CATALOG_NOT_SYNTHETIC")
+          attestation={
+              "schema":"agent-dispatch.public-synthetic-template-product/v1",
+              "source_sha":os.environ["GITHUB_SHA"],
+              "run_id":os.environ["GITHUB_RUN_ID"],
+              "run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
+              "reference_count":10,
+              "fictional_candidate_count":4,
+              "admitted_candidates":0,
+              "public_plan_nonadmitting":True,
+              "schema_only_not_runtime_qualification":True,
+              "owner_acceptance":False,
+          }
+          (folder/"product-summary.json").write_text(json.dumps(attestation,sort_keys=True,indent=2)+"\n")
+          PY
+          (cd "$dir"; sha256sum schema-check.json synthetic-plan.json product-summary.json > SHA256SUMS; sha256sum -c SHA256SUMS)
+          echo "PUBLIC_SYNTHETIC_TEMPLATE_PRODUCT_PASS"
+
+      - name: Retain inspectable public synthetic plan and source-bound checksums
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: public-synthetic-runner-template-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-template-product/
+          if-no-files-found: error
+          retention-days: 7

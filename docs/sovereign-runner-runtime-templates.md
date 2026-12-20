@@ -1,83 +1,74 @@
-# Sovereign runner runtime templates
+# Public runner runtime-template compatibility contract
 
-Authority: `SemperSupra/agent-dispatch-private#514`
+The public catalog in `config/runner-runtime-templates.json` contains **only
+fictional, non-admitted examples** and GitHub-hosted runner compatibility
+references. Actual sovereign host inventories, capability/role relationships,
+authorization, and deployment evidence belong to an independently governed,
+nonpublic development authority. The public source is not an authoritative
+description of a real machine or site.
 
-This contract turns the existing GitHub-hosted runner census into a reproducible
-local/private runner-template program.
+## Intended consumers
 
-## Compatibility model
+Humans can use the examples to understand the qualification ladder.
+Automation can call the existing `runner_runtime_template_contract.py`,
+`runner_runtime_template_probe.py`, and `runner_runtime_template_plan.py`
+interfaces. Agents can discover the same contracts from these scripts,
+their `--help` interfaces, and the repository's existing tests. The default
+catalog provides **no owner-approved execution target**.
 
-GitHub-hosted runners are a workload-compatibility reference, not a hardware clone
-target. Local hardware may differ materially while still satisfying the same
-runtime contract.
+## Compatibility classes
 
-Three classifications are allowed:
+- **GHA_EQUIVALENT**: the exact OS, architecture, toolchain, and representative
+  workload behavior have been independently established.
+- **GHA_COMPATIBLE_DELTA**: a materially similar runtime with explicitly
+  recorded and independently verified compatibility differences.
+- **SOVEREIGN_ENHANCED**: a separately qualified extension of one compatible
+  base, never a claim of inherited support from a stronger sibling.
 
-- **GHA_EQUIVALENT** — materially equivalent OS/architecture/runtime/toolchain and
-  representative workload behavior.
-- **GHA_COMPATIBLE_DELTA** — satisfies the selected GHA workload contract with
-  explicitly recorded image, hardware, provider, or control-plane differences.
-- **SOVEREIGN_ENHANCED** — derives from one compatible local base and adds local-only
-  capabilities that are independently qualified.
+The ten public GHA reference classes remain frozen in the v1 JSON catalog:
+Ubuntu 24.04 and 26.04 x64/ARM64, ubuntu-slim x64, macOS 26 ARM64/Intel,
+Xcode 27 ARM64, Windows 2025 x64, and Windows 11 ARM64.
 
-The machine-readable authority is
-`config/runner-runtime-templates.json`.
-
-## Initial GHA reference set
-
-The first catalog freezes the already-censused classes:
-
-- Ubuntu 24.04 x64 / ARM64
-- Ubuntu 26.04 x64 / ARM64
-- ubuntu-slim x64
-- macOS 26 ARM64 / Intel
-- Xcode 27 ARM64
-- Windows 2025 x64
-- Windows 11 ARM64
-
-Each reference class carries only predicates that already have durable census,
-primitive, or representative-workload evidence. A local candidate must reproduce
-those predicates independently; source-image similarity is insufficient.
-
-## Sovereign mappings
-
-The first candidate mappings intentionally use existing execution surfaces:
-
-- TrueNAS VM/container/App backends for Linux x64 and slim contracts;
-- Apple Virtualization.framework on the Big Mac for Linux ARM64 and future Windows
-  ARM64 candidates;
-- native Big Mac macOS/Xcode profiles when exact local OS/toolchain identity earns
-  compatibility;
-- Windows development host Hyper-V for Windows 2025-compatible materialization.
-
-No new scheduler, task database, or placement engine is introduced by this
-catalog.
-
-## Sovereign-enhanced classes
-
-Local capabilities that GitHub free-tier runners do not provide are modeled as
-extensions rather than silently changing a parity template. Initial examples:
-
-- TrueNAS Linux x64 with NVIDIA GPU access;
-- TrueNAS larger-memory/local-storage throughput class;
-- Big Mac native Apple Silicon / Metal / large-unified-memory class;
-- Windows development host local Hyper-V/WSL/LAN control class.
-
-An accelerator or large-memory observation is only discovery evidence. Admission
-requires a bounded runtime oracle and a representative workload showing that the
-capability is usable and valuable.
+The `synthetic-*` candidate IDs are invented for documentation and unit tests.
+All examples are in `DISCOVERY`. Synthetic labels, sample capability predicates,
+passive platform matches, benchmark numbers, or the `QUALIFIED` status string
+are **not** placement admission. No real host class or hardware-to-role map is
+published here.
 
 ## Qualification ladder
 
-1. **T0** freeze exact GHA reference predicates and local source identity.
-2. **T1** build/materialize the candidate.
-3. **T2** run the same passive census schema locally.
-4. **T3** reproduce required primitive oracles.
-5. **T4** reproduce representative GHA workload predicates.
-6. **T5** prove lifecycle/rebuild/reconciliation and zero residue.
-7. **T6** execute one real ephemeral GARM/GitHub runner workload.
-8. **T7** independently prove sovereign enhancements.
-9. **T8** admit the exact template to placement with evidence refs.
+1. **T0** freeze the public reference and separately governed source.
+2. **T1** build/materialize an explicitly scoped candidate.
+3. **T2** collect a compatible passive census (observation only).
+4. **T3** reproduce each required primitive oracle.
+5. **T4** reproduce representative workloads under the intended environment.
+6. **T5** demonstrate start/restart/retire/rebuild and zero-residue reconciliation.
+7. **T6** execute a real authorized, ephemeral runner workload.
+8. **T7** independently verify every enhanced capability.
+9. **T8** admit only the exact independently accepted candidate and its evidence.
 
-This ordering prevents a stronger local machine from being called GHA-compatible
-before the actual workload contract is demonstrated.
+The public probe always returns `placement_admitted: false`, and the public
+plan always returns `t8_placement_admission: false`. These are intentional
+non-effects. Actual admission and resource placement require a separate
+authorized owner decision, protected evidence, and a current target binding.
+
+## Public-safe validation
+
+```bash
+python3 scripts/runner_runtime_template_contract.py
+python3 -m unittest -v tests/test_runner_runtime_template_contract.py tests/test_runner_runtime_template_probe.py tests/test_runner_runtime_template_plan.py
+```
+
+Public CI validates schema shape and synthetic nonadmission controls; a green
+CI run does not qualify any actual machine, image, VM, processor, network,
+credential, GARM provider, or production workload.
+
+## Publication boundary
+
+Do not publish real machine aliases, role mappings, hardware inventory,
+network endpoints, credential paths, private repository identifiers or
+candidate-to-host relations in these examples, test fixtures, CI logs, PR
+descriptions, branch names, or artifacts. Sanitizing the current public
+default-branch source **does not purge Git history, existing issue metadata,
+old workflow logs, forks, caches, or expired artifact copies**. Those need
+separate custody, containment and verification.
