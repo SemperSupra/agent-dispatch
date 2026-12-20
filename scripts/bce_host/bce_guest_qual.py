@@ -120,7 +120,7 @@ def verify_empty_inventory(client):
     return inv
 
 
-def retire_reverse_order(acquired, binding):
+def run_cleanup_steps(acquired):
     retired_order = []
     first_error = None
     for name, cleanup in reversed(list(acquired)):
@@ -132,6 +132,11 @@ def retire_reverse_order(acquired, binding):
                 first_error = exc
     if first_error is not None:
         raise first_error
+    return retired_order
+
+
+def retire_reverse_order(acquired, binding):
+    retired_order = run_cleanup_steps(acquired)
     retire = host.retirement(binding)
     host.check(retire["host_retired"] is True, "host_retirement_failed")
     return {"order": retired_order, "host_retirement": retire}
@@ -158,9 +163,20 @@ def run_qualification(*, manifest_path=None, state_dir=None, preflight_only=Fals
         report["guest_started"] = True
         report["launch_authorized"] = True
         report["live"] = observed
-        report["consume"] = client.consume(manifest["occurrence_id"])
-        report["retirement"] = retire_reverse_order(cleanup_steps, binding)
-        report["observer"] = verify_empty_inventory(client)
+        consumed = False
+        try:
+            report["consume"] = client.consume(manifest["occurrence_id"])
+            consumed = True
+        finally:
+            try:
+                retired_order = run_cleanup_steps(cleanup_steps)
+                if consumed:
+                    report["observer"] = verify_empty_inventory(client)
+            finally:
+                retire = host.retirement(binding)
+                if consumed:
+                    host.check(retire["host_retired"] is True, "host_retirement_failed")
+                    report["retirement"] = {"order": retired_order, "host_retirement": retire}
         report["status"] = "QUALIFIED"
         return 0, report
     except (ValueError, KeyError, OSError, TimeoutError, subprocess.SubprocessError) as exc:

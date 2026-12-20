@@ -165,14 +165,20 @@ class GuestQualTests(unittest.TestCase):
 
             def runner(cmd, *, timeout, check, stdout, stderr):
                 if "--target" in cmd:
+                    events.append("consume")
                     return SimpleNamespace(stdout=json.dumps({"consumed": True}).encode())
+                events.append("verify_empty_inventory")
                 return SimpleNamespace(stdout=json.dumps({"items": [], "count": 0}).encode())
+
+            def fake_retirement(binding):
+                events.append("host_retirement")
+                return {"host_retired": True, "checks": {}}
 
             client = q.Client(["c"], ["o"], deadline_s=10.0, runner=runner)
             with patch.object(h, "preflight", return_value={"failed": []}), \
                  patch.object(h, "port_free", return_value=True), \
                  patch.object(h, "attach", return_value=(SimpleNamespace(fd=1), {"kvm": True})), \
-                 patch.object(h, "retirement", return_value={"host_retired": True, "checks": {}}):
+                 patch.object(h, "retirement", side_effect=fake_retirement):
                 code, rep = q.run_qualification(
                     manifest_path=manifest,
                     state_dir=tmp_path,
@@ -188,8 +194,65 @@ class GuestQualTests(unittest.TestCase):
             self.assertEqual(rep["status"], "QUALIFIED")
             self.assertTrue(rep["guest_started"])
             self.assertTrue(rep["launch_authorized"])
-            self.assertEqual(events, ["guest_session", "unit_process", "scratch_state"])
+            self.assertEqual(
+                events,
+                [
+                    "consume",
+                    "guest_session",
+                    "unit_process",
+                    "scratch_state",
+                    "verify_empty_inventory",
+                    "host_retirement",
+                ],
+            )
             self.assertEqual(rep["observer"]["items"], [])
+
+    def test_cleanup_runs_when_consume_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest = self._write_manifest(tmp_path)
+            events = []
+            cleanup_steps = [
+                ("scratch_state", lambda: events.append("scratch_state")),
+                ("unit_process", lambda: events.append("unit_process")),
+                ("guest_session", lambda: events.append("guest_session")),
+            ]
+
+            def failing_runner(cmd, *, timeout, check, stdout, stderr):
+                if "--target" in cmd:
+                    events.append("consume")
+                    return SimpleNamespace(stdout=json.dumps({"consumed": False}).encode())
+                events.append("verify_empty_inventory")
+                return SimpleNamespace(stdout=json.dumps({"items": [], "count": 0}).encode())
+
+            def fake_retirement(binding):
+                events.append("host_retirement")
+                return {"host_retired": True, "checks": {}}
+
+            client = q.Client(["c"], ["o"], deadline_s=10.0, runner=failing_runner)
+            with patch.object(h, "preflight", return_value={"failed": []}), \
+                 patch.object(h, "port_free", return_value=True), \
+                 patch.object(h, "attach", return_value=(SimpleNamespace(fd=1), {"kvm": True})), \
+                 patch.object(h, "retirement", side_effect=fake_retirement):
+                code, rep = q.run_qualification(
+                    manifest_path=manifest,
+                    state_dir=tmp_path,
+                    client=client,
+                    session=tmp_path,
+                    leaf=h.ROOT / "system.slice/bce-480-1.service",
+                    witness=SimpleNamespace(),
+                    stock=SimpleNamespace(),
+                    state=tmp_path,
+                    cleanup_steps=cleanup_steps,
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(rep["status"], "HOLD")
+            self.assertEqual(rep["reason"], "consume_refused")
+            self.assertNotIn("observer", rep)
+            self.assertEqual(
+                events,
+                ["consume", "guest_session", "unit_process", "scratch_state", "host_retirement"],
+            )
 
 
 if __name__ == "__main__":
