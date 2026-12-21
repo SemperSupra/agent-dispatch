@@ -2,8 +2,8 @@ set -eu
 mkdir receipts
 api=$1
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-test -c /dev/kvm
-sudo apt-get update -qq && sudo apt-get install -y acl python3-pil
+echo "android api $api"; ls -l /dev/kvm; test -c /dev/kvm
+sudo apt-get install -y acl python3-pil || { sudo apt-get update -qq; sudo apt-get install -y acl python3-pil; }
 sudo setfacl -m u:"$(id -un)":rw /dev/kvm
 img="system-images;android-$api;google_apis;x86_64"
 sdkmanager "platforms;android-34" "build-tools;34.0.0" emulator "$img" > /tmp/install
@@ -15,7 +15,7 @@ timeout 160 adb wait-for-device
 timeout 260 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
 exec > >(tee receipts/report) 2>&1
 adb shell getprop ro.build.fingerprint
-adb shell getenforce
+adb shell getenforce | grep Enforcing
 adb shell service check SurfaceFlinger | grep 'found$' | grep -v 'not found'
 adb shell dumpsys SurfaceFlinger | grep -m1 GLES
 adb shell service check activity
