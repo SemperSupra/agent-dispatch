@@ -46,8 +46,8 @@ jobs:
           e9387c7e894c6c6bc7f611d974ff98cbac8d97fbcd18dde0b145f37c68b0925d  bce_host.py
           388a605c7d59926e9a704493668fcaf7e369613cd71102f0baff208c096da710  placement.py
           9ae8c6f9ec1dcf63a304c531de522e29102d4bd4b268e412a756878f8769648d  test_host.py
-          eb0f7d646c97a7dd6568961be8c6641ad771adafa68f7e5215aafe6eb5c43ccf  bce_guest_qual.py
-          e18fc9c7359721edc69cfed21c8b6fc0b768088686fa44073a034ee0cfa0f477  test_guest_qual.py
+          f4d1414fb7d39d4a209865d793e9e01c328eb569bbaed407dca4a9bc4df248f4  bce_guest_qual.py
+          28cec1e23e01152675e70d18018cd596ecc2e2e5ba87c825c079c41f53617cab  test_guest_qual.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py

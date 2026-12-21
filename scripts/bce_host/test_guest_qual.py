@@ -305,5 +305,83 @@ class GuestQualTests(unittest.TestCase):
                 self.assertEqual(rep["deadline_s"], 3000.0)
                 self.assertEqual(rep["reason"], "guest_runtime_unconfigured")
 
+    def test_main_wires_guest_runtime_and_partial_flags_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            state_dir = tmp_path / "state"
+            session_dir = tmp_path / "session"
+            state_dir.mkdir()
+            session_dir.mkdir()
+            manifest = self._write_manifest(tmp_path)
+            witness_file = tmp_path / "cre_qmp_witness.py"
+            witness_file.write_text('WITNESS_MARKER = "witness-ok"\n', encoding="utf-8")
+            stock_file = tmp_path / "truenas_outer_qemu_profile.py"
+            stock_file.write_text('STOCK_MARKER = "stock-ok"\n', encoding="utf-8")
+
+            captured = {}
+
+            def fake_run_qualification(**kwargs):
+                captured.update(kwargs)
+                return 0, {"status": "QUALIFIED", "guest_started": True, "launch_authorized": True}
+
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"GITHUB_RUN_ID": "480", "GITHUB_RUN_ATTEMPT": "1"}), \
+                 patch.object(q, "run_qualification", side_effect=fake_run_qualification), \
+                 patch.object(sys, "stdout", buf):
+                rc = q.main([
+                    "--manifest", str(manifest),
+                    "--state-dir", str(state_dir),
+                    "--consume-cmd", "/usr/bin/consume --mode=guest",
+                    "--observe-cmd", json.dumps(["/usr/bin/observe", "--json"]),
+                    "--session-dir", str(session_dir),
+                    "--witness-module", str(witness_file),
+                    "--stock-module", str(stock_file),
+                    "--deadline-s", "3300",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured["manifest_path"], manifest)
+            self.assertEqual(captured["state_dir"], state_dir)
+            self.assertEqual(captured["deadline_s"], 3300.0)
+            self.assertIsInstance(captured["client"], q.Client)
+            self.assertEqual(captured["client"]._consume_cmd, ["/usr/bin/consume", "--mode=guest"])
+            self.assertEqual(captured["client"]._observe_cmd, ["/usr/bin/observe", "--json"])
+            self.assertEqual(captured["session"], session_dir)
+            self.assertEqual(captured["leaf"], h.ROOT / "system.slice" / "bce-480-1.service")
+            self.assertEqual(captured["witness"].WITNESS_MARKER, "witness-ok")
+            self.assertEqual(captured["stock"].STOCK_MARKER, "stock-ok")
+            self.assertEqual(captured["state"], state_dir)
+            self.assertEqual(
+                [name for name, _ in captured["cleanup_steps"]],
+                ["scratch_state", "unit_process", "guest_session"],
+            )
+            self.assertTrue(all(callable(fn) for _, fn in captured["cleanup_steps"]))
+
+            full_runtime_flags = [
+                ("--consume-cmd", "/usr/bin/consume"),
+                ("--observe-cmd", "/usr/bin/observe"),
+                ("--session-dir", str(session_dir)),
+                ("--witness-module", str(witness_file)),
+                ("--stock-module", str(stock_file)),
+            ]
+            with patch.object(h, "preflight", return_value={"failed": []}), \
+                 patch.object(h, "port_free", return_value=True):
+                for omitted_idx in range(len(full_runtime_flags)):
+                    omitted_flag = full_runtime_flags[omitted_idx][0]
+                    with self.subTest(omitted_flag=omitted_flag):
+                        argv = ["--manifest", str(manifest), "--state-dir", str(state_dir)]
+                        for idx, (flag, val) in enumerate(full_runtime_flags):
+                            if idx != omitted_idx:
+                                argv.extend([flag, val])
+                        out = io.StringIO()
+                        with patch.object(sys, "stdout", out):
+                            rc = q.main(argv)
+                        self.assertEqual(rc, 2)
+                        rep = json.loads(out.getvalue())
+                        self.assertEqual(rep["status"], "HOLD")
+                        self.assertFalse(rep["guest_started"])
+                        self.assertFalse(rep["launch_authorized"])
+                        self.assertEqual(rep["reason"], "guest_runtime_unconfigured")
+
+
 if __name__ == "__main__":
     unittest.main()
