@@ -1,9 +1,13 @@
 """Offline unit tests for TrueNAS 25.04.2.6 guest ISO provisioning."""
+import contextlib
 import hashlib
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bce_guest_provision as prov
@@ -165,6 +169,113 @@ class GuestProvisionTests(unittest.TestCase):
                     expected_sha256="d" * 64,
                 )
             self.assertFalse((Path(tmp) / prov.ISO_NAME).exists())
+
+
+class GuestProvisionCliTests(unittest.TestCase):
+    def _run_main(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = prov.main(argv)
+        return code, json.loads(buf.getvalue())
+
+    def test_missing_or_invalid_args_fail_closed(self):
+        for argv in ([], ["--unknown-flag"]):
+            with self.subTest(argv=argv):
+                code, payload = self._run_main(argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["admission"], "HELD")
+                self.assertTrue(payload["error"])
+
+    def test_invalid_expected_sha256_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, payload = self._run_main(
+                ["--dest-dir", tmp, "--expected-sha256", "not-hex"]
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                payload,
+                {"error": "invalid_expected_sha256", "admission": "HELD"},
+            )
+
+    def test_os_error_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                prov, "provision_iso", side_effect=OSError("disk_full")
+            ):
+                code, payload = self._run_main(["--dest-dir", tmp])
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                payload,
+                {"error": "disk_full", "admission": "HELD"},
+            )
+
+    def test_cli_with_mocked_provision_and_manifest_out(self):
+        digest = "e" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            iso_path = tmp_path / prov.ISO_NAME
+            manifest_path = tmp_path / "nested" / "manifest.json"
+            fake_result = {
+                "iso_path": str(iso_path),
+                "iso_sha256": digest,
+                "target_version": prov.TARGET_VERSION,
+                "admission": "HELD",
+            }
+            with mock.patch.object(
+                prov, "provision_iso", return_value=fake_result
+            ) as mocked:
+                code, payload = self._run_main(
+                    [
+                        "--dest-dir",
+                        str(tmp_path),
+                        "--occurrence-id",
+                        "occ-cli-1",
+                        "--manifest-out",
+                        str(manifest_path),
+                        "--expected-sha256",
+                        digest,
+                    ]
+                )
+            mocked.assert_called_once_with(tmp_path, expected_sha256=digest)
+            self.assertEqual(code, 0)
+            self.assertEqual(payload["admission"], "HELD")
+            self.assertEqual(payload["manifest_path"], str(manifest_path))
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertIs(manifest["approved"], False)
+            self.assertEqual(
+                manifest,
+                {
+                    "approved": False,
+                    "occurrence_id": "occ-cli-1",
+                    "capsule_route": "bce-retained",
+                    "image": str(iso_path),
+                    "image_sha256": digest,
+                    "target_version": prov.TARGET_VERSION,
+                },
+            )
+
+    def test_manifest_out_without_occurrence_id_fails_closed(self):
+        digest = "f" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_path = tmp_path / "manifest.json"
+            fake_result = {
+                "iso_path": str(tmp_path / prov.ISO_NAME),
+                "iso_sha256": digest,
+                "target_version": prov.TARGET_VERSION,
+                "admission": "HELD",
+            }
+            with mock.patch.object(prov, "provision_iso", return_value=fake_result):
+                code, payload = self._run_main(
+                    ["--dest-dir", str(tmp_path), "--manifest-out", str(manifest_path)]
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                payload,
+                {"error": "invalid_occurrence_id", "admission": "HELD"},
+            )
+            self.assertFalse(manifest_path.exists())
 
 
 if __name__ == "__main__":

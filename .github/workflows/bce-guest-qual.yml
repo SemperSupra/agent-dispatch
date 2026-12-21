@@ -61,8 +61,8 @@ jobs:
           5d83c2c586fb3b63600d4a198f2c9d830d23dd0068fea3ab18d6eb2ae3a59a1b  test_guest_supervisor.py
           9bcf6a9ed16c8e1390f33081ca9da6512d8214bc03ff7cfe5cef11c9b9885bde  bce_guest_client.py
           b156c21f7ab48e85eba34cd5687c06cdd946954e956121443be6e27d83dad2f8  test_guest_client.py
-          515c38f78e192ea06765b82bb815e38018bdc667f0c1115b2eabdf57025a2dcf  bce_guest_provision.py
-          0fef440d57f8b666c54ce15865ecadd4e23455d63369cbd184a40dc08974ee1e  test_guest_provision.py
+          2094afa07ac2c3342410186ba8220120d487dbf396fa2ed26420a2235b4e9f72  bce_guest_provision.py
+          79bd0c8fd7b4601a0b476809a5a49e1f47df3cc993c63ba87113f56a9b93ff2a  test_guest_provision.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
