@@ -171,8 +171,9 @@ class GuestSessionTests(unittest.TestCase):
                 }
             )
             dev = SimpleNamespace(st_mode=0o20660, st_uid=0, st_gid=108)
+            real_lstat = os.lstat
             with patch.object(os, "access", return_value=False), \
-                 patch.object(os, "lstat", return_value=dev), \
+                 patch.object(os, "lstat", side_effect=lambda path, *a, **kw: dev if str(path) == "/dev/kvm" else real_lstat(path, *a, **kw)), \
                  patch.object(p.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=108)):
                 unit_cmd = gs.build_session_unit_command(
                     "bce-480-1.service",
