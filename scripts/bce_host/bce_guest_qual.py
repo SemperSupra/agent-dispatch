@@ -1,10 +1,13 @@
 """Public-safe guest qualification entrypoint wiring for BCE host checks."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -196,6 +199,58 @@ def run_qualification(*, manifest_path=None, state_dir=None, preflight_only=Fals
         return 2, report
 
 
+def _parse_cmd(values):
+    if not values:
+        return None
+    if len(values) == 1:
+        raw = values[0].strip()
+        host.check(bool(raw), "invalid_command")
+        if raw.startswith("["):
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                raise ValueError("invalid_command") from exc
+            host.check(isinstance(parsed, list) and len(parsed) > 0
+                       and all(isinstance(part, str) and bool(part) for part in parsed),
+                       "invalid_command")
+            return parsed
+        parts = shlex.split(raw)
+        host.check(len(parts) > 0 and all(isinstance(part, str) and bool(part) for part in parts),
+                   "invalid_command")
+        return parts
+    host.check(all(isinstance(part, str) and bool(part) for part in values), "invalid_command")
+    return list(values)
+
+
+def _load_module(name, path):
+    resolved = Path(path).resolve(strict=True)
+    host.check(resolved.is_file(), "missing_runtime_module")
+    spec = importlib.util.spec_from_file_location(name, resolved)
+    host.check(spec is not None and spec.loader is not None, "invalid_runtime_module")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _remove_tree(path):
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def _stop_unit(unit_name):
+    if shutil.which("systemctl"):
+        subprocess.run(["sudo", "-n", "systemctl", "stop", unit_name],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _build_cleanup_steps(session, state, unit_name):
+    return [
+        ("scratch_state", lambda: _remove_tree(state)),
+        ("unit_process", lambda: _stop_unit(unit_name)),
+        ("guest_session", lambda: _remove_tree(session)),
+    ]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--manifest", type=Path, default=None)
@@ -204,7 +259,48 @@ def main(argv=None):
     parser.add_argument("--http-port", type=int, default=18080)
     parser.add_argument("--https-port", type=int, default=18443)
     parser.add_argument("--deadline-s", type=float, default=Client.DEFAULT_DEADLINE_S)
+    parser.add_argument("--consume-cmd", action="append", default=None)
+    parser.add_argument("--observe-cmd", action="append", default=None)
+    parser.add_argument("--session-dir", type=Path, default=None)
+    parser.add_argument("--witness-module", type=Path, default=None)
+    parser.add_argument("--stock-module", type=Path, default=None)
     args = parser.parse_args(argv)
+    runtime_flags = (
+        args.consume_cmd,
+        args.observe_cmd,
+        args.session_dir,
+        args.witness_module,
+        args.stock_module,
+    )
+    kwargs = {}
+    if not args.preflight_only and all(flag is not None for flag in runtime_flags):
+        try:
+            consume_cmd = _parse_cmd(args.consume_cmd)
+            observe_cmd = _parse_cmd(args.observe_cmd)
+            client = Client(consume_cmd, observe_cmd, deadline_s=args.deadline_s)
+            session = Path(args.session_dir)
+            unit_name = placement.unit()
+            leaf = host.ROOT / "system.slice" / unit_name
+            witness = _load_module("cre_qmp_witness", args.witness_module)
+            stock = _load_module("truenas_outer_qemu_profile", args.stock_module)
+            state = (Path(args.state_dir) if args.state_dir is not None
+                     else Path(os.environ.get("RUNNER_TEMP", ".")))
+            kwargs.update(
+                client=client,
+                session=session,
+                leaf=leaf,
+                witness=witness,
+                stock=stock,
+                state=state,
+                cleanup_steps=_build_cleanup_steps(session, state, unit_name),
+            )
+        except (ValueError, KeyError, OSError, TimeoutError, subprocess.SubprocessError) as exc:
+            report = dict(launch_authorized=False, guest_started=False, status="HOLD",
+                          failure=type(exc).__name__)
+            if str(exc).isascii() and str(exc):
+                report["reason"] = str(exc)[:64]
+            print(json.dumps(report, sort_keys=True))
+            return 2
     code, report = run_qualification(
         manifest_path=args.manifest,
         state_dir=args.state_dir,
@@ -212,6 +308,7 @@ def main(argv=None):
         http=args.http_port,
         https=args.https_port,
         deadline_s=args.deadline_s,
+        **kwargs,
     )
     print(json.dumps(report, sort_keys=True))
     return code
