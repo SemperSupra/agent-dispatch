@@ -1,5 +1,5 @@
 curl -fsSL --retry 2 https://download.qemu.org/qemu-10.2.0.tar.xz -o q.tar.xz
-sha256sum q.tar.xz
+echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  q.tar.xz'|sha256sum -c -
 tar xf q.tar.xz
 mkdir qb
 cd qb

@@ -1,6 +1,6 @@
 set -euo pipefail
 deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recommends "$@" >/tmp/packages; }
- deps meson ninja-build libdrm-dev libvulkan-dev libegl-dev libgles-dev libx11-dev libwayland-dev libgl-dev libxfixes-dev libxcb1-dev libxrandr-dev libxext-dev libxrender-dev libgbm-dev libstb-dev libglm-dev libpixman-1-dev libfdt-dev libglib2.0-dev python3-venv libslirp-dev libepoxy-dev libxkbcommon-dev libgl1-mesa-dri mesa-vulkan-drivers
+ deps gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio meson ninja-build libdrm-dev libvulkan-dev libegl-dev libgles-dev libx11-dev libwayland-dev libgl-dev libxfixes-dev libxcb1-dev libxrandr-dev libxext-dev libxrender-dev libgbm-dev libstb-dev libglm-dev libpixman-1-dev libfdt-dev libglib2.0-dev python3-venv libslirp-dev libepoxy-dev libxkbcommon-dev libgl1-mesa-dri mesa-vulkan-drivers
  sha=d13e5bf96b75fd98e2c42a4c269cc86cde543bfb
  echo "$sha"
  curl -fsSL --retry 3 "https://codeload.github.com/google/gfxstream/tar.gz/$sha" -o gfx.tgz
@@ -17,7 +17,7 @@ deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recomm
  sha=481477db08f02c1067011393c43551ee469a5eee
  echo "$sha"
  curl -fsSL --retry 3 "https://codeload.github.com/magma-gpu/rutabaga_gfx/tar.gz/$sha" -o ru.tgz
- sha256sum ru.tgz
+ echo '8d925a54022724120edd0f921c3bd6e081d5952aed3209506e7acbd3635812b9  ru.tgz' | sha256sum -c -
  mkdir ru;tar xf ru.tgz -C ru --strip-components=1
  cargo build --manifest-path ru/ffi/Cargo.toml --features gfxstream --target-dir "$PWD/rbuild"
  cp rbuild/debug/librutabaga_gfx_ffi.so stage/lib/
@@ -34,4 +34,5 @@ deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recomm
  result=0; timeout 60 ./cap >out/android 2>&1 || result=$?
  cat out/android
  bash reference/qemu.sh
+ bash reference/guest.sh
  exit "$result"
