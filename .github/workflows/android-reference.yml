@@ -1,0 +1,25 @@
+name: Android reference lifecycle
+on:
+  push:
+    branches: [rdte/android-framework-m3bcd]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 30]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash reference/run.sh ${{ matrix.api }}
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference-${{ matrix.api }}
+          path: receipts/
+          retention-days: 7

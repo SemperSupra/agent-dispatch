@@ -1,0 +1,42 @@
+set -eu
+mkdir receipts
+api=$1
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+test -c /dev/kvm
+sudo apt-get update -qq && sudo apt-get install -y acl python3-pil
+sudo setfacl -m u:"$(id -un)":rw /dev/kvm
+img="system-images;android-$api;google_apis;x86_64"
+sdkmanager "platforms;android-34" "build-tools;34.0.0" emulator "$img" > /tmp/install
+echo no | avdmanager create avd -n test -k "$img" -f
+emulator -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 >/tmp/emulator.log 2>&1 &
+emu=$!
+trap 'tail -20 /tmp/emulator.log; adb emu kill || true' EXIT
+timeout 160 adb wait-for-device
+timeout 260 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+exec > >(tee receipts/report) 2>&1
+adb shell getprop ro.build.fingerprint
+adb shell getenforce
+adb shell service check SurfaceFlinger | grep 'found$' | grep -v 'not found'
+adb shell dumpsys SurfaceFlinger | grep -m1 GLES
+adb shell service check activity
+adb shell dumpsys activity activities | grep -im1 activity
+for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
+b=$ANDROID_HOME/build-tools/34.0.0
+j=$ANDROID_HOME/platforms/android-34/android.jar
+mkdir classes
+javac -source 8 -target 8 -classpath "$j" -d classes reference/Probe.java
+"$b/d8" --min-api 30 --lib "$j" classes/test/ref/*.class
+"$b/aapt" package -f -M reference/AndroidManifest.xml -I "$j" -F probe.apk
+zip -q probe.apk classes.dex
+keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android -alias test -dname CN=Test -keyalg RSA -validity 1
+"$b/apksigner" sign --ks /tmp/test.jks --ks-pass pass:android probe.apk
+adb install probe.apk
+adb logcat -c
+adb shell am start -W -n test.ref/.Probe
+sleep 14
+adb logcat -d -s RefProbe:I AndroidRuntime:E > receipts/events
+cat receipts/events
+adb exec-out screencap -p > receipts/frame.png
+/usr/bin/python3 reference/check.py
+grep -q 'RECOVERY_OK' receipts/events
+for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
