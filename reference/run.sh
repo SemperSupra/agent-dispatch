@@ -24,7 +24,12 @@ exec > >(tee receipts/report) 2>&1
 adb shell getprop ro.build.fingerprint
 adb shell getenforce | grep Enforcing
 adb shell service check SurfaceFlinger | grep 'found$' | grep -v 'not found'
-adb shell dumpsys SurfaceFlinger | grep -m1 GLES
+adb shell dumpsys SurfaceFlinger > /tmp/sf
+grep -iE 'GLES|SwiftShader|ANGLE \(' /tmp/sf | head -15
+adb shell getprop ro.hardware.egl
+adb shell uname -r
+adb shell ls /dev/dri /dev/goldfish_pipe /dev/goldfish_address_space || true
+adb shell logcat -b all -d -s SurfaceFlinger:I EGL_emulation:I hwcomposer:I | head -120 >receipts/graphics
 adb shell service check activity
 adb shell dumpsys activity activities | grep -im1 activity
 for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
@@ -41,10 +46,15 @@ adb install probe.apk
 adb logcat -c
 adb shell input keyevent 82
 adb shell am start -W -n test.ref/.Probe
-sleep 18
+sleep 14
+adb exec-out screencap -p > receipts/frame0.png
+adb shell input tap 160 320
+sleep 3
 adb logcat -d -s RefProbe:I AndroidRuntime:E > receipts/events
 cat receipts/events
-adb exec-out screencap -p > receipts/frame.png
+adb exec-out screencap -p > receipts/frame1.png
 /usr/bin/python3 reference/check.py
 grep -q 'RECOVERY_OK' receipts/events
 for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
+
+bash reference/native.sh

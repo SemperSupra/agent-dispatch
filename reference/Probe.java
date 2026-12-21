@@ -29,6 +29,7 @@ public class Probe extends Activity implements ServiceConnection {
     View v=new View(this);
     v.setBackgroundColor(0xff16894f);
     setContentView(v);
+    v.setOnClickListener(x->{v.setBackgroundColor(0xffcb4054);Log.i("RefProbe","SECOND_COLOR");});
     if(!bindService(new Intent(this,Provider.class),this,BIND_AUTO_CREATE)) throw new IllegalStateException();
   }
   int call(IBinder b,int n) throws RemoteException {
