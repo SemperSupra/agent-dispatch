@@ -71,10 +71,20 @@ jobs:
           python3 -IB test_guest_client.py
           python3 -IB test_guest_provision.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+            python3 -IB ../truenas_outer_qemu_profile.py --profile stock --check-admission
+            session_dir="$(mktemp -d "${RUNNER_TEMP}/bce-session.XXXXXX")"
+            state_dir="$(mktemp -d "${RUNNER_TEMP}/bce-state.XXXXXX")"
+            chmod 700 "${session_dir}" "${state_dir}"
             args=(
               --deadline-s "${QUAL_DEADLINE_S}"
+              --session-dir "${session_dir}"
+              --state-dir "${state_dir}"
               --witness-module ../cre_qmp_witness.py
               --stock-module ../truenas_outer_qemu_profile.py
+              --consume-cmd "python3 -IB bce_guest_client.py consume --base-url http://127.0.0.1:18080 --path /api/v1/consume"
+              --observe-cmd "python3 -IB bce_guest_client.py observe --base-url http://127.0.0.1:18080 --path /api/v1/inventory"
             )
             if [[ -n "${QUAL_MANIFEST}" ]]; then
               args+=(--manifest "${QUAL_MANIFEST}")
