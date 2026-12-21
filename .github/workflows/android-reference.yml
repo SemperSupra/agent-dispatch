@@ -26,3 +26,24 @@ jobs:
           name: host-${{ matrix.lane }}
           path: out/
           retention-days: 7
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: corresponding-source
+          path: |
+            gfx.tgz
+            ru.tgz
+            q.tar.xz
+            ru/Cargo.lock
+            reference/
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host
+          path: runtime/
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: software-vulkan
+          path: vulkan/
+          retention-days: 5

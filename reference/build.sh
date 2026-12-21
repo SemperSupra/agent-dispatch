@@ -35,4 +35,12 @@ deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recomm
  cat out/android
  bash reference/qemu.sh
  bash reference/guest.sh
+ mkdir runtime vulkan
+ cp -L stage/lib/libgfxstream_backend.so.0 stage/lib/librutabaga_gfx_ffi.so.0 qb/qemu-system-aarch64 runtime/
+ strip runtime/*
+ cp qemu-10.2.0/COPYING runtime/
+ cp -L /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so vulkan/
+ cp /usr/share/vulkan/icd.d/lvp*json vulkan/
+ cp /usr/share/doc/mesa-vulkan-drivers/copyright vulkan/
+ sha256sum runtime/* vulkan/* | tee out/runtime.sha256
  exit "$result"
