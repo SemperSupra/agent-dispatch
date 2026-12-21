@@ -1,0 +1,132 @@
+diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
+index d64133067..0ab12e539 100644
+--- a/drivers/clk/qcom/Makefile
++++ b/drivers/clk/qcom/Makefile
+@@ -17,6 +17,7 @@ clk-qcom-$(CONFIG_KRAIT_CLOCKS) += clk-krait.o
+ clk-qcom-y += clk-hfpll.o
+ clk-qcom-y += reset.o
+ clk-qcom-y += clk-debug.o
++CFLAGS_clk-debug.o += -I$(src)
+ clk-qcom-$(CONFIG_QCOM_GDSC) += gdsc.o
+ obj-$(CONFIG_COMMON_CLK_QCOM) += clk-dummy.o
+ 
+diff --git a/drivers/platform/msm/Makefile b/drivers/platform/msm/Makefile
+index 71203dd6d..424302c00 100644
+--- a/drivers/platform/msm/Makefile
++++ b/drivers/platform/msm/Makefile
+@@ -5,7 +5,7 @@
+ #
+ 
+ obj-$(CONFIG_IPA3) += ipa_fmwk/
+-CFLAGS_msm-geni-se.o := -D__DISABLE_TRACE_MMIO__
++CFLAGS_msm-geni-se.o := -D__DISABLE_TRACE_MMIO__ -I$(src)
+ obj-$(CONFIG_MSM_GENI_SE) += msm-geni-se.o
+ obj-$(CONFIG_USB_BAM) += usb_bam.o
+ obj-$(CONFIG_QPNP_REVID) += qpnp-revid.o
+diff --git a/drivers/staging/qcacld-3.0/Kbuild b/drivers/staging/qcacld-3.0/Kbuild
+index dd73c3046..36c26ed6b 100644
+--- a/drivers/staging/qcacld-3.0/Kbuild
++++ b/drivers/staging/qcacld-3.0/Kbuild
+@@ -1,5 +1,5 @@
+ # Redirect root path through a symlink to avoid command line overflows
+-PATCH_LONG_PATH := $(srctree)/drivers/staging/qcacld-3.0
++PATCH_LONG_PATH := $(abspath $(srctree)/drivers/staging/qcacld-3.0)
+ PATCH_SHORT_PATH := /tmp/qcacld-3.0
+ PATCH_SYMLINK := $(shell ln -nsf $(PATCH_LONG_PATH) $(PATCH_SHORT_PATH))
+ 
+diff --git a/drivers/thermal/thermal_core.c b/drivers/thermal/thermal_core.c
+index 0054bc910..fd4a9e33e 100644
+--- a/drivers/thermal/thermal_core.c
++++ b/drivers/thermal/thermal_core.c
+@@ -21,7 +21,7 @@
+ #include <linux/of.h>
+ #include <linux/suspend.h>
+ #include <linux/kobject.h>
+-#include <../base/base.h>
++#include "../base/base.h"
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/thermal.h>
+diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
+index a8d630a15..e094a24cd 100644
+--- a/drivers/tty/serial/Makefile
++++ b/drivers/tty/serial/Makefile
+@@ -56,7 +56,7 @@ obj-$(CONFIG_SERIAL_VR41XX) += vr41xx_siu.o
+ obj-$(CONFIG_SERIAL_ATMEL) += atmel_serial.o
+ obj-$(CONFIG_SERIAL_UARTLITE) += uartlite.o
+ obj-$(CONFIG_SERIAL_MSM) += msm_serial.o
+-CFLAGS_msm_geni_serial.o := -D__DISABLE_TRACE_MMIO__
++CFLAGS_msm_geni_serial.o := -D__DISABLE_TRACE_MMIO__ -I$(src)
+ obj-$(CONFIG_SERIAL_MSM_GENI) += msm_geni_serial.o
+ CFLAGS_msm_geni_serial_earlycon.o := -D__DISABLE_TRACE_MMIO__
+ obj-$(CONFIG_SERIAL_MSM_GENI_EARLY_CONSOLE) += msm_geni_serial_earlycon.o
+diff --git a/include/linux/sched/walt.h b/include/linux/sched/walt.h
+index 5258b6338..b5bb40b44 100644
+--- a/include/linux/sched/walt.h
++++ b/include/linux/sched/walt.h
+@@ -191,11 +191,11 @@ static inline void core_ctl_notifier_unregister(struct notifier_block *n)
+ {
+ }
+ 
+-inline int walt_pause_cpus(struct cpumask *cpus)
++static inline int walt_pause_cpus(struct cpumask *cpus)
+ {
+ 	return 0;
+ }
+-inline int walt_resume_cpus(struct cpumask *cpus)
++static inline int walt_resume_cpus(struct cpumask *cpus)
+ {
+ 	return 0;
+ }
+diff --git a/kernel/sched/autogroup.c b/kernel/sched/autogroup.c
+index c800178e6..4ae126611 100644
+--- a/kernel/sched/autogroup.c
++++ b/kernel/sched/autogroup.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <linux/nospec.h>
+ 
+ /*
+  * Auto-group scheduling implementation:
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index b1b674b10..22338c5dc 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -8930,6 +8930,8 @@ struct cgroup_subsys cpu_cgrp_subsys = {
+ 	.threaded	= true,
+ };
+ EXPORT_SYMBOL_GPL(cpu_cgrp_subsys);
++#else
++#pragma clang attribute pop
+ #endif	/* CONFIG_CGROUP_SCHED */
+ 
+ void dump_cpu_task(int cpu)
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 9d77439ba..e80457be1 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -575,11 +575,9 @@ extern int sched_group_set_shares(struct task_group *tg, unsigned long shares);
+ #ifdef CONFIG_SMP
+ extern void set_task_rq_fair(struct sched_entity *se,
+ 			     struct cfs_rq *prev, struct cfs_rq *next);
+-extern void sched_update_domains(void);
+ #else /* !CONFIG_SMP */
+ static inline void set_task_rq_fair(struct sched_entity *se,
+ 			     struct cfs_rq *prev, struct cfs_rq *next) { }
+-static inline void sched_update_domains(void) {}
+ #endif /* CONFIG_SMP */
+ #endif /* CONFIG_FAIR_GROUP_SCHED */
+ 
+@@ -589,6 +587,12 @@ struct cfs_bandwidth { };
+ 
+ #endif	/* CONFIG_CGROUP_SCHED */
+ 
++#ifdef CONFIG_SMP
++extern void sched_update_domains(void);
++#else
++static inline void sched_update_domains(void) {}
++#endif
++
+ /* CFS-related fields in a runqueue */
+ struct cfs_rq {
+ 	struct load_weight	load;
