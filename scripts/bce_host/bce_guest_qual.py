@@ -15,7 +15,9 @@ import placement
 
 RETAINED_ROUTE = "bce-retained"
 GUEST_PORTS = (80, 443, host.PORT)
-DEFAULT_DEADLINE_S = 30.0
+DEFAULT_DEADLINE_S = 3000.0
+MIN_DEADLINE_S = 3000.0
+MAX_DEADLINE_S = 3600.0
 
 
 def sha256_file(path):
@@ -59,8 +61,8 @@ def check_retained_route(route, http, https):
     return {"route": route, "netdev": netdev, "ports": list(host.ports(http, https))}
 
 
-def unit_service_args(name):
-    args = placement.service_args(name)
+def unit_service_args(name, *, runtime_max_sec=3600, command=None):
+    args = placement.service_args(name, runtime_max_sec=runtime_max_sec, command=command)
     host.check("--property=DeviceAllow=/dev/kvm rw" in args
                and "--property=PrivateDevices=no" in args, "kvm_device_policy")
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -70,6 +72,8 @@ def unit_service_args(name):
 
 class Client:
     """Deadline-bounded out-of-process consume/observe runner client."""
+
+    DEFAULT_DEADLINE_S = DEFAULT_DEADLINE_S
 
     def __init__(self, consume_cmd, observe_cmd, *, deadline_s=DEFAULT_DEADLINE_S, runner=subprocess.run):
         host.check(isinstance(deadline_s, (int, float)) and not isinstance(deadline_s, bool)
@@ -143,10 +147,16 @@ def retire_reverse_order(acquired, binding):
 
 
 def run_qualification(*, manifest_path=None, state_dir=None, preflight_only=False,
-                      http=18080, https=18443, client=None, session=None,
-                      leaf=None, witness=None, stock=None, state=None, cleanup_steps=()):
+                      http=18080, https=18443, deadline_s=Client.DEFAULT_DEADLINE_S,
+                      client=None, session=None, leaf=None, witness=None,
+                      stock=None, state=None, cleanup_steps=()):
     report = dict(launch_authorized=False, guest_started=False, status="HOLD")
     try:
+        host.check(isinstance(deadline_s, (int, float)) and not isinstance(deadline_s, bool)
+                   and math.isfinite(deadline_s)
+                   and MIN_DEADLINE_S <= float(deadline_s) <= MAX_DEADLINE_S,
+                   "invalid_deadline")
+        report["deadline_s"] = float(deadline_s)
         home = Path(state_dir or os.environ.get("RUNNER_TEMP", ".")).resolve(strict=True)
         report["preflight"] = host.preflight(home)
         host.check(not report["preflight"]["failed"], "preflight")
@@ -193,6 +203,7 @@ def main(argv=None):
     parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument("--http-port", type=int, default=18080)
     parser.add_argument("--https-port", type=int, default=18443)
+    parser.add_argument("--deadline-s", type=float, default=Client.DEFAULT_DEADLINE_S)
     args = parser.parse_args(argv)
     code, report = run_qualification(
         manifest_path=args.manifest,
@@ -200,6 +211,7 @@ def main(argv=None):
         preflight_only=args.preflight_only,
         http=args.http_port,
         https=args.https_port,
+        deadline_s=args.deadline_s,
     )
     print(json.dumps(report, sort_keys=True))
     return code

@@ -1,13 +1,32 @@
 name: BCE guest qualification
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Qualification mode (preflight or guest)
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - guest
+      manifest:
+        description: Path to approved guest manifest (required for guest mode)
+        required: false
+        default: ''
+        type: string
+      deadline_s:
+        description: Qualification deadline in seconds (3000-3600)
+        required: false
+        default: '3000'
+        type: string
 permissions:
   contents: read
 jobs:
   guest-qualification:
     if: github.repository == 'SemperSupra/agent-dispatch' && github.event.repository.private == false && github.run_attempt == '1' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -17,15 +36,27 @@ jobs:
       - name: Verify reviewed files and run guest qualification preflight
         working-directory: scripts/bce_host
         shell: bash
+        env:
+          QUAL_MODE: ${{ inputs.mode || 'preflight' }}
+          QUAL_MANIFEST: ${{ inputs.manifest }}
+          QUAL_DEADLINE_S: ${{ inputs.deadline_s || '3000' }}
         run: |
           set -euo pipefail
           sha256sum --strict -c <<'HASHES'
           e9387c7e894c6c6bc7f611d974ff98cbac8d97fbcd18dde0b145f37c68b0925d  bce_host.py
-          8d22bc9fb3b09eda109c0c0121b8f925b1157045f91ee1f31075af5bd38f3962  placement.py
-          d18c84a9cba0df441fb04b6cc53f8178a8a8c46ffebf3947e5b771ecbcd06184  test_host.py
-          b49cc0b32a168fecfc27d1df2d26d42cf3422ca6f8a2e32ed44a80c8bffc0016  bce_guest_qual.py
-          088196bfc947e018f5af3e541aa59b3be44feba2da879b93d408ccfc6617846f  test_guest_qual.py
+          388a605c7d59926e9a704493668fcaf7e369613cd71102f0baff208c096da710  placement.py
+          9ae8c6f9ec1dcf63a304c531de522e29102d4bd4b268e412a756878f8769648d  test_host.py
+          eb0f7d646c97a7dd6568961be8c6641ad771adafa68f7e5215aafe6eb5c43ccf  bce_guest_qual.py
+          e18fc9c7359721edc69cfed21c8b6fc0b768088686fa44073a034ee0cfa0f477  test_guest_qual.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
-          python3 -IB bce_guest_qual.py --preflight-only
+          if [[ "${QUAL_MODE}" == "guest" ]]; then
+            args=(--deadline-s "${QUAL_DEADLINE_S}")
+            if [[ -n "${QUAL_MANIFEST}" ]]; then
+              args+=(--manifest "${QUAL_MANIFEST}")
+            fi
+            python3 -IB bce_guest_qual.py "${args[@]}"
+          else
+            python3 -IB bce_guest_qual.py --preflight-only --deadline-s "${QUAL_DEADLINE_S}"
+          fi
