@@ -73,7 +73,7 @@ jobs:
             if [[ -n "${QUAL_MANIFEST}" ]]; then
               args+=(--manifest "${QUAL_MANIFEST}")
             fi
-            python3 -IB bce_guest_qual.py "${args[@]}"
+            python3 -IB bce_guest_supervisor.py "${args[@]}"
           else
             python3 -IB bce_guest_qual.py --preflight-only --deadline-s "${QUAL_DEADLINE_S}"
           fi
