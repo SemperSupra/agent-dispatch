@@ -55,9 +55,15 @@ jobs:
           316ca26714ebde956f451917d63a51299250c180510581130490880a6cd5070c  ../cre_qmp_witness.py
           e28f0213fb1162bc189158a5f4d7f84cc4449cf21cb4fbed06f5d6281e24783f  ../truenas_outer_qemu_profile.py
           91fa015bbd9af54f41e4fe256ca975a38595d6d0dbd8ef1956571bc59b83bd3a  ../../config/truenas-outer-qemu-profiles.json
+          acb21d3504cabbca3a8f40d6fda9093173f8576040f7e5db5947ec538d6263e7  bce_guest_session.py
+          03546e2ad678eca0421330069f68f3dea759d492ea60bd945be042f5d806f217  test_guest_session.py
+          3906057256128073c7c4933f97863e438b5f66765865aad6e27afed6e09ca614  bce_guest_supervisor.py
+          0751020bb830ac8e3956900b25a7527162597b77376e618ebdf0ce9ee9cf0d1c  test_guest_supervisor.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
+          python3 -IB test_guest_session.py
+          python3 -IB test_guest_supervisor.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
             args=(
               --deadline-s "${QUAL_DEADLINE_S}"
