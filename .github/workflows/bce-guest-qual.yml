@@ -72,7 +72,7 @@ jobs:
           python3 -IB test_guest_provision.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
             sudo apt-get update -qq
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
             python3 -IB ../truenas_outer_qemu_profile.py --profile stock --check-admission
             session_dir="$(mktemp -d "${RUNNER_TEMP}/bce-session.XXXXXX")"
             state_dir="$(mktemp -d "${RUNNER_TEMP}/bce-state.XXXXXX")"
