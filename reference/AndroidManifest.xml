@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.ref">
+<uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
+<application android:theme="@android:style/Theme.Material.NoActionBar">
+<activity android:name=".Probe" android:exported="true"/>
+<service android:name=".Probe$Provider" android:process=":worker" android:exported="false"/>
+</application></manifest>
