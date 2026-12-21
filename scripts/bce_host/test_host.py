@@ -124,6 +124,30 @@ class Placement(unittest.TestCase):
         self.assertIn("--property=DeviceAllow=/dev/kvm rw", args)
         self.assertIn("--property=PrivateDevices=no", args)
 
+    def test_service_args_runtime_max_sec_and_command(self):
+        with patch.object(os, "access", return_value=True):
+            default_args = p.service_args("bce-123-1.service")
+            self.assertIn("--property=RuntimeMaxSec=60", default_args)
+            sep = default_args.index("--")
+            self.assertEqual(
+                default_args[sep + 1:],
+                ["/usr/bin/python3", "-IB", str(Path(p.__file__).resolve()), "--child", "bce-123-1.service"],
+            )
+            custom_args = p.service_args(
+                "bce-123-1.service",
+                runtime_max_sec=3600,
+                command=["/usr/bin/qemu-system-x86_64", "-version"],
+            )
+            self.assertIn("--property=RuntimeMaxSec=3600", custom_args)
+            sep = custom_args.index("--")
+            self.assertEqual(custom_args[sep + 1:], ["/usr/bin/qemu-system-x86_64", "-version"])
+            for bad_sec in (0, -1, True, 60.0, "60"):
+                with self.subTest(bad_sec=bad_sec), self.assertRaisesRegex(ValueError, "invalid_runtime_max_sec"):
+                    p.service_args("bce-123-1.service", runtime_max_sec=bad_sec)
+            for bad_cmd in ([], "/bin/true", [""]):
+                with self.subTest(bad_cmd=bad_cmd), self.assertRaisesRegex(ValueError, "invalid_command"):
+                    p.service_args("bce-123-1.service", command=bad_cmd)
+
     def test_refuse_unverified_device(self):
         for mode, uid, gid, group in [(0o100660, 0, 108, 108), (0o20660, 1, 108, 108),
                                       (0o20660, 0, 108, 109), (0o20660, 0, 0, 0),

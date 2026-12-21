@@ -23,7 +23,16 @@ def unit():
     return "bce-" + run + "-" + attempt + ".service"
 
 
-def service_args(name):
+def service_args(name, *, runtime_max_sec=60, command=None):
+    host.check(type(runtime_max_sec) is int and runtime_max_sec > 0,
+               "invalid_runtime_max_sec")
+    if command is not None:
+        host.check(not isinstance(command, (str, bytes)), "invalid_command")
+        cmd = list(command)
+        host.check(len(cmd) > 0 and all(isinstance(part, str) and bool(part) for part in cmd),
+                   "invalid_command")
+    else:
+        cmd = ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "--child", name]
     args = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
             "--unit=" + name, "--uid=" + str(os.getuid()), "--gid=" + str(os.getgid())]
     # Only add the verified KVM group to this transient unit.
@@ -36,10 +45,11 @@ def service_args(name):
         args.append("--property=SupplementaryGroups=kvm")
     args.extend(["--property=MemoryMax=10G", "--property=MemorySwapMax=0",
                  "--property=CPUQuota=200%", "--property=TasksMax=512",
-                 "--property=KillMode=control-group", "--property=RuntimeMaxSec=60",
+                 "--property=KillMode=control-group",
+                 "--property=RuntimeMaxSec=" + str(runtime_max_sec),
                  "--property=TimeoutStopSec=10", "--property=NoNewPrivileges=yes",
                  "--property=DeviceAllow=/dev/kvm rw", "--property=PrivateDevices=no",
-                 "--", "/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "--child", name])
+                 "--", *cmd])
     return args
 
 

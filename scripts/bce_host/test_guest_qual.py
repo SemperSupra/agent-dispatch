@@ -64,6 +64,16 @@ class GuestQualTests(unittest.TestCase):
         self.assertIn("--property=SupplementaryGroups=kvm", args)
         self.assertIn("--property=DeviceAllow=/dev/kvm rw", args)
         self.assertIn("--property=PrivateDevices=no", args)
+        self.assertIn("--property=RuntimeMaxSec=3600", args)
+        with patch.object(os, "access", return_value=True):
+            custom = q.unit_service_args(
+                "bce-480-1.service",
+                runtime_max_sec=3300,
+                command=["/usr/bin/qemu-system-x86_64", "-nographic"],
+            )
+        self.assertIn("--property=RuntimeMaxSec=3300", custom)
+        sep = custom.index("--")
+        self.assertEqual(custom[sep + 1:], ["/usr/bin/qemu-system-x86_64", "-nographic"])
 
     def test_client_deadline_and_refusals(self):
         calls = []
@@ -254,6 +264,46 @@ class GuestQualTests(unittest.TestCase):
                 ["consume", "guest_session", "unit_process", "scratch_state", "host_retirement"],
             )
 
+
+    def test_deadline_s_cli_and_fail_closed_guest_unconfigured(self):
+        self.assertEqual(q.Client.DEFAULT_DEADLINE_S, 3000.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest = self._write_manifest(tmp_path)
+            with patch.object(h, "preflight", return_value={"failed": []}), \
+                 patch.object(h, "port_free", return_value=True):
+                for bad_deadline in ("2999.9", "3600.1", "nan"):
+                    with self.subTest(bad_deadline=bad_deadline):
+                        buf = io.StringIO()
+                        with patch.object(sys, "stdout", buf):
+                            rc = q.main(["--preflight-only", "--state-dir", str(tmp_path),
+                                         "--deadline-s", bad_deadline])
+                        self.assertEqual(rc, 2)
+                        rep = json.loads(buf.getvalue())
+                        self.assertEqual(rep["status"], "HOLD")
+                        self.assertFalse(rep["guest_started"])
+                        self.assertFalse(rep["launch_authorized"])
+                        self.assertEqual(rep["reason"], "invalid_deadline")
+
+                buf = io.StringIO()
+                with patch.object(sys, "stdout", buf):
+                    rc = q.main(["--preflight-only", "--state-dir", str(tmp_path),
+                                 "--deadline-s", "3600"])
+                self.assertEqual(rc, 0)
+                rep = json.loads(buf.getvalue())
+                self.assertEqual(rep["status"], "PREFLIGHT_ONLY")
+                self.assertEqual(rep["deadline_s"], 3600.0)
+
+                buf = io.StringIO()
+                with patch.object(sys, "stdout", buf):
+                    rc = q.main(["--manifest", str(manifest), "--state-dir", str(tmp_path)])
+                self.assertEqual(rc, 2)
+                rep = json.loads(buf.getvalue())
+                self.assertEqual(rep["status"], "HOLD")
+                self.assertFalse(rep["guest_started"])
+                self.assertFalse(rep["launch_authorized"])
+                self.assertEqual(rep["deadline_s"], 3000.0)
+                self.assertEqual(rep["reason"], "guest_runtime_unconfigured")
 
 if __name__ == "__main__":
     unittest.main()
