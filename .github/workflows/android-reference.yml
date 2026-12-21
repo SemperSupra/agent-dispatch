@@ -1,25 +1,28 @@
-name: Android reference lifecycle
+name: Public Android graphics integration
 on:
   push:
     branches: [rdte/android-framework-m3bcd]
 permissions:
   contents: read
 jobs:
-  reference:
+  graphics:
     runs-on: ubuntu-24.04
-    timeout-minutes: 17
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 30]
+        lane: [renderer, ffi, device, egl]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: bash reference/run.sh ${{ matrix.api }}
+      - run: |
+          mkdir out
+          set -o pipefail
+          bash reference/build.sh ${{ matrix.lane }} 2>&1 | tee out/log
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: reference-${{ matrix.api }}
-          path: receipts/
+          name: host-${{ matrix.lane }}
+          path: out/
           retention-days: 7
