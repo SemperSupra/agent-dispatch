@@ -32,7 +32,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/bce_host
+          sparse-checkout: |
+            scripts/bce_host
+            scripts/cre_qmp_witness.py
+            scripts/truenas_outer_qemu_profile.py
+            config/truenas-outer-qemu-profiles.json
       - name: Verify reviewed files and run guest qualification preflight
         working-directory: scripts/bce_host
         shell: bash
@@ -48,11 +52,18 @@ jobs:
           9ae8c6f9ec1dcf63a304c531de522e29102d4bd4b268e412a756878f8769648d  test_host.py
           f4d1414fb7d39d4a209865d793e9e01c328eb569bbaed407dca4a9bc4df248f4  bce_guest_qual.py
           28cec1e23e01152675e70d18018cd596ecc2e2e5ba87c825c079c41f53617cab  test_guest_qual.py
+          316ca26714ebde956f451917d63a51299250c180510581130490880a6cd5070c  ../cre_qmp_witness.py
+          e28f0213fb1162bc189158a5f4d7f84cc4449cf21cb4fbed06f5d6281e24783f  ../truenas_outer_qemu_profile.py
+          91fa015bbd9af54f41e4fe256ca975a38595d6d0dbd8ef1956571bc59b83bd3a  ../../config/truenas-outer-qemu-profiles.json
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
-            args=(--deadline-s "${QUAL_DEADLINE_S}")
+            args=(
+              --deadline-s "${QUAL_DEADLINE_S}"
+              --witness-module ../cre_qmp_witness.py
+              --stock-module ../truenas_outer_qemu_profile.py
+            )
             if [[ -n "${QUAL_MANIFEST}" ]]; then
               args+=(--manifest "${QUAL_MANIFEST}")
             fi
