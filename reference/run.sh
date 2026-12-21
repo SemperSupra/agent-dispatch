@@ -7,11 +7,18 @@ sudo apt-get install -y acl python3-pil || { sudo apt-get update -qq; sudo apt-g
 sudo setfacl -m u:"$(id -un)":rw /dev/kvm
 img="system-images;android-$api;google_apis;x86_64"
 sdkmanager "platforms;android-34" "build-tools;34.0.0" emulator "$img" > /tmp/install
-echo no | avdmanager create avd -n test -k "$img" -f
+export ANDROID_USER_HOME=$HOME/.android
+export ANDROID_AVD_HOME=$ANDROID_USER_HOME/avd
+mkdir -p "$ANDROID_AVD_HOME"
+dir=$ANDROID_AVD_HOME/test.avd
+echo no | avdmanager create avd -n test -k "$img" -p "$dir" -f
+test -s "$dir/config.ini"
+printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$dir" "$api" > "$ANDROID_AVD_HOME/test.ini"
+emulator -list-avds | grep -x test
 emulator -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 >/tmp/emulator.log 2>&1 &
 emu=$!
 trap 'tail -20 /tmp/emulator.log; adb emu kill || true' EXIT
-timeout 160 adb wait-for-device
+for i in {1..70}; do kill -0 "$emu"; if timeout 2 adb wait-for-device; then break; fi; done
 timeout 260 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
 exec > >(tee receipts/report) 2>&1
 adb shell getprop ro.build.fingerprint
@@ -32,8 +39,9 @@ keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android 
 "$b/apksigner" sign --ks /tmp/test.jks --ks-pass pass:android probe.apk
 adb install probe.apk
 adb logcat -c
+adb shell input keyevent 82
 adb shell am start -W -n test.ref/.Probe
-sleep 14
+sleep 18
 adb logcat -d -s RefProbe:I AndroidRuntime:E > receipts/events
 cat receipts/events
 adb exec-out screencap -p > receipts/frame.png
