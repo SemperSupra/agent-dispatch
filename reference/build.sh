@@ -4,7 +4,7 @@ deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recomm
  sha=d13e5bf96b75fd98e2c42a4c269cc86cde543bfb
  echo "$sha"
  curl -fsSL --retry 3 "https://codeload.github.com/google/gfxstream/tar.gz/$sha" -o gfx.tgz
- sha256sum gfx.tgz
+ echo 'b2d932c0f04fa73d922eec30fe565cb1a5763e6c106a57663621d4b166892028  gfx.tgz' | sha256sum -c -
  mkdir gfx; tar xf gfx.tgz -C gfx --strip-components=1
  CC=clang CXX=clang++ meson setup build gfx --libdir=lib --buildtype=plain -Ddefault_library=shared -Dgfxstream-build=host --prefix="$PWD/stage"
  ninja -C build -j4 install > /tmp/compile || { tail -60 /tmp/compile; exit 1; }
@@ -21,12 +21,14 @@ deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recomm
  mkdir ru;tar xf ru.tgz -C ru --strip-components=1
  cargo build --manifest-path ru/ffi/Cargo.toml --features gfxstream --target-dir "$PWD/rbuild"
  cp rbuild/debug/librutabaga_gfx_ffi.so stage/lib/
+ ln -s librutabaga_gfx_ffi.so stage/lib/librutabaga_gfx_ffi.so.0
  mkdir -p stage/include/rutabaga_gfx
  cp ru/ffi/src/include/rutabaga_gfx_ffi.h stage/include/rutabaga_gfx/
  printf 'prefix=%s/stage\nName: rutabaga_gfx_ffi\nDescription: local Rutabaga\nVersion: 0.1.90\nLibs: -L${prefix}/lib -lrutabaga_gfx_ffi\nCflags: -I${prefix}/include\n' "$PWD" >stage/lib/pkgconfig/rutabaga_gfx_ffi.pc
  sha256sum stage/lib/*.so
  gcc reference/caps.c $(pkg-config --cflags --libs rutabaga_gfx_ffi) -o cap
- ldd ./cap
+ ldd ./cap | tee out/linked
+ if grep -q 'not found' out/linked; then exit 1;fi
  timeout 45 ./cap zero >out/zero 2>&1 || { cat out/zero; exit 1; }
  cat out/zero
  result=0; timeout 60 ./cap >out/android 2>&1 || result=$?

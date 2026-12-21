@@ -3,7 +3,7 @@ sha256sum q.tar.xz
 tar xf q.tar.xz
 mkdir qb
 cd qb
-../qemu-10.2.0/configure --target-list=aarch64-softmmu --disable-default-features --enable-tcg --enable-rutabaga-gfx --enable-fdt=system --disable-docs --disable-werror --extra-cflags=-O0 >/tmp/config 2>&1 || { tail -35 /tmp/config; exit 1; }
+../qemu-10.2.0/configure --target-list=aarch64-softmmu --without-default-features --enable-pixman --enable-tcg --enable-rutabaga-gfx --enable-fdt=system --disable-docs --disable-werror --extra-cflags=-O0 >/tmp/config 2>&1 || { tail -35 /tmp/config; exit 1; }
 ninja -j4 qemu-system-aarch64 >/tmp/qbuild 2>&1 || { tail -35 /tmp/qbuild; exit 1; }
 q=./qemu-system-aarch64
 $q --version
