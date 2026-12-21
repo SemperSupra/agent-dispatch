@@ -1,30 +1,35 @@
 set -euo pipefail
 deps(){ sudo apt-get -qq update; sudo apt-get -qq install -y --no-install-recommends "$@" >/tmp/packages; }
-case "$1" in
-renderer)
- deps meson ninja-build libdrm-dev libvulkan-dev libegl-dev libgles-dev libx11-dev libwayland-dev libgl-dev libxfixes-dev libxcb1-dev libxrandr-dev libxext-dev libxrender-dev libgbm-dev libstb-dev
+ deps meson ninja-build libdrm-dev libvulkan-dev libegl-dev libgles-dev libx11-dev libwayland-dev libgl-dev libxfixes-dev libxcb1-dev libxrandr-dev libxext-dev libxrender-dev libgbm-dev libstb-dev libglm-dev libpixman-1-dev libfdt-dev libglib2.0-dev python3-venv libslirp-dev libepoxy-dev libxkbcommon-dev libgl1-mesa-dri mesa-vulkan-drivers
  sha=d13e5bf96b75fd98e2c42a4c269cc86cde543bfb
  echo "$sha"
  curl -fsSL --retry 3 "https://codeload.github.com/google/gfxstream/tar.gz/$sha" -o gfx.tgz
  sha256sum gfx.tgz
  mkdir gfx; tar xf gfx.tgz -C gfx --strip-components=1
- CC=clang CXX=clang++ meson setup build gfx --buildtype=plain -Ddefault_library=shared -Dgfxstream-build=host --prefix="$PWD/stage"
- ninja -C build -j3 install
+ CC=clang CXX=clang++ meson setup build gfx --libdir=lib --buildtype=plain -Ddefault_library=shared -Dgfxstream-build=host --prefix="$PWD/stage"
+ ninja -C build -j4 install > /tmp/compile || { tail -60 /tmp/compile; exit 1; }
  find stage -type f | sort
  find build -name 'libgfxstream_backend.so*' -type f -exec sha256sum {} \;
- ;;
-ffi)
- cargo search rutabaga_gfx --limit 8
- cargo info rutabaga_gfx_ffi || true
- cargo info rutabaga_gfx
- find ~/.cargo/registry/src -name '*rutabaga*.h' -print
- ;;
-device)
- docker run --rm debian:sid-slim bash -ec 'apt-get -qq update; apt-cache search "rutabaga|gfxstream"; apt-get -qq install -y --no-install-recommends qemu-system-arm qemu-system-gui >/tmp/log; qemu-system-aarch64 --version; qemu-system-aarch64 -device help|grep -E "virtio-gpu|rutabaga"; qemu-system-aarch64 -device virtio-gpu-rutabaga,help'
- ;;
-egl)
- deps libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri
- gcc reference/egl.c -o /tmp/probe -lEGL -lGLESv2
- EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/probe
- ;;
-esac
+
+ export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
+ export LD_LIBRARY_PATH="$PWD/stage/lib"
+ export LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless
+ sha=481477db08f02c1067011393c43551ee469a5eee
+ echo "$sha"
+ curl -fsSL --retry 3 "https://codeload.github.com/magma-gpu/rutabaga_gfx/tar.gz/$sha" -o ru.tgz
+ sha256sum ru.tgz
+ mkdir ru;tar xf ru.tgz -C ru --strip-components=1
+ cargo build --manifest-path ru/ffi/Cargo.toml --features gfxstream --target-dir "$PWD/rbuild"
+ cp rbuild/debug/librutabaga_gfx_ffi.so stage/lib/
+ mkdir -p stage/include/rutabaga_gfx
+ cp ru/ffi/src/include/rutabaga_gfx_ffi.h stage/include/rutabaga_gfx/
+ printf 'prefix=%s/stage\nName: rutabaga_gfx_ffi\nDescription: local Rutabaga\nVersion: 0.1.90\nLibs: -L${prefix}/lib -lrutabaga_gfx_ffi\nCflags: -I${prefix}/include\n' "$PWD" >stage/lib/pkgconfig/rutabaga_gfx_ffi.pc
+ sha256sum stage/lib/*.so
+ gcc reference/caps.c $(pkg-config --cflags --libs rutabaga_gfx_ffi) -o cap
+ ldd ./cap
+ timeout 45 ./cap zero >out/zero 2>&1 || { cat out/zero; exit 1; }
+ cat out/zero
+ result=0; timeout 60 ./cap >out/android 2>&1 || result=$?
+ cat out/android
+ bash reference/qemu.sh
+ exit "$result"
