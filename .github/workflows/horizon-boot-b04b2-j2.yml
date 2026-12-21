@@ -1,4 +1,4 @@
-name: ARM64 diagnostic kernel encrypted storage J2i
+name: ARM64 diagnostic kernel display J2j
 on:
   pull_request:
     paths:
@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           d=rdte/horizon/b04b2-j2
-          upstream/scripts/config --file upstream/.config -e CGROUP_PIDS -e MEMCG -e CPUSETS -e EROFS_FS -e EROFS_FS_ZIP -e EROFS_FS_XATTR -e EROFS_FS_SECURITY -e EXT4_FS_SECURITY -e TMPFS_XATTR -e QFMT_V2 -e BLK_INLINE_ENCRYPTION -e BLK_INLINE_ENCRYPTION_FALLBACK -e FS_ENCRYPTION_INLINE_CRYPT -e DM_DEFAULT_KEY -e CRYPTO_SHA512 -e CRYPTO_CTS -e CRYPTO_CBC -e CRYPTO_XTS -e CRYPTO_AES
+          upstream/scripts/config --file upstream/.config -e CGROUP_PIDS -e MEMCG -e CPUSETS -e EROFS_FS -e EROFS_FS_ZIP -e EROFS_FS_XATTR -e EROFS_FS_SECURITY -e EXT4_FS_SECURITY -e TMPFS_XATTR -e QFMT_V2 -e BLK_INLINE_ENCRYPTION -e BLK_INLINE_ENCRYPTION_FALLBACK -e FS_ENCRYPTION_INLINE_CRYPT -e DM_DEFAULT_KEY -e CRYPTO_SHA512 -e CRYPTO_CTS -e CRYPTO_CBC -e DRM -e DRM_VIRTIO_GPU -e DMABUF_HEAPS -e DMABUF_HEAPS_SYSTEM -e CRYPTO_XTS -e CRYPTO_AES
           make -C upstream olddefconfig | tee out/configure.log
           cp upstream/.config out/j2.config
           make -C upstream olddefconfig
@@ -62,14 +62,14 @@ jobs:
           for flag in CGROUP_PIDS MEMCG CPUSETS; do
             grep -Fx "# CONFIG_${flag} is not set" "$d/joined.config"
           done
-          for flag in CRYPTO_SHA512 CRYPTO_CBC CRYPTO_CTS CRYPTO_HMAC BLK_INLINE_ENCRYPTION BLK_INLINE_ENCRYPTION_FALLBACK FS_ENCRYPTION_INLINE_CRYPT DM_DEFAULT_KEY CRYPTO_XTS CRYPTO_AES QUOTA QUOTA_TREE QFMT_V2 EXT4_FS_SECURITY TMPFS_XATTR EROFS_FS CGROUPS CGROUP_PIDS MEMCG CPUSETS SMP BPF_SYSCALL SECURITY_SELINUX SECURITY_SELINUX_DEVELOP ANDROID_BINDER_IPC DM_VERITY UCLAMP_TASK_GROUP; do
+          for flag in DRM DRM_VIRTIO_GPU DMABUF_HEAPS DMABUF_HEAPS_SYSTEM CRYPTO_SHA512 CRYPTO_CBC CRYPTO_CTS CRYPTO_HMAC BLK_INLINE_ENCRYPTION BLK_INLINE_ENCRYPTION_FALLBACK FS_ENCRYPTION_INLINE_CRYPT DM_DEFAULT_KEY CRYPTO_XTS CRYPTO_AES QUOTA QUOTA_TREE QFMT_V2 EXT4_FS_SECURITY TMPFS_XATTR EROFS_FS CGROUPS CGROUP_PIDS MEMCG CPUSETS SMP BPF_SYSCALL SECURITY_SELINUX SECURITY_SELINUX_DEVELOP ANDROID_BINDER_IPC DM_VERITY UCLAMP_TASK_GROUP; do
             grep -Fx "CONFIG_${flag}=y" out/j2.config
           done
           sha256sum out/j2.config
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: arm64-j2i-config
+          name: arm64-j2j-config
           path: out
           retention-days: 7
       - name: Compile the diagnostic image without changing configuration
@@ -83,7 +83,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: arm64-j2i-image
+          name: arm64-j2j-image
           path: build
           retention-days: 7
           if-no-files-found: warn
