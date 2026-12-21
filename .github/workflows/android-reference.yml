@@ -2,6 +2,7 @@ name: Public Android graphics integration
 on:
   push:
     branches: [rdte/android-framework-m3bcd]
+    paths: ['reference/**']
 permissions:
   contents: read
 jobs:

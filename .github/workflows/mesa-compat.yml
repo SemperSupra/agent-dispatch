@@ -1,0 +1,19 @@
+name: Public Mesa compatibility fixture
+on:
+  push:
+    branches: [rdte/android-framework-m3bcd]
+    paths: ['.github/workflows/mesa-compat.yml']
+permissions: {}
+jobs:
+  mesa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - run: |
+          mkdir packages
+          docker run --rm -v "$PWD/packages:/out" -w /out debian:trixie-slim bash -ec 'apt-get -qq update; apt-get download mesa-vulkan-drivers libgles1; sha256sum *.deb >sha256sums'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mesa-debian
+          path: packages/
+          retention-days: 5
