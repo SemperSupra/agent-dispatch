@@ -1,0 +1,24 @@
+{
+  "schema": "truenas-outer-qemu-profiles/v1",
+  "default": "stock",
+  "profiles": [
+    {
+      "id": "stock",
+      "state": "baseline",
+      "executable": "/usr/bin/qemu-system-x86_64",
+      "accelerator": "kvm",
+      "source": "runner-system-package",
+      "executable_sha256": null
+    },
+    {
+      "id": "qemu-cre",
+      "state": "awaiting-qualified-artifact",
+      "executable": "/opt/qemu-cre/bin/qemu-system-x86_64",
+      "accelerator": "kvm",
+      "source": "reviewed-public-runtime-release",
+      "executable_sha256": null,
+      "producer_commit": null,
+      "qualification_receipt": null
+    }
+  ]
+}
