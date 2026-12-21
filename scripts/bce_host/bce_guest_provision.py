@@ -1,5 +1,7 @@
 """Public-safe TrueNAS 25.04.2.6 guest ISO provisioning and held manifest helpers."""
+import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import urllib.request
@@ -103,3 +105,57 @@ def provision_iso(dest_dir, *, fetcher=None, expected_sha256=None):
         "target_version": TARGET_VERSION,
         "admission": "HELD",
     }
+
+
+class _FailClosedParser(argparse.ArgumentParser):
+    """ArgumentParser that raises ValueError so main() can fail closed with JSON."""
+
+    def error(self, message):
+        raise ValueError(message)
+
+
+def _build_parser():
+    parser = _FailClosedParser(
+        description="Non-authorizing TrueNAS 25.04.2.6 guest ISO provisioning CLI",
+    )
+    parser.add_argument("--dest-dir", type=Path, required=True)
+    parser.add_argument("--occurrence-id", default=None)
+    parser.add_argument("--manifest-out", type=Path, default=None)
+    parser.add_argument("--expected-sha256", default=None)
+    return parser
+
+
+def main(argv=None):
+    """CLI entrypoint; fails closed with exit code 2 and JSON error payload."""
+    try:
+        parser = _build_parser()
+        args = parser.parse_args(argv)
+        result = dict(
+            provision_iso(
+                args.dest_dir,
+                expected_sha256=args.expected_sha256,
+            )
+        )
+        if args.manifest_out is not None:
+            manifest = build_manifest_payload(
+                occurrence_id=args.occurrence_id,
+                image_path=result["iso_path"],
+                image_sha256=result["iso_sha256"],
+                approved=False,
+            )
+            args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
+            args.manifest_out.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            result["manifest_path"] = str(args.manifest_out)
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except (ValueError, OSError) as exc:
+        error_msg = str(exc) or type(exc).__name__
+        print(json.dumps({"error": error_msg, "admission": "HELD"}, sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
