@@ -1,5 +1,8 @@
 """Non-authorizing, deadline-bounded supervisor lifecycle helper for BCE guest qualification."""
+import argparse
+import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bce_guest_qual as qual
 import bce_guest_session as session_mod
 import bce_host as host
+import placement
 
 ADMISSION = "HELD"
 
@@ -151,3 +155,64 @@ def run_supervised_session(
         return code, result
     finally:
         _cleanup_process(proc)
+
+
+def main(argv=None):
+    """Parse CLI arguments, run supervised guest qualification, and print JSON report."""
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--session-dir", type=Path, required=True)
+    parser.add_argument("--state-dir", type=Path, default=None)
+    parser.add_argument("--unit-name", type=str, default=None)
+    parser.add_argument("--witness-module", type=Path, required=True)
+    parser.add_argument("--stock-module", type=Path, required=True)
+    parser.add_argument("--consume-cmd", action="append", required=True)
+    parser.add_argument("--observe-cmd", action="append", required=True)
+    parser.add_argument("--http-port", type=int, default=18080)
+    parser.add_argument("--https-port", type=int, default=18443)
+    parser.add_argument("--deadline-s", type=float, default=qual.Client.DEFAULT_DEADLINE_S)
+    parser.add_argument("--qmp-timeout-s", type=float, default=30.0)
+    args = parser.parse_args(argv)
+
+    try:
+        state_dir = (
+            args.state_dir
+            if args.state_dir is not None
+            else Path(os.environ.get("RUNNER_TEMP", "."))
+        )
+        unit_name = args.unit_name if args.unit_name is not None else placement.unit()
+        witness_module = qual._load_module("cre_qmp_witness", args.witness_module)
+        stock_module = qual._load_module("truenas_outer_qemu_profile", args.stock_module)
+        consume_cmd = qual._parse_cmd(args.consume_cmd)
+        observe_cmd = qual._parse_cmd(args.observe_cmd)
+        code, report = run_supervised_session(
+            manifest_path=args.manifest,
+            session_dir=args.session_dir,
+            state_dir=state_dir,
+            unit_name=unit_name,
+            witness_module=witness_module,
+            stock_module=stock_module,
+            consume_cmd=consume_cmd,
+            observe_cmd=observe_cmd,
+            http=args.http_port,
+            https=args.https_port,
+            deadline_s=args.deadline_s,
+            qmp_timeout_s=args.qmp_timeout_s,
+        )
+    except (ValueError, KeyError, OSError, TimeoutError, subprocess.SubprocessError) as exc:
+        report = {
+            "admission": ADMISSION,
+            "launch_authorized": False,
+            "guest_started": False,
+            "status": "HOLD",
+            "failure": type(exc).__name__,
+        }
+        if str(exc).isascii() and str(exc):
+            report["reason"] = str(exc)[:64]
+        code = 2
+    print(json.dumps(report, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

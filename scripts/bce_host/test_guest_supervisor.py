@@ -1,5 +1,6 @@
 """Offline unit tests for BCE non-authorizing guest supervisor lifecycle helper."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -310,6 +311,129 @@ class GuestSupervisorTests(unittest.TestCase):
             self.assertTrue(fake_proc.terminated)
             self.assertTrue(fake_proc.killed)
             self.assertEqual(fake_proc.wait_calls, [10, 5])
+
+    def _write_dummy_module(self, path, content="VALUE = 1\n"):
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_cli_missing_or_bad_manifest_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "session"
+            session.mkdir(mode=0o700)
+            os.chmod(session, 0o700)
+            state = root / "state"
+            state.mkdir(mode=0o700)
+            witness = self._write_dummy_module(root / "witness.py")
+            stock = self._write_dummy_module(root / "stock.py")
+            bad_manifest = root / "bad_manifest.json"
+            bad_manifest.write_text("{not-json", encoding="utf-8")
+
+            for manifest_path, expected_reason in (
+                (root / "missing.json", "missing_guest_manifest"),
+                (bad_manifest, "invalid_guest_manifest"),
+            ):
+                with self.subTest(manifest=manifest_path.name):
+                    buf = io.StringIO()
+                    with patch.object(sys, "stdout", buf):
+                        rc = sup.main(
+                            [
+                                "--manifest",
+                                str(manifest_path),
+                                "--session-dir",
+                                str(session),
+                                "--state-dir",
+                                str(state),
+                                "--unit-name",
+                                "bce-904-1.service",
+                                "--witness-module",
+                                str(witness),
+                                "--stock-module",
+                                str(stock),
+                                "--consume-cmd",
+                                "/bin/true",
+                                "--observe-cmd",
+                                "/bin/true",
+                            ]
+                        )
+                    self.assertEqual(rc, 2)
+                    report = json.loads(buf.getvalue())
+                    self.assertEqual(report["admission"], "HELD")
+                    self.assertFalse(report["launch_authorized"])
+                    self.assertFalse(report["guest_started"])
+                    self.assertEqual(report["status"], "HOLD")
+                    self.assertEqual(report["failure"], "ValueError")
+                    self.assertEqual(report["reason"], expected_reason)
+
+    def test_cli_mocked_run_supervised_session_success_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session, state, _, _, manifest, _ = self._setup_workspace(root)
+            witness = self._write_dummy_module(
+                root / "witness.py", "def observe(s, e):\n    pass\n"
+            )
+            stock = self._write_dummy_module(
+                root / "stock.py", "def resolve(p):\n    return {}\n"
+            )
+            captured = {}
+
+            def fake_run_supervised_session(**kwargs):
+                captured.update(kwargs)
+                return 0, {
+                    "status": "QUALIFIED",
+                    "admission": "HELD",
+                    "launch_authorized": True,
+                    "guest_started": True,
+                    "unit_name": kwargs["unit_name"],
+                }
+
+            buf = io.StringIO()
+            with patch.object(sup, "run_supervised_session", side_effect=fake_run_supervised_session), \
+                 patch.dict(os.environ, {"RUNNER_TEMP": str(state)}, clear=False), \
+                 patch.object(sup.placement, "unit", return_value="bce-905-1.service"), \
+                 patch.object(sys, "stdout", buf):
+                rc = sup.main(
+                    [
+                        "--manifest",
+                        str(manifest),
+                        "--session-dir",
+                        str(session),
+                        "--witness-module",
+                        str(witness),
+                        "--stock-module",
+                        str(stock),
+                        "--consume-cmd",
+                        "/usr/bin/consume --flag",
+                        "--observe-cmd",
+                        '["/usr/bin/observe", "--json"]',
+                        "--http-port",
+                        "18081",
+                        "--https-port",
+                        "18444",
+                        "--deadline-s",
+                        "3100",
+                        "--qmp-timeout-s",
+                        "15",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            report = json.loads(buf.getvalue())
+            self.assertEqual(report["status"], "QUALIFIED")
+            self.assertEqual(report["admission"], "HELD")
+            self.assertEqual(report["unit_name"], "bce-905-1.service")
+            self.assertEqual(captured["manifest_path"], manifest)
+            self.assertEqual(captured["session_dir"], session)
+            self.assertEqual(captured["state_dir"], state)
+            self.assertEqual(captured["unit_name"], "bce-905-1.service")
+            self.assertTrue(callable(captured["witness_module"].observe))
+            self.assertTrue(callable(captured["stock_module"].resolve))
+            self.assertEqual(captured["consume_cmd"], ["/usr/bin/consume", "--flag"])
+            self.assertEqual(captured["observe_cmd"], ["/usr/bin/observe", "--json"])
+            self.assertEqual(captured["http"], 18081)
+            self.assertEqual(captured["https"], 18444)
+            self.assertEqual(captured["deadline_s"], 3100.0)
+            self.assertEqual(captured["qmp_timeout_s"], 15.0)
 
 
 if __name__ == "__main__":

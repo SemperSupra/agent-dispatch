@@ -57,8 +57,8 @@ jobs:
           91fa015bbd9af54f41e4fe256ca975a38595d6d0dbd8ef1956571bc59b83bd3a  ../../config/truenas-outer-qemu-profiles.json
           acb21d3504cabbca3a8f40d6fda9093173f8576040f7e5db5947ec538d6263e7  bce_guest_session.py
           3bba15db1992b9d0e0fceec50b6bc71d4ec6a20efaf85340ad645076c3e16690  test_guest_session.py
-          3906057256128073c7c4933f97863e438b5f66765865aad6e27afed6e09ca614  bce_guest_supervisor.py
-          0751020bb830ac8e3956900b25a7527162597b77376e618ebdf0ce9ee9cf0d1c  test_guest_supervisor.py
+          ffaf8e7f82191d55ec687d2e3e20453d26853f9e66930a12226444a4aca42db6  bce_guest_supervisor.py
+          5d83c2c586fb3b63600d4a198f2c9d830d23dd0068fea3ab18d6eb2ae3a59a1b  test_guest_supervisor.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
