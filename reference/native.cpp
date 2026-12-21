@@ -1,6 +1,9 @@
-#include <android/binder_manager.h>
+#include <android/binder_parcel.h>
 #include <android/binder_ibinder.h>
-#include <android/binder_process.h>
+// Standalone platform test linked against the reference guest platform library.
+extern "C" binder_exception_t AServiceManager_addService(AIBinder*, const char*);
+extern "C" AIBinder* AServiceManager_checkService(const char*);
+extern "C" void ABinderProcess_startThreadPool();
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>

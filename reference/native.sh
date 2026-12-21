@@ -1,6 +1,8 @@
 set -eu
+adb pull /system/lib64/libbinder_ndk.so ./libbinder_ndk.so
+sha256sum libbinder_ndk.so
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V |tail -1)
-"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang++" -std=c++17 -static-libstdc++ reference/native.cpp -lbinder_ndk -o native
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang++" -std=c++17 -static-libstdc++ reference/native.cpp ./libbinder_ndk.so -o native
 p=/data/local/tmp/refprobe
 adb push native "$p"
 adb shell chmod 755 "$p"

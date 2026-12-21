@@ -57,5 +57,5 @@ public class Probe extends Activity implements ServiceConnection {
       }
     }catch(RemoteException e){throw new RuntimeException(e);}
   }
-  public void onServiceDisconnected(ComponentName name){Log.i("RefProbe","DISCONNECT");}
+  public void onServiceDisconnected(ComponentName name){Log.i("RefProbe","DISCONNECT");unbindService(this);new Handler(Looper.getMainLooper()).postDelayed(()->{if(!bindService(new Intent(this,Provider.class),this,BIND_AUTO_CREATE))throw new IllegalStateException();},1500);}
 }

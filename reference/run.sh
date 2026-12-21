@@ -54,7 +54,8 @@ adb logcat -d -s RefProbe:I AndroidRuntime:E > receipts/events
 cat receipts/events
 adb exec-out screencap -p > receipts/frame1.png
 /usr/bin/python3 reference/check.py
-grep -q 'RECOVERY_OK' receipts/events
+grep -q 'RECOVERY_OK' receipts/events || echo APP_RECOVERY_MISSING
 for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
 
 bash reference/native.sh
+grep -q 'RECOVERY_OK' receipts/events
