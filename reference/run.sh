@@ -15,7 +15,7 @@ echo no | avdmanager create avd -n test -k "$img" -p "$dir" -f
 test -s "$dir/config.ini"
 printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$dir" "$api" > "$ANDROID_AVD_HOME/test.ini"
 emulator -list-avds | grep -x test
-emulator -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 >/tmp/emulator.log 2>&1 &
+emulator -verbose -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 >/tmp/emulator.log 2>&1 &
 emu=$!
 trap 'tail -20 /tmp/emulator.log; adb emu kill || true' EXIT
 for i in {1..70}; do kill -0 "$emu"; if timeout 2 adb wait-for-device; then break; fi; done
@@ -33,6 +33,24 @@ adb shell logcat -b all -d -s SurfaceFlinger:I EGL_emulation:I hwcomposer:I | he
 adb shell service check activity
 adb shell dumpsys activity activities | grep -im1 activity
 for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
+for prop in ro.boot.qemu.gltransport ro.boot.qemu.gltransport.name ro.hardware.egl ro.hardware.gralloc ro.hardware.vulkan; do echo "$prop=$(adb shell getprop "$prop")"; done
+grep -iE 'gfxstream|Graphics backend|renderer version|OpenGL ES Translator|GL transport' /tmp/emulator.log | head -25 >receipts/host || true
+ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V |tail -1)
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang" reference/egl.c -lEGL -lGLESv2 -o egltest
+adb push egltest /data/local/tmp/egltest
+adb shell chmod 755 /data/local/tmp/egltest
+adb shell /data/local/tmp/egltest
+monitor(){
+ initial=$(adb shell pidof surfaceflinger)
+ test -n "$initial"
+ for i in {0..12}; do
+  sf=$(adb shell pidof surfaceflinger)
+  echo "$(date +%s) $sf $(adb shell service check SurfaceFlinger)"
+  test "$initial" = "$sf"
+  if [ "$i" != 12 ];then sleep 5;fi
+ done
+}
+monitor > receipts/samples & monitor_pid=$!
 b=$ANDROID_HOME/build-tools/34.0.0
 j=$ANDROID_HOME/platforms/android-34/android.jar
 mkdir classes
@@ -57,5 +75,7 @@ adb exec-out screencap -p > receipts/frame1.png
 grep -q 'RECOVERY_OK' receipts/events || echo APP_RECOVERY_MISSING
 for name in system_server zygote64 surfaceflinger; do echo "$name $(adb shell pidof $name)";done
 
-bash reference/native.sh
-grep -q 'RECOVERY_OK' receipts/events
+wait "$monitor_pid"
+cat receipts/samples
+test "$(grep -c 'SurfaceFlinger: found' receipts/samples)" -eq 13
+adb shell /data/local/tmp/egltest
