@@ -59,11 +59,14 @@ jobs:
           3bba15db1992b9d0e0fceec50b6bc71d4ec6a20efaf85340ad645076c3e16690  test_guest_session.py
           ffaf8e7f82191d55ec687d2e3e20453d26853f9e66930a12226444a4aca42db6  bce_guest_supervisor.py
           5d83c2c586fb3b63600d4a198f2c9d830d23dd0068fea3ab18d6eb2ae3a59a1b  test_guest_supervisor.py
+          9bcf6a9ed16c8e1390f33081ca9da6512d8214bc03ff7cfe5cef11c9b9885bde  bce_guest_client.py
+          b156c21f7ab48e85eba34cd5687c06cdd946954e956121443be6e27d83dad2f8  test_guest_client.py
           HASHES
           python3 -IB test_host.py
           python3 -IB test_guest_qual.py
           python3 -IB test_guest_session.py
           python3 -IB test_guest_supervisor.py
+          python3 -IB test_guest_client.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
             args=(
               --deadline-s "${QUAL_DEADLINE_S}"
