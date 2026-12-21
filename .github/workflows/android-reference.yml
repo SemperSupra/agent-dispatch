@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [integration]
+        lane: [O0, O2]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -20,7 +20,7 @@ jobs:
       - run: |
           mkdir out
           set -o pipefail
-          bash reference/build.sh ${{ matrix.lane }} 2>&1 | tee out/log
+          OPT=${{ matrix.lane }} bash reference/build.sh ${{ matrix.lane }} 2>&1 | tee out/log
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -30,7 +30,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: corresponding-source
+          name: corresponding-source-${{ matrix.lane }}
           path: |
             gfx.tgz
             ru.tgz
@@ -40,11 +40,11 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: linux-host
+          name: linux-host-${{ matrix.lane }}
           path: runtime/
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: software-vulkan
+          name: software-vulkan-${{ matrix.lane }}
           path: vulkan/
           retention-days: 5
