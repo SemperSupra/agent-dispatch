@@ -138,7 +138,7 @@ try:
     def dns_check(address,phase):
         guest('ip -6 addr show; ip -6 route show; ip -6 route get fd42:41::1 || true; ip -6 route get fd42:41::1 from '+address+' || true')
         checkpoint=dns_path.stat().st_size
-        result=guest('nslookup service.test fd42:41::1; rc=$?; echo DNS_COMMAND_EXIT $rc; true')
+        result=guest('nslookup -type=AAAA service.test fd42:41::1; rc=$?; echo DNS_COMMAND_EXIT $rc; true')
         with dns_path.open() as f:
             f.seek(checkpoint)
             trace=f.read()
