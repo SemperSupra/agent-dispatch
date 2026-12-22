@@ -133,9 +133,10 @@ if [[ "$CELL" == stock* ]]; then
   sudo ip netns exec "$NS_STA" unshare -m --propagation private bash -ec '
     mount -t tmpfs tmpfs /run
     mount -t tmpfs tmpfs /var/lib
-    mkdir -p /var/lib/dhcpcd /run/dhcpcd
+    mkdir -p /var/lib/dhcpcd /var/lib/dhcpcd5 /run/dhcpcd /var/lib/private/dhcpcd
+    "$1" --version
     echo $ > process
-    exec "$1" -6 -B -d --noprivsep -f "$PWD/conf" -c /bin/true sta0
+    exec "$1" -6 -B -d -f "$PWD/conf" -c /bin/true sta0
   ' _ "$client" >client.log 2>&1 &
   worker=$!
   live() {
@@ -163,7 +164,8 @@ if [[ "$CELL" == stock* ]]; then
   }
   observe 160
   sudo grep -Ei '120s|120 seconds|120 sec|120$|120,' client.log || true
-  echo "CLIENT_PID $(sudo cat process)"
+  identity=$(sudo cat process)
+  echo "CLIENT_PID $identity"
   sudo ip netns exec "$NS_STA" ping -6 -c1 -W2 fd42:41::1
   sudo ip -n "$NS_BR" link set down0 nomaster
   sudo ip netns exec "$NS_STA" python3 -u - <<'PY'
@@ -246,6 +248,7 @@ PY
   sudo ip -n "$NS_BR" link set down0 master br0
   observe 600
   live
+  test "$(sudo cat process)" = "$identity"
   echo CLIENT_CONTINUITY_PASS
   sudo ip netns exec "$NS_STA" python3 - <<'PY'
 import socket,struct,subprocess,ipaddress,os
