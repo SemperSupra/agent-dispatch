@@ -259,11 +259,13 @@ try:
         print('NIC_BUS',bus,n[0][1],flush=True)
         iface=n[0][0]
         print('NIC_MODEL_PASS',iface,n[0][1],flush=True)
-        # Separate asynchronous service teardown from device activation.
-        guest("/etc/init.d/network stop >/dev/null 2>&1 || true")
-        deadline=time.monotonic()+25
+        # Wait for the stock image's late boot service activation before stopping
+        # its policy manager. Tests use an isolated virtual NIC and static address.
+        guest("sleep 40",timeout=55)
+        guest("dmesg -n 1; /etc/init.d/network stop >/dev/null 2>&1 || true")
+        deadline=time.monotonic()+30
         stable=0
-        while stable<2:
+        while stable<3:
             manager=guest("if pidof netifd >/dev/null || pidof udhcpc >/dev/null || pidof odhcp6c >/dev/null; then echo MANAGER_STATE running; else echo MANAGER_STATE stopped; fi; ip link show "+iface)
             stable=stable+1 if markvalue(manager,'MANAGER_STATE')=='stopped' else 0
             need(time.monotonic()<deadline,'HOLD_NETWORK_MANAGER_STILL_ACTIVE')
@@ -280,10 +282,12 @@ try:
         route_ready()
         print('NIC_CONFIG_READY_PASS',flush=True)
         def stats():
-            s=guest(f"printf 'CARRIER '; cat /sys/class/net/{iface}/carrier; "
-                f"printf 'RX '; cat /sys/class/net/{iface}/statistics/rx_packets; "
-                f"printf 'TX '; cat /sys/class/net/{iface}/statistics/tx_packets; cat /proc/interrupts")
-            return tuple(int(markvalue(s,k)) for k in ('CARRIER','RX','TX'))+(irq(s,lambda x:'virtio' in x),)
+            s=guest(f"c=$(cat /sys/class/net/{iface}/carrier 2>/dev/null) || c=unavailable; "
+                f"rx=$(cat /sys/class/net/{iface}/statistics/rx_packets); "
+                f"tx=$(cat /sys/class/net/{iface}/statistics/tx_packets); "
+                "printf 'CARRIER %s\\nRX %s\\nTX %s\\n' \"$c\" \"$rx\" \"$tx\"; cat /proc/interrupts")
+            c=markvalue(s,'CARRIER')
+            return ((-1 if c=='unavailable' else int(c)),int(markvalue(s,'RX')),int(markvalue(s,'TX')),irq(s,lambda x:'virtio' in x))
         def carrier(target):
             end=time.monotonic()+15
             while True:
@@ -310,6 +314,7 @@ try:
         qmp('set_link',{'name':'labnic','up':True})
         prior=carrier(1)
         route_ready()
+        print('NIC_STATIC_RETAINED',flush=True)
         ping(True)
         after=stats()
         need(after[1]>prior[1] and after[2]>prior[2] and after[3]>prior[3],'HOLD_RECOVERY_PACKET_OR_IRQ_DELTA')
