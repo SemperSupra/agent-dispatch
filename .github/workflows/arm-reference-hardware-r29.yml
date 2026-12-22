@@ -14,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [storage, network]
+        mode: [storage, network, storage-pci, network-pci, flash]
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

@@ -4,7 +4,10 @@ import hashlib, json, os, re, select, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 mode, kernel_arg, out_arg = sys.argv[1:]
-assert mode in ('storage','network')
+assert mode in ('storage','network','storage-pci','network-pci','flash')
+kind=mode.split('-')[0]
+bus='pci' if mode.endswith('-pci') else 'mmio'
+transport='pci' if bus=='pci' else 'virtio_mmio'
 kernel, out = Path(kernel_arg).resolve(), Path(out_arg).resolve()
 out.mkdir(parents=True, exist_ok=True)
 children = []
@@ -95,7 +98,7 @@ try:
           '-smp','1','-m','256','-display','none','-monitor','none','-serial','stdio',
           '-no-reboot','-qmp',f'unix:{qmp_path},server=on,wait=off',
           '-kernel',str(kernel),'-append','console=ttyAMA0']
-    if mode=='storage':
+    if kind=='storage':
         target=Path(work.name)/'data.raw'
         negative=Path(work.name)/'readonly.raw'
         initial=bytes((i%251 for i in range(4096)))+b'\xa5'*(8*1024*1024-4096)
@@ -103,12 +106,23 @@ try:
         target.write_bytes(initial)
         negative.write_bytes(rodata)
         args+=['-nic','none','-drive',f'if=none,id=data,format=raw,cache=writeback,file={target}',
-               '-device','virtio-blk-device,drive=data',
+               '-device',('virtio-blk-pci' if bus=='pci' else 'virtio-blk-device')+',drive=data',
                '-drive',f'if=none,id=readonly,format=raw,readonly=on,file={negative}',
-               '-device','virtio-blk-device,drive=readonly']
+               '-device',('virtio-blk-pci' if bus=='pci' else 'virtio-blk-device')+',drive=readonly']
         print('HOST_BLOCK_MANIFEST',sha(initial[:4096]),sha(initial[4096:8192]),sha(rodata),flush=True)
         # Even the storage guest has a fresh host network namespace with no external route.
         ns=f'arm-storage-{os.getpid()}'
+        run('ip','netns','add',ns); namespaces.append(ns)
+        ip(ns,'link','set','lo','up')
+        args=['ip','netns','exec',ns]+args
+    elif kind=='flash':
+        flash=Path(work.name)/'synthetic-nor.raw'
+        flash_seed=bytes(i%251 for i in range(4096))
+        flash_initial=flash_seed+b'\xff'*(64*1024*1024-4096)
+        flash.write_bytes(flash_initial)
+        print('FLASH_HOST_MANIFEST',sha(flash_seed),sha(flash_initial),flush=True)
+        args+=['-nic','none','-drive',f'if=pflash,unit=1,format=raw,cache=writeback,file={flash}']
+        ns=f'arm-flash-{os.getpid()}'
         run('ip','netns','add',ns); namespaces.append(ns)
         ip(ns,'link','set','lo','up')
         args=['ip','netns','exec',ns]+args
@@ -128,7 +142,7 @@ try:
         ip(ns,'link','set','tap0','up')
         ip(ns,'link','set','br0','up')
         args+=['-netdev','tap,id=labnet,ifname=tap0,script=no,downscript=no',
-               '-device','virtio-net-device,netdev=labnet,id=labnic,mac=52:54:00:12:34:57']
+               '-device',('virtio-net-pci' if bus=='pci' else 'virtio-net-device')+',netdev=labnet,id=labnic,mac=52:54:00:12:34:57']
         args=['ip','netns','exec',ns]+args
     for n in namespaces:
         for family in ('-4','-6'):
@@ -159,7 +173,7 @@ try:
     need(b>a and dt>=1.8,'HOLD_TIMER_GIC')
     print('TIMER_GIC_PASS',a,b,round(dt,3),flush=True)
 
-    if mode=='storage':
+    if kind=='storage':
         inventory=guest("for dev in /sys/block/vd*; do [ -d \"$dev\" ] || continue; "
              "printf 'BLOCK %s %s %s %s\\n' \"${dev##*/}\" \"$(cat \"$dev/size\")\" "
              "\"$(cat \"$dev/ro\")\" \"$(readlink -f \"$dev/device\")\"; done")
@@ -167,7 +181,8 @@ try:
         writable=[x for x in rows if x[1:3]==('16384','0')]
         read_only=[x for x in rows if x[1:3]==('8192','1')]
         need(len(writable)==len(read_only)==1,'HOLD_BLOCK_GEOMETRY')
-        need('virtio' in writable[0][3] and 'virtio' in read_only[0][3],'HOLD_VIRTIO_BLOCK_ID')
+        need(all('virtio' in x[3] and transport in x[3] for x in (writable[0],read_only[0])),'HOLD_VIRTIO_BLOCK_TRANSPORT')
+        print('BLOCK_BUS',bus,writable[0][3],read_only[0][3],flush=True)
         w,r=writable[0][0],read_only[0][0]
         print('BLOCK_MODEL_PASS',w,r,flush=True)
         prior=guest('cat /proc/interrupts')
@@ -199,11 +214,41 @@ try:
         expected=initial[:4096]+bytes(4096)+initial[8192:]
         need(target.read_bytes()==expected and negative.read_bytes()==rodata,'HOLD_HOST_BACKING_DISAGREEMENT')
         print('BLOCK_HOST_BACKING_PASS',sha(expected),sha(rodata),flush=True)
+    elif kind=='flash':
+        result=guest("cat /proc/mtd; for dev in /sys/class/mtd/mtd[0-9]*; do "
+            "[ -r \"$dev/type\" ] || continue; "
+            "printf 'MTD %s %s %s %s\\n' \"${dev##*/}\" \"$(cat \"$dev/type\")\" "
+            "\"$(cat \"$dev/size\")\" \"$(cat \"$dev/erasesize\")\"; done")
+        candidates=re.findall(r'^MTD (mtd\d+) nor 67108864 (\d+)\s*$',result,re.M)
+        need(len(candidates)>=1,'HOLD_NOR_GEOMETRY')
+        def read_flash(dev):
+            s=guest(f"dd if=/dev/{dev} bs=4096 count=1 2>/dev/null | sha256sum")
+            hits=re.findall(r'^([0-9a-f]{64})\s+-$',s,re.M)
+            need(len(hits)==1,'HOLD_NOR_READ')
+            return hits[0]
+        matched=[(dev,int(erase)) for dev,erase in candidates if read_flash(dev)==sha(flash_seed)]
+        need(len(matched)==1,'HOLD_NOR_BACKING_IDENTITY')
+        dev,sector=matched[0]
+        need(4096<=sector<=1024*1024 and 67108864%sector==0,'HOLD_NOR_ERASE_GEOMETRY')
+        print('FLASH_MODEL_READ_PASS',dev,sector,sha(flash_seed),flush=True)
+        # Exact unique synthetic backing witness above is mandatory before writes.
+        guest(f"mtd erase /dev/{dev}",timeout=90)
+        need(read_flash(dev)==sha(b'\xff'*4096),'HOLD_NOR_ERASE_READBACK')
+        print('FLASH_ERASE_PASS',flush=True)
+        guest(f"dd if=/dev/zero of=/tmp/arm-probe.bin bs=4096 count=1 && mtd write /tmp/arm-probe.bin /dev/{dev} && sync",timeout=90)
+        need(read_flash(dev)==sha(bytes(4096)),'HOLD_NOR_PROGRAM_READBACK')
+        print('FLASH_PROGRAM_PASS',flush=True)
+        qmp('quit')
+        qemu.wait(timeout=10)
+        expected=bytes(4096)+b'\xff'*(64*1024*1024-4096)
+        need(flash.read_bytes()==expected,'HOLD_NOR_HOST_BACKING_DISAGREEMENT')
+        print('FLASH_HOST_BACKING_PASS',sha(expected),flush=True)
     else:
         nics=guest("for dev in /sys/class/net/eth*; do [ -d \"$dev\" ] || continue; "
              "printf 'NIC %s %s %s\\n' \"${dev##*/}\" \"$(cat \"$dev/address\")\" \"$(readlink -f \"$dev/device\")\"; done")
         n=re.findall(r'^NIC (eth\d+) 52:54:00:12:34:57 (\S+)\s*$',nics,re.M)
-        need(len(n)==1 and 'virtio' in n[0][1],'HOLD_NIC_MODEL')
+        need(len(n)==1 and 'virtio' in n[0][1] and transport in n[0][1],'HOLD_NIC_MODEL_TRANSPORT')
+        print('NIC_BUS',bus,n[0][1],flush=True)
         iface=n[0][0]
         print('NIC_MODEL_PASS',iface,n[0][1],flush=True)
         # Controlled static fixture isolates device/link behavior from DHCP policy.
