@@ -66,9 +66,13 @@ fi
 sudo ip -n "$NS_BR" -o link show up0 | grep -q 'master br0'
 sudo ip -n "$NS_BR" -o link show down0 | grep -q 'master br0'
 
+sudo ip -n "$NS_UP" -6 addr add fd42:41::1/64 dev rtr0 nodad
+sudo ip netns exec "$NS_UP" sysctl -qw net.ipv6.conf.all.forwarding=1
+sudo ip netns exec "$NS_STA" sysctl -qw net.ipv6.conf.sta0.accept_ra=2
+sleep 2
 # Synthetic router is the single DHCP server. 198.18.0.0/15 is reserved for tests.
 sudo ip netns exec "$NS_UP" dnsmasq --no-daemon --log-dhcp \
-  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --conf-file=/dev/null --host-record=service.test,198.18.41.77 \
+  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --conf-file=/dev/null --host-record=service.test,198.18.41.77,fd42:41::77 --enable-ra --dhcp-range=fd42:41::100,fd42:41::120,64,5m --dhcp-option=option6:dns-server,[fd42:41::1] \
   --dhcp-authoritative --dhcp-range=198.18.41.100,198.18.41.120,255.255.255.0,2m \
   --dhcp-option=3,198.18.41.1 --dhcp-option=6,198.18.41.1 \
   --dhcp-leasefile="$TMP/leases" --pid-file="$TMP/dnsmasq.pid" \
@@ -190,9 +194,91 @@ sudo ip netns exec "$NS_STA" ping -c 1 -W 2 198.18.41.1 >/dev/null
 echo "FRESH_DHCP_AFTER_LINK_RECOVERY_PASS"
 verify_dns reacquired
 
+# Each cycle starts without a default route or global client address.
+v6_cycle() {
+  local phase=$1 route
+  sudo ip -n "$NS_STA" link set sta0 down
+  sudo ip -n "$NS_STA" -6 addr flush dev sta0 scope global
+  sudo ip -n "$NS_STA" -6 route flush default
+  test -z "$(sudo ip -n "$NS_STA" -6 route show default)"
+  test -z "$(sudo ip -n "$NS_STA" -6 addr show dev sta0 scope global)"
+  sudo ip -n "$NS_STA" link set sta0 up
+  for i in {1..25}; do
+    route=$(sudo ip -n "$NS_STA" -6 route show default dev sta0 proto ra)
+    if [[ "$route" == "default via fe80:"* ]]; then break; fi
+    sleep 1
+  done
+  [[ "$route" == "default via fe80:"* ]]
+  echo "RA_DEFAULT_PASS $phase"
+  sudo ip netns exec "$NS_STA" python3 - "$phase" <<'PY'
+import ipaddress, os, socket, struct, subprocess, sys
+def need(test, reason):
+    if not test:
+        raise SystemExit(reason)
+def opt(code, val):
+    return struct.pack('!HH', code, len(val)) + val
+def options(buf):
+    out = {}
+    while buf:
+        k, n = struct.unpack('!HH', buf[:4])
+        need(len(buf) >= n+4, 'short option')
+        out[k] = buf[4:n+4]
+        buf = buf[4+n:]
+    return out
+phase = sys.argv[1]
+iface = socket.if_nametoindex('sta0')
+client = struct.pack('!HH', 3, 1) + bytes.fromhex('020000000012')
+ia = struct.pack('!III', 17, 0, 0)
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+    sock.bind(('::', 546))
+    sock.settimeout(4)
+    def exchange(kind, extra):
+        tx = os.urandom(3)
+        query = bytes([kind])+tx+opt(1,client)+opt(8,bytes(2))+opt(6,struct.pack('!H',23))+extra
+        sock.sendto(query, ('ff02::1:2',547,0,iface))
+        data, peer = sock.recvfrom(4096)
+        need(peer[1]==547 and data[:4]==bytes([kind+1 if kind==1 else 7])+tx, 'unexpected DHCPv6 response')
+        reply = options(data[4:])
+        need(reply[1]==client and reply[3][:4]==ia[:4], 'wrong client or IA')
+        return reply
+    adv = exchange(1,opt(3,ia))
+    offered = options(adv[3][12:])[5]
+    rep = exchange(3,opt(2,adv[2])+opt(3,ia+opt(5,offered)))
+    addr = options(rep[3][12:])[5]
+    ip = ipaddress.IPv6Address(addr[:16])
+    need(rep[2]==adv[2] and addr[:16]==offered[:16] and int.from_bytes(addr[20:24],'big')>0, 'lease mismatch')
+    need(ipaddress.IPv6Address('fd42:41::100') <= ip <= ipaddress.IPv6Address('fd42:41::120'), 'pool')
+    resolver = str(ipaddress.IPv6Address(rep[23][:16]))
+    need(resolver=='fd42:41::1','unexpected resolver')
+    print('DHCPV6_REPLY_AND_DNS_OPTION_PASS',phase)
+subprocess.run(['ip','-6','addr','replace',str(ip)+'/64','dev','sta0','nodad'], check=True)
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
+    dns.settimeout(4)
+    dns.bind((str(ip),0))
+    dns.connect((resolver,53))
+    q = bytes.fromhex('0773657276696365047465737400001c0001')
+    tx = os.urandom(2)
+    dns.send(tx + struct.pack('!5H',256,1,0,0,0) + q)
+    data = dns.recv(4096)
+    need(data[:2]==tx and data[2]&128 and data[3]&15==0 and data[4:8]==bytes.fromhex('00010001') and data[12:12+len(q)]==q,'AAAA header')
+    rr = data[12+len(q):]
+    need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::77').packed,'AAAA record')
+    print('LEASE_BOUND_AAAA_PASS',phase)
+PY
+}
+v6_cycle initial
+sudo ip -n "$NS_BR" link set down0 down
+rc=0
+sudo ip netns exec "$NS_STA" ping -6 -c 1 -W 2 fd42:41::1 >/dev/null || rc=$?
+test "$rc" -ne 0
+sudo ip -n "$NS_BR" link set down0 up
+v6_cycle recovery
+sudo ip netns exec "$NS_STA" ping -6 -c 1 -W 2 fd42:41::1
+
 # Only derived, public-safe observations are retained. This is NOT product admission.
 cat > "$OUTPUT" <<'JSON'
 {
+  "ra_dhcpv6_aaaa_reacquired": true,
   "mode": "disposable-linux-netns-kernel-bridge",
   "source": "generic-public-safe-research",
   "synthetic": true,
