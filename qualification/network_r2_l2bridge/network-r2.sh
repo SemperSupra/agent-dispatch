@@ -18,6 +18,26 @@ if [[ -z "${CELL:-}" ]]; then
   done
   for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
   for mode in ra-only ra-stateless managed; do echo "CELL $mode"; cat "$OUTPUT.$mode"; done
+  if [ "$rc" = 0 ]; then
+    python3 - "$OUTPUT" <<'PY'
+import json,sys,pathlib
+path=pathlib.Path(sys.argv[1])
+def ordered(mode,markers):
+    lines=pathlib.Path(str(path)+'.'+mode).read_text().splitlines()
+    pos=-1
+    for marker in markers:
+        if lines.count(marker)!=1 or lines.index(marker)<=pos:
+            raise SystemExit('missing, repeated or late: '+marker)
+        pos=lines.index(marker)
+ordered('ra-only',['RA_FLAGS ra-only 0','SLAAC_DNS_PASS ra-only'])
+ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless'])
+ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS'])
+v=json.loads(path.read_text())
+v.update(ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
+path.write_text(json.dumps(v,indent=2,sort_keys=True)+'\n')
+print('ORDERED_POLICY_AND_PATH_WITNESSES_PASS')
+PY
+  fi
   exit "$rc"
 fi
 range="fd42:41::,auto"
@@ -298,6 +318,28 @@ v6_cycle() {
   done
   [[ "$route" == "default via fe80:"* ]]
   echo "RA_DEFAULT_PASS $phase"
+  # A route can precede usable local address selection.
+  sudo ip netns exec "$NS_STA" python3 -u - "$phase" <<'PY'
+import json,socket,subprocess,sys,time
+start=time.monotonic()
+last=None
+while time.monotonic()-start<10:
+    rows=json.loads(subprocess.check_output(['ip','-j','-6','addr','show','dev','sta0']))
+    link=[a for r in rows for a in r['addr_info'] if a['scope']=='link']
+    state='absent' if not link else 'tentative' if link[0].get('tentative') else 'ready'
+    if any(a.get('dadfailed') for a in link): raise SystemExit('DAD failed')
+    if state!=last:
+        print('LINKLOCAL',sys.argv[1],state,round(time.monotonic()-start,3))
+        last=state
+    if state=='ready':
+        with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
+            probe.connect(('ff02::1:2',547,0,socket.if_nametoindex('sta0')))
+            if not probe.getsockname()[0].startswith('fe80:'): raise SystemExit('unexpected source')
+        print('SOURCE_SELECTED',sys.argv[1])
+        break
+    time.sleep(.15)
+else: raise SystemExit('no usable address before deadline')
+PY
   sudo ip netns exec "$NS_STA" python3 - "$phase" <<'PY'
 import ipaddress, os, socket, struct, subprocess, sys
 def need(test, reason):
@@ -354,6 +396,8 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
     print('LEASE_BOUND_AAAA_PASS',phase)
 PY
 }
+# Controlled slow address readiness independently of RA arrival.
+sudo ip netns exec "$NS_STA" sysctl -qw net.ipv6.conf.sta0.dad_transmits=3
 v6_cycle initial
 sudo ip -n "$NS_BR" link set down0 down
 rc=0
