@@ -8,7 +8,7 @@ up, bridge = f'ow-up-{os.getpid()}', f'ow-br-{os.getpid()}'
 namespaces = []
 children = []
 dns_path = out / 'upstream.log'
-pool = {f'fd42:41::{i:x}' for i in range(0x100, 0x121)}
+pool = {f'2001:db8:41::{i:x}' for i in range(0x100, 0x121)}
 
 def run(*a, **kw):
     return subprocess.run(a, check=True, text=True, **kw)
@@ -33,7 +33,7 @@ try:
         ip(ns, 'link', 'set', 'lo', 'up')
     ip(up, 'link', 'add', 'rtr0', 'type', 'veth', 'peer', 'name', 'uplink0', 'netns', bridge)
     ip(up, 'addr', 'add', '198.18.41.1/24', 'dev', 'rtr0')
-    ip(up, '-6', 'addr', 'add', 'fd42:41::1/64', 'dev', 'rtr0', 'nodad')
+    ip(up, '-6', 'addr', 'add', '2001:db8:41::1/64', 'dev', 'rtr0', 'nodad')
     ip(up, 'link', 'set', 'rtr0', 'up')
     run('ip', 'netns', 'exec', up, 'sysctl', '-qw', 'net.ipv6.conf.all.forwarding=1')
     ip(bridge, 'link', 'add', 'br0', 'type', 'bridge')
@@ -51,8 +51,8 @@ try:
     with dns_path.open('w') as log:
         dns = subprocess.Popen(['ip','netns','exec',up,'dnsmasq','--no-daemon','--conf-file=/dev/null',
             '--interface=rtr0','--bind-interfaces','--except-interface=lo','--no-hosts','--no-resolv',
-            '--log-dhcp','--log-queries','--enable-ra','--host-record=service.test,fd42:41::77',
-            '--dhcp-range=fd42:41::100,fd42:41::120,64,2m','--dhcp-option=option6:dns-server,[fd42:41::1]',
+            '--log-dhcp','--log-queries','--enable-ra','--host-record=service.test,2001:db8:41::77',
+            '--dhcp-range=2001:db8:41::100,2001:db8:41::120,64,2m','--dhcp-option=option6:dns-server,[2001:db8:41::1]',
             '--dhcp-range=198.18.41.100,198.18.41.120,255.255.255.0,2m',
             '--dhcp-leasefile='+str(out/'leases')],stdout=log,stderr=subprocess.STDOUT)
         children.append(dns)
@@ -113,7 +113,7 @@ try:
             "\"$(awk '{print $22}' /proc/$1/stat)\" \"$(cat /sys/class/net/eth1/carrier)\" \"$(cat /sys/class/net/eth1/ifindex)\"; fi; "
             "cat /proc/uptime; ip -6 addr show dev eth1")
         match=re.search(r'^CLIENT_STATE (\d+) (\d+) (\d+) (\d+)\s*$',sample,re.M)
-        addr=re.findall(r'inet6 (fd42:41::[0-9a-f]+)/\d+[^\n]*',sample)
+        addr=re.findall(r'inet6 (2001:db8:41::[0-9a-f]+)/\d+[^\n]*',sample)
         found=[x for x in addr if x in pool]
         need(len(found)<=1, 'ambiguous lease address')
         return (match.groups() if match else None), (found[0] if found else None)
@@ -127,15 +127,59 @@ try:
     need(identity[2]=='1','guest carrier not up')
     print('GUEST_LEASE_READY',now(),address,identity,flush=True)
     info=guest('ifstatus wan6')
-    need('fd42:41::1' in info,'native DNS option missing')
+    need('2001:db8:41::1' in info,'native DNS option missing')
     def dns_check(address,phase):
+        guest('ip -6 addr show; ip -6 route show; ip -6 route get 2001:db8:41::1 || true; ip -6 route get 2001:db8:41::1 from '+address+' || true')
         checkpoint=dns_path.stat().st_size
-        result=guest('nslookup service.test fd42:41::1')
-        need('fd42:41::77' in result,'guest AAAA missing')
+        result=guest('nslookup service.test 2001:db8:41::1; rc=$?; echo DNS_COMMAND_EXIT $rc; true')
         with dns_path.open() as f:
             f.seek(checkpoint)
             trace=f.read()
-        need('query[AAAA] service.test from '+address in trace,'server did not observe expected guest source')
+        peers=re.findall(r'query\[AAAA\] service.test from (\S+)',trace)
+        print('DNS_SOURCE_OBSERVED',phase,address,peers,flush=True)
+        need(peers and set(peers)=={address},'HOLD_DNS_SOURCE_IDENTITY')
+        need('2001:db8:41::77' in result and re.search(r'^DNS_COMMAND_EXIT 0\s*
+        print('NATIVE_DNS_PASS',phase,address,flush=True)
+    dns_check(address,'initial')
+    ip(bridge,'link','set','tap0','nomaster')
+    need('master br0' not in output('ip','-n',bridge,'-o','link','show','tap0'),'membership fault missing')
+    print('DETACHED',now(),flush=True)
+    start=time.monotonic()
+    while True:
+        ident, seen=state()
+        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
+        if seen is None:
+            print('GUEST_LEASE_ABSENT',now(),flush=True)
+            break
+        need(seen==address and time.monotonic()-start<150,'HOLD_EXPIRY')
+        time.sleep(1)
+    # No manual lease or interface reset.
+    ip(bridge,'link','set','tap0','master','br0')
+    need('master br0' in output('ip','-n',bridge,'-o','link','show','tap0'),'membership restore missing')
+    print('RESTORED',now(),flush=True)
+    start=time.monotonic()
+    while True:
+        ident, again=state()
+        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
+        if again: break
+        need(time.monotonic()-start<90,'HOLD_AUTOMATIC_REACQUISITION')
+        time.sleep(1)
+    print('GUEST_LEASE_REACQUIRED',now(),again,flush=True)
+    dns_check(again,'recovered')
+    guest('logread -e odhcp6c || true')
+    print('NATIVE_RECOVERY_PASS',flush=True)
+finally:
+    for child in reversed(children):
+        if child.poll() is None:
+            child.terminate()
+            try: child.wait(timeout=5)
+            except subprocess.TimeoutExpired: child.kill(); child.wait()
+    for ns in reversed(namespaces):
+        subprocess.run(['ip','netns','del',ns],check=False)
+    if dns_path.exists():
+        print('UPSTREAM_LOG',flush=True)
+        print(dns_path.read_text(),flush=True)
+,result,re.M),'guest AAAA missing')
         print('NATIVE_DNS_PASS',phase,address,flush=True)
     dns_check(address,'initial')
     ip(bridge,'link','set','tap0','nomaster')
