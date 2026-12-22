@@ -10,6 +10,22 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 OUTPUT="$1"
+if [[ -z "${CELL:-}" ]]; then
+  rc=0
+  for mode in ra-only ra-stateless managed; do
+    CELL="$mode" bash "$0" "$OUTPUT" > "$OUTPUT.$mode" 2>&1 &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+  for mode in ra-only ra-stateless managed; do echo "CELL $mode"; cat "$OUTPUT.$mode"; done
+  exit "$rc"
+fi
+range="fd42:41::,auto"
+case "$CELL" in
+  managed) range="fd42:41::100,fd42:41::120,64,5m";;
+  ra-only|ra-stateless) range="fd42:41::,$CELL,64,5m";;
+  *) exit 2;;
+esac
 NS_UP="r2-up-$$"
 NS_BR="r2-ap-$$"
 NS_STA="r2-sta-$$"
@@ -36,12 +52,8 @@ for ns in "$NS_UP" "$NS_BR" "$NS_STA"; do
   sudo ip -n "$ns" link set lo up
 done
 
-sudo ip link add rtr0 type veth peer name up0
-sudo ip link set rtr0 netns "$NS_UP"
-sudo ip link set up0 netns "$NS_BR"
-sudo ip link add down0 type veth peer name sta0
-sudo ip link set down0 netns "$NS_BR"
-sudo ip link set sta0 netns "$NS_STA"
+sudo ip -n "$NS_UP" link add rtr0 type veth peer name up0 netns "$NS_BR"
+sudo ip -n "$NS_STA" link add sta0 type veth peer name down0 netns "$NS_BR"
 
 sudo ip -n "$NS_UP" address add 198.18.41.1/24 dev rtr0
 sudo ip -n "$NS_UP" link set rtr0 up
@@ -72,7 +84,7 @@ sudo ip netns exec "$NS_STA" sysctl -qw net.ipv6.conf.sta0.accept_ra=2
 sleep 2
 # Synthetic router is the single DHCP server. 198.18.0.0/15 is reserved for tests.
 sudo ip netns exec "$NS_UP" dnsmasq --no-daemon --log-dhcp \
-  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --conf-file=/dev/null --host-record=service.test,198.18.41.77,fd42:41::77 --enable-ra --dhcp-range=fd42:41::100,fd42:41::120,64,5m --dhcp-option=option6:dns-server,[fd42:41::1] \
+  --interface=rtr0 --bind-interfaces --except-interface=lo --no-hosts --no-resolv --conf-file=/dev/null --host-record=service.test,198.18.41.77,fd42:41::77 --enable-ra --dhcp-range="$range" --dhcp-option=option6:dns-server,[fd42:41::1] \
   --dhcp-authoritative --dhcp-range=198.18.41.100,198.18.41.120,255.255.255.0,2m \
   --dhcp-option=3,198.18.41.1 --dhcp-option=6,198.18.41.1 \
   --dhcp-leasefile="$TMP/leases" --pid-file="$TMP/dnsmasq.pid" \
@@ -83,6 +95,82 @@ if ! kill -0 "$DAEMON_PID" >/dev/null 2>&1; then
   cat "$TMP/dnsmasq.stdout" >&2 || true
   echo "ERROR: isolated DHCP server failed" >&2
   exit 1
+fi
+
+if [[ "$CELL" != managed ]]; then
+  sudo ip netns exec "$NS_STA" python3 -u - "$CELL" <<'PY'
+import ipaddress,json,os,socket,struct,subprocess,sys,time
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+mode=sys.argv[1]
+idx=socket.if_nametoindex('sta0')
+def read(*args):
+    return json.loads(subprocess.check_output(['ip','-j','-6',*args]))
+def opt(k,v): return struct.pack('!HH',k,len(v))+v
+with socket.socket(socket.AF_INET6,socket.SOCK_RAW,socket.IPPROTO_ICMPV6) as rs:
+    rs.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_MULTICAST_HOPS,255)
+    rs.settimeout(10)
+    rs.sendto(bytes([133])+bytes(7),('ff02::2',0,0,idx))
+    deadline=time.monotonic()+12
+    while True:
+        need(time.monotonic()<deadline,'RA timeout')
+        ra,src=rs.recvfrom(4096)
+        if ra[0]==134: break
+    flags=ra[5]&192
+    print('RA_FLAGS',mode,flags)
+    need(flags==(64 if mode=='ra-stateless' else 0),'M/O flags')
+    buf=ra[16:]
+    servers=[]
+    while buf:
+        n=buf[1]*8
+        need(0<n<=len(buf),'option length')
+        if buf[0]==25 and int.from_bytes(buf[4:8],'big')>0:
+            servers.extend(str(ipaddress.IPv6Address(buf[i:i+16])) for i in range(8,n,16))
+        buf=buf[n:]
+    print('RDNSS_COUNT',len(servers))
+for _ in range(30):
+    ips=[a['local'] for a in read('addr','show','dev','sta0')[0]['addr_info'] if a['scope']=='global' and not a.get('tentative')]
+    if ips: break
+    time.sleep(.2)
+need(ips and any(x.get('gateway')==src[0].split('%')[0] for x in read('route','show','default','proto','ra')),'SLAAC/route')
+ip=ips[0]
+if mode=='ra-stateless':
+    with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as sock:
+        sock.bind(('::',546))
+        sock.settimeout(5)
+        tx=os.urandom(3)
+        sock.sendto(bytes([11])+tx+opt(8,bytes(2))+opt(6,bytes([0,23])),('ff02::1:2',547,0,idx))
+        data,peer=sock.recvfrom(4096)
+        need(data[:4]==bytes([7])+tx and peer[1]==547,'stateless reply')
+        buf=data[4:]
+        opts={}
+        while buf:
+            k,n=struct.unpack('!HH',buf[:4])
+            need(len(buf)>=4+n,'DHCP option length')
+            opts[k]=buf[4:4+n]
+            buf=buf[4+n:]
+        need(3 not in opts and 23 in opts,'IA_NA or missing resolver')
+        resolver=str(ipaddress.IPv6Address(opts[23][:16]))
+        print('INFORMATION_REPLY_NO_IA_PASS')
+else:
+    need('fd42:41::1' in servers,'missing RDNSS')
+    resolver=servers[0]
+need(resolver=='fd42:41::1','resolver')
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
+    dns.settimeout(4)
+    dns.bind((str(ip),0))
+    dns.connect((resolver,53))
+    q = bytes.fromhex('0773657276696365047465737400001c0001')
+    tx = os.urandom(2)
+    dns.send(tx + struct.pack('!5H',256,1,0,0,0) + q)
+    data = dns.recv(4096)
+    need(data[:2]==tx and data[2]&128 and data[3]&15==0 and data[4:8]==bytes.fromhex('00010001') and data[12:12+len(q)]==q,'AAAA header')
+    rr = data[12+len(q):]
+    need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::77').packed,'AAAA record')
+
+print('SLAAC_DNS_PASS',mode)
+PY
+  exit 0
 fi
 
 UDHCPC_SCRIPT="$PWD/qualification/network_r2_l2bridge/udhcpc-hook.sh"
@@ -274,6 +362,46 @@ test "$rc" -ne 0
 sudo ip -n "$NS_BR" link set down0 up
 v6_cycle recovery
 sudo ip netns exec "$NS_STA" ping -6 -c 1 -W 2 fd42:41::1
+
+# A reversible bridge-only fault with the client untouched.
+snapshot() {
+  sudo ip -n "$NS_STA" -j link show dev sta0 | python3 -c 'import json,sys; x=json.load(sys.stdin)[0]; print(x["ifindex"],"LOWER_UP" in x["flags"],"UP" in x["flags"])'
+  sudo ip -n "$NS_STA" -6 -o addr show dev sta0 scope global | awk '{print $4}'
+  sudo ip -n "$NS_STA" -6 route show default proto ra | awk '{print $3}'
+}
+before=$(snapshot)
+grep -q 'True True' <<<"$before"
+sudo ip -n "$NS_BR" link set down0 nomaster
+verify_membership none
+rc=0
+sudo ip netns exec "$NS_STA" ping -6 -c 1 -W 2 fd42:41::1 >/dev/null || rc=$?
+test "$rc" = 1
+test "$(snapshot)" = "$before"
+echo "RETAINED_STATE_PATH_LOSS_PASS"
+sudo ip -n "$NS_BR" link set down0 master br0
+verify_membership br0
+sudo ip netns exec "$NS_STA" ping -6 -c 2 -W 3 fd42:41::1
+sudo ip netns exec "$NS_STA" python3 - <<'PY'
+import socket,struct,subprocess,ipaddress,os
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+ip=subprocess.check_output(['ip','-6','-o','addr','show','dev','sta0','scope','global']).decode().split()[3].split('/')[0]
+resolver='fd42:41::1'
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
+    dns.settimeout(4)
+    dns.bind((str(ip),0))
+    dns.connect((resolver,53))
+    q = bytes.fromhex('0773657276696365047465737400001c0001')
+    tx = os.urandom(2)
+    dns.send(tx + struct.pack('!5H',256,1,0,0,0) + q)
+    data = dns.recv(4096)
+    need(data[:2]==tx and data[2]&128 and data[3]&15==0 and data[4:8]==bytes.fromhex('00010001') and data[12:12+len(q)]==q,'AAAA header')
+    rr = data[12+len(q):]
+    need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::77').packed,'AAAA record')
+
+PY
+test "$(snapshot)" = "$before"
+echo "NO_CLIENT_RESET_AAAA_RECOVERY_PASS"
 
 # Only derived, public-safe observations are retained. This is NOT product admission.
 cat > "$OUTPUT" <<'JSON'
