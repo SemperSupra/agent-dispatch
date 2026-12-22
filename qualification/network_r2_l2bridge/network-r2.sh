@@ -11,13 +11,16 @@ if [ "$#" -ne 1 ]; then
 fi
 OUTPUT="$1"
 if [[ -z "${CELL:-}" ]]; then
+  OUTPUT=$(realpath "$OUTPUT")
+  mkdir -p "$OUTPUT.pkg"
+  (cd "$OUTPUT.pkg" && apt-get download isc-dhcp-client && dpkg-deb -x *.deb .)
   rc=0
-  for mode in ra-only ra-stateless managed; do
+  for mode in ra-only ra-stateless managed control2 control3 stock1 stock2 stock3; do
     CELL="$mode" bash "$0" "$OUTPUT" > "$OUTPUT.$mode" 2>&1 &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
-  for mode in ra-only ra-stateless managed; do echo "CELL $mode"; cat "$OUTPUT.$mode"; done
+  for mode in ra-only ra-stateless managed control2 control3 stock1 stock2 stock3; do echo "CELL $mode"; cat "$OUTPUT.$mode"; done
   if [ "$rc" = 0 ]; then
     python3 - "$OUTPUT" <<'PY'
 import json,sys,pathlib
@@ -32,6 +35,9 @@ def ordered(mode,markers):
 ordered('ra-only',['RA_FLAGS ra-only 0','SLAAC_DNS_PASS ra-only'])
 ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless','OPTION23_PASS fd42:41::1 fd42:41::77','RDNSS_DIFFERENTIAL_PASS fd42:41::2 fd42:41::88'])
 ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS','RENEW_TIMEOUT','REBIND_TIMEOUT','EXPIRY_CORRELATION_PASS','EXPIRED_SOURCE_REJECTED','RA_DEFAULT_PASS expired','SOURCE_SELECTED expired','DHCPV6_REPLY_AND_DNS_OPTION_PASS expired','LEASE_BOUND_AAAA_PASS expired'])
+for i in ('1','2','3'): ordered('stock'+i,['EXPIRY_CORRELATION_PASS','AUTO_AAAA_PASS'])
+for i in ('2','3'): ordered('control'+i,['EXPIRY_CORRELATION_PASS','LEASE_BOUND_AAAA_PASS expired'])
+ordered('ra-stateless',['GLIBC_PASS 1','GLIBC_PASS 2'])
 v=json.loads(path.read_text())
 v.update(distinct_resolver_answers=True,expiry_reacquisition=True,ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
 path.write_text(json.dumps(v,indent=2,sort_keys=True)+'\n')
@@ -42,7 +48,7 @@ PY
 fi
 range="fd42:41::,auto"
 case "$CELL" in
-  managed) range="fd42:41::100,fd42:41::120,64,2m";;
+  managed|control*|stock*) range="fd42:41::100,fd42:41::120,64,2m";;
   ra-only|ra-stateless) range="fd42:41::,$CELL,64,5m";;
   *) exit 2;;
 esac
@@ -118,7 +124,137 @@ if ! kill -0 "$DAEMON_PID" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ "$CELL" != managed ]]; then
+if [[ "$CELL" == stock* ]]; then
+  client=$(find "$OUTPUT.pkg" -type f -name dhclient | head -1)
+  test -n "$client"
+  cd "$TMP"
+  cat > hook <<'HOOK'
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+echo "$(cut -d' ' -f1 /proc/uptime) $reason ${new_ip6_address:-} ${new_max_life:-}" >> events
+case "$reason" in
+ BOUND6|RENEW6|REBIND6|REBOOT6)
+  test "$new_max_life" = 120
+  start=$(cut -d' ' -f1 /proc/uptime)
+  ip -6 addr replace "$new_ip6_address/64" dev sta0 nodad valid_lft "$new_max_life" preferred_lft "$new_preferred_life"
+  echo "$start $new_ip6_address $(cut -d' ' -f1 /proc/uptime)" >> grants
+  ;;
+ EXPIRE6) if [ -n "${old_ip6_address:-}" ]; then ip -6 addr del "$old_ip6_address/64" dev sta0 || true; fi;;
+esac
+HOOK
+  chmod +x hook
+  trap 'sudo cat events grants client.log 2>/dev/null || true; cleanup' EXIT
+  sudo ip netns exec "$NS_STA" "$client" -6 -d -v -cf /dev/null -sf "$TMP/hook" -lf "$TMP/leases6" -pf "$TMP/pid6" sta0 >client.log 2>&1 &
+  for i in {1..35}; do [[ -s grants ]] && break; sleep 1; done
+  test -s grants
+  sudo ip netns exec "$NS_STA" ping -6 -c1 -W2 fd42:41::1
+  sudo ip -n "$NS_BR" link set down0 nomaster
+  sudo ip netns exec "$NS_STA" python3 -u - <<'PY'
+import os,json,time,socket,struct,subprocess,sys,errno
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+start,ip,ack=open('grants').readline().split()
+start=float(start)
+valid=120
+idx=socket.if_nametoindex('sta0')
+print('INSTALL_WINDOW',start,ack,ip)
+def elapsed(): return time.monotonic()-start
+def present():
+    row=json.loads(subprocess.check_output(['ip','-j','-6','addr','show','dev','sta0']))[0]
+    need(row['ifindex']==idx and {'UP','LOWER_UP'}<=set(row['flags']),'carrier changed')
+    return any(a['local']==ip for a in row['addr_info'])
+# Measure userspace receipt, not the kernel's internal deletion timestamp.
+import select
+def deleted(buf, index, target):
+    while buf:
+        size,kind=struct.unpack_from('=IH',buf)
+        need(16<=size<=len(buf),'netlink length')
+        msg,buf=buf[:size],buf[(size+3)&~3:]
+        if kind!=21: continue  # RTM_DELADDR
+        family,_,_,_,dev=struct.unpack_from('=BBBBI',msg,16)
+        if family!=socket.AF_INET6 or dev!=index: continue
+        attrs=msg[24:]
+        while attrs:
+            n,key=struct.unpack_from('=HH',attrs)
+            need(4<=n<=len(attrs),'attribute length')
+            if key in (1,2) and attrs[4:n]==target: return True
+            attrs=attrs[(n+3)&~3:]
+    return False
+
+def usable():
+    with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
+        try: probe.bind((ip,0))
+        except OSError as e:
+            need(e.errno==errno.EADDRNOTAVAIL,'unexpected bind failure')
+            return False
+    return True
+
+target=socket.inet_pton(socket.AF_INET6,ip)
+with socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE) as events:
+    events.bind((0,0x100))  # RTMGRP_IPV6_IFADDR
+    need(present() and usable(),'missing pre-expiry control')
+    removed=denied=observed=None
+    last_ok=elapsed()
+    next_poll=last_ok
+    while None in (removed,denied,observed):
+        need(elapsed()<valid+12,'incomplete expiry trace')
+        if select.select([events],[],[],.025)[0]:
+            data,peer=events.recvfrom(65536)
+            received=elapsed()
+            if peer[0]==0 and deleted(data,idx,target):
+                removed=received
+                print('DELADDR_RECEIVED',round(removed,4))
+        sample=elapsed()
+        if usable():
+            need(denied is None,'unexpected address return')
+            last_ok=sample
+        elif denied is None:
+            denied=elapsed()
+            print('BIND_WINDOW',round(last_ok,4),round(denied,4))
+        if observed is None and elapsed()>=next_poll:
+            if not present(): observed=elapsed()
+            next_poll=elapsed()+.25
+print('REMOVAL_SECONDS',round(observed,4))
+print('EXPIRY_DELTAS',json.dumps(dict(valid=valid,last_bind=last_ok,first_denial=denied,
+      event_receipt=removed,poll_absent=observed,poll_minus_event=observed-removed)))
+need(min(removed,denied,observed)>=valid-1,'early loss')
+need(denied-last_ok<.5,'insufficient sampling resolution')
+print('EXPIRY_CORRELATION_PASS')
+with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
+    try: probe.bind((ip,0))
+    except OSError as e: need(e.errno==errno.EADDRNOTAVAIL,'wrong bind error')
+    else: raise SystemExit('expired address usable')
+
+PY
+  sudo ip -n "$NS_BR" link set down0 master br0
+  for i in {1..150}; do [[ $(sudo wc -l grants | awk '{print $1}') -ge 2 ]] && break; sleep 1; done
+  test "$(sudo wc -l grants | awk '{print $1}')" -ge 2
+  sudo ip netns exec "$NS_STA" python3 - <<'PY'
+import socket,struct,subprocess,ipaddress,os
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+ip=subprocess.check_output(['ip','-6','-o','addr','show','dev','sta0','scope','global']).decode().split()[3].split('/')[0]
+resolver='fd42:41::1'
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
+    dns.settimeout(4)
+    dns.bind((str(ip),0))
+    dns.connect((resolver,53))
+    q = bytes.fromhex('0773657276696365047465737400001c0001')
+    tx = os.urandom(2)
+    dns.send(tx + struct.pack('!5H',256,1,0,0,0) + q)
+    data = dns.recv(4096)
+    need(data[:2]==tx and data[2]&128 and data[3]&15==0 and data[4:8]==bytes.fromhex('00010001') and data[12:12+len(q)]==q,'AAAA header')
+    rr = data[12+len(q):]
+    need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::77').packed,'AAAA record')
+
+need(ip==open('grants').readlines()[-1].split()[1],'wrong binding')
+print('AUTO_AAAA_PASS')
+PY
+  exit 0
+fi
+
+if [[ "$CELL" == ra-* ]]; then
   sudo ip netns exec "$NS_STA" python3 -u - "$CELL" <<'PY'
 import ipaddress,json,os,socket,struct,subprocess,sys,time
 def need(test,reason):
@@ -247,6 +383,18 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
     need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::88').packed,'AAAA record')
 print('RDNSS_DIFFERENTIAL_PASS',resolver,'fd42:41::88')
 PY
+    for first in 1 2; do
+      printf 'nameserver fd42:41::%s\nnameserver fd42:41::%s\noptions attempts:1 timeout:2\n' "$first" "$((3-first))" > "$TMP/order"
+      sudo ip netns exec "$NS_STA" unshare -m --propagation private bash -ec '
+        mount --bind "$1" /etc/resolv.conf
+        getent -s dns ahostsv6 service.test.
+      ' _ "$TMP/order" > "$TMP/answers"
+      cat "$TMP/answers"
+      expected=77
+      if [[ "$first" == 2 ]]; then expected=88; fi
+      test "$(awk '{print $1}' "$TMP/answers" | sort -u)" = "fd42:41::$expected"
+      echo "GLIBC_PASS $first"
+    done
   fi
   exit 0
 fi
@@ -448,6 +596,7 @@ print('GRANT',phase,t1,t2,preferred,valid)
 need(0<t1<t2<valid<=200 and 0<preferred<=valid,'lease timers')
 start=time.monotonic()
 subprocess.run(['ip','-6','addr','replace',str(ip)+'/64','dev','sta0','nodad','valid_lft',str(valid),'preferred_lft',str(preferred)], check=True)
+print('INSTALL_ACK_SECONDS',time.monotonic()-start)
 with open(sys.argv[2],'w') as f:
     json.dump([start,t1,t2,valid,str(ip),client.hex(),rep[2].hex(),iface],f)
 with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
@@ -614,6 +763,7 @@ v6_cycle expired
 test "$(snapshot | sed -n 1p)" = "${before%%$'\n'*}"
 
 # Only derived, public-safe observations are retained. This is NOT product admission.
+[[ "$CELL" == managed ]] || exit 0
 cat > "$OUTPUT" <<'JSON'
 {
   "ra_dhcpv6_aaaa_reacquired": true,
