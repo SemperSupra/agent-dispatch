@@ -31,7 +31,7 @@ def ordered(mode,markers):
         pos=lines.index(marker)
 ordered('ra-only',['RA_FLAGS ra-only 0','SLAAC_DNS_PASS ra-only'])
 ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless','OPTION23_PASS fd42:41::1 fd42:41::77','RDNSS_DIFFERENTIAL_PASS fd42:41::2 fd42:41::88'])
-ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS','RENEW_TIMEOUT','REBIND_TIMEOUT','EXPIRED_SOURCE_REJECTED','RA_DEFAULT_PASS expired','SOURCE_SELECTED expired','DHCPV6_REPLY_AND_DNS_OPTION_PASS expired','LEASE_BOUND_AAAA_PASS expired'])
+ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS','RENEW_TIMEOUT','REBIND_TIMEOUT','EXPIRY_CORRELATION_PASS','EXPIRED_SOURCE_REJECTED','RA_DEFAULT_PASS expired','SOURCE_SELECTED expired','DHCPV6_REPLY_AND_DNS_OPTION_PASS expired','LEASE_BOUND_AAAA_PASS expired'])
 v=json.loads(path.read_text())
 v.update(distinct_resolver_answers=True,expiry_reacquisition=True,ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
 path.write_text(json.dumps(v,indent=2,sort_keys=True)+'\n')
@@ -544,11 +544,63 @@ with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as sock:
         try: sock.recvfrom(4096)
         except socket.timeout: print(label+'_TIMEOUT')
         else: raise SystemExit('unexpected traffic during isolation')
-while present():
-    need(elapsed()<valid+12,'stale lease')
-    time.sleep(.25)
-print('REMOVAL_SECONDS',round(elapsed(),3))
-need(elapsed()>=valid-1,'early removal')
+# Measure userspace receipt, not the kernel's internal deletion timestamp.
+import select
+def deleted(buf, index, target):
+    while buf:
+        size,kind=struct.unpack_from('=IH',buf)
+        need(16<=size<=len(buf),'netlink length')
+        msg,buf=buf[:size],buf[(size+3)&~3:]
+        if kind!=21: continue  # RTM_DELADDR
+        family,_,_,_,dev=struct.unpack_from('=BBBBI',msg,16)
+        if family!=socket.AF_INET6 or dev!=index: continue
+        attrs=msg[24:]
+        while attrs:
+            n,key=struct.unpack_from('=HH',attrs)
+            need(4<=n<=len(attrs),'attribute length')
+            if key in (1,2) and attrs[4:n]==target: return True
+            attrs=attrs[(n+3)&~3:]
+    return False
+
+def usable():
+    with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
+        try: probe.bind((ip,0))
+        except OSError as e:
+            need(e.errno==errno.EADDRNOTAVAIL,'unexpected bind failure')
+            return False
+    return True
+
+target=socket.inet_pton(socket.AF_INET6,ip)
+with socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE) as events:
+    events.bind((0,0x100))  # RTMGRP_IPV6_IFADDR
+    need(present() and usable(),'missing pre-expiry control')
+    removed=denied=observed=None
+    last_ok=elapsed()
+    next_poll=last_ok
+    while None in (removed,denied,observed):
+        need(elapsed()<valid+12,'incomplete expiry trace')
+        if select.select([events],[],[],.025)[0]:
+            data,peer=events.recvfrom(65536)
+            received=elapsed()
+            if peer[0]==0 and deleted(data,idx,target):
+                removed=received
+                print('DELADDR_RECEIVED',round(removed,4))
+        sample=elapsed()
+        if usable():
+            need(denied is None,'unexpected address return')
+            last_ok=sample
+        elif denied is None:
+            denied=elapsed()
+            print('BIND_WINDOW',round(last_ok,4),round(denied,4))
+        if observed is None and elapsed()>=next_poll:
+            if not present(): observed=elapsed()
+            next_poll=elapsed()+.25
+print('REMOVAL_SECONDS',round(observed,4))
+print('EXPIRY_DELTAS',json.dumps(dict(valid=valid,last_bind=last_ok,first_denial=denied,
+      event_receipt=removed,poll_absent=observed,poll_minus_event=observed-removed)))
+need(min(removed,denied,observed)>=valid-1,'early loss')
+need(denied-last_ok<.5,'insufficient sampling resolution')
+print('EXPIRY_CORRELATION_PASS')
 with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
     try: probe.bind((ip,0))
     except OSError as e: need(e.errno==errno.EADDRNOTAVAIL,'wrong bind error')
