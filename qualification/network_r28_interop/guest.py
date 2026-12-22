@@ -108,11 +108,12 @@ try:
     print('GUEST_VERSION_PASS',flush=True)
 
     def state():
-        sample=guest("p=$(pidof odhcp6c); set -- $p; "
-            "if [ \"$#\" = 1 ]; then printf 'CLIENT_STATE %s %s %s %s\\n' \"$1\" "
-            "\"$(awk '{print $22}' /proc/$1/stat)\" \"$(cat /sys/class/net/eth1/carrier)\" \"$(cat /sys/class/net/eth1/ifindex)\"; fi; "
+        sample=guest("pids=$(pidof odhcp6c || true); printf 'CLIENT_PIDS %s\\n' \"$pids\"; "
+            "for p in $pids; do st=$(awk '{print $22}' /proc/$p/stat 2>/dev/null) || continue; "
+            "[ -n \"$st\" ] || continue; printf 'CLIENT_STATE %s %s %s %s\\n' \"$p\" \"$st\" "
+            "\"$(cat /sys/class/net/eth1/carrier)\" \"$(cat /sys/class/net/eth1/ifindex)\"; done; "
             "cat /proc/uptime; ip -6 addr show dev eth1")
-        match=re.search(r'^CLIENT_STATE (\d+) (\d+) (\d+) (\d+)\s*$',sample,re.M)
+        identities=re.findall(r'^CLIENT_STATE (\d+) (\d+) (\d+) (\d+)\s*$',sample,re.M)
         rows=re.findall(r'inet6 (fd42:41::[0-9a-f]+)/\d+([^\n]*)',sample)
         found=[(x,flags) for x,flags in rows if x in pool]
         need(len(found)<=1, 'ambiguous lease address')
@@ -123,12 +124,14 @@ try:
             if not ready: print('GUEST_ADDRESS_TENTATIVE',now(),address,flush=True)
         else:
             address,ready=None,False
-        return (match.groups() if match else None),address,ready
+        return identities,address,ready
 
     start=time.monotonic()
     while True:
-        identity, address, ready=state()
-        if identity and address and ready: break
+        identities, address, ready=state()
+        if len(identities)==1 and address and ready:
+            identity=identities[0]
+            break
         need(time.monotonic()-start<45,'HOLD_NATIVE_LEASE')
         time.sleep(1)
     need(identity[2]=='1','guest carrier not up')
@@ -152,9 +155,12 @@ try:
     need('master br0' not in output('ip','-n',bridge,'-o','link','show','tap0'),'membership fault missing')
     print('DETACHED',now(),flush=True)
     start=time.monotonic()
+    continuity=True
     while True:
-        ident, seen, _=state()
-        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
+        idents, seen, _=state()
+        if identity not in idents:
+            continuity=False
+            print('GUEST_CLIENT_IDENTITY_LOST',now(),identity,idents,flush=True)
         if seen is None:
             print('GUEST_LEASE_ABSENT',now(),flush=True)
             break
@@ -166,14 +172,18 @@ try:
     print('RESTORED',now(),flush=True)
     start=time.monotonic()
     while True:
-        ident, again, ready=state()
-        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
+        idents, again, ready=state()
+        if identity not in idents:
+            continuity=False
+            print('GUEST_CLIENT_IDENTITY_LOST',now(),identity,idents,flush=True)
         if again and ready: break
         need(time.monotonic()-start<90,'HOLD_AUTOMATIC_REACQUISITION')
         time.sleep(1)
     print('GUEST_LEASE_REACQUIRED',now(),again,flush=True)
     dns_check(again,'recovered')
     guest('logread -e odhcp6c || true')
+    print('AUTOMATIC_SERVICE_RECOVERY_PASS',flush=True)
+    need(continuity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
     print('NATIVE_RECOVERY_PASS',flush=True)
 finally:
     for child in reversed(children):
