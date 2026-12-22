@@ -142,7 +142,7 @@ try:
         ip(ns,'link','set','tap0','up')
         ip(ns,'link','set','br0','up')
         args+=['-netdev','tap,id=labnet,ifname=tap0,script=no,downscript=no',
-               '-device',('virtio-net-pci' if bus=='pci' else 'virtio-net-device')+',netdev=labnet,id=labnic,mac=52:54:00:12:34:57']
+               '-device',('virtio-net-pci' if bus=='pci' else 'virtio-net-device')+',netdev=labnet,id=labnic,mac=52:54:00:12:34:57'+(',romfile=' if bus=='pci' else '')]
         args=['ip','netns','exec',ns]+args
     for n in namespaces:
         for family in ('-4','-6'):
@@ -215,6 +215,13 @@ try:
         need(target.read_bytes()==expected and negative.read_bytes()==rodata,'HOLD_HOST_BACKING_DISAGREEMENT')
         print('BLOCK_HOST_BACKING_PASS',sha(expected),sha(rodata),flush=True)
     elif kind=='flash':
+        block=qmp('query-block')
+        entries=[x for x in block if x.get('inserted',{}).get('file')==str(flash) or x.get('inserted',{}).get('image',{}).get('filename')==str(flash)]
+        print('FLASH_HOST_BACKEND_COUNT',len(entries),flush=True)
+        if entries:
+            x=entries[0]['inserted']
+            print('FLASH_BACKEND',x.get('drv'),x.get('image',{}).get('virtual-size'),x.get('ro'),flush=True)
+        guest("for node in /proc/device-tree/flash*; do [ -r \"$node/compatible\" ] || continue; printf 'FLASH_DT_COMPAT '; tr '\\000' ';' < \"$node/compatible\"; echo; done; ls /sys/bus/platform/drivers; ls /lib/modules/$(uname -r) | grep -E 'mtd|physmap|cfi' || true")
         result=guest("cat /proc/mtd; for dev in /sys/class/mtd/mtd[0-9]*; do "
             "[ -r \"$dev/type\" ] || continue; "
             "printf 'MTD %s %s %s %s\\n' \"${dev##*/}\" \"$(cat \"$dev/type\")\" "
@@ -226,6 +233,7 @@ try:
             hits=re.findall(r'^([0-9a-f]{64})\s+-$',s,re.M)
             need(len(hits)==1,'HOLD_NOR_READ')
             return hits[0]
+        need(len(entries)==1 and entries[0]['inserted'].get('image',{}).get('virtual-size')==67108864,'HOLD_NOR_HOST_BACKEND_IDENTITY')
         matched=[(dev,int(erase)) for dev,erase in candidates if read_flash(dev)==sha(flash_seed)]
         need(len(matched)==1,'HOLD_NOR_BACKING_IDENTITY')
         dev,sector=matched[0]
@@ -251,9 +259,26 @@ try:
         print('NIC_BUS',bus,n[0][1],flush=True)
         iface=n[0][0]
         print('NIC_MODEL_PASS',iface,n[0][1],flush=True)
-        # Controlled static fixture isolates device/link behavior from DHCP policy.
-        guest(f"/etc/init.d/network stop >/dev/null 2>&1 || true; ip link set {iface} up; "
-              f"ip addr flush dev {iface} scope global; ip addr add 198.18.42.2/24 dev {iface}")
+        # Separate asynchronous service teardown from device activation.
+        guest("/etc/init.d/network stop >/dev/null 2>&1 || true")
+        deadline=time.monotonic()+25
+        stable=0
+        while stable<2:
+            manager=guest("if pidof netifd >/dev/null || pidof udhcpc >/dev/null || pidof odhcp6c >/dev/null; then echo MANAGER_STATE running; else echo MANAGER_STATE stopped; fi; ip link show "+iface)
+            stable=stable+1 if markvalue(manager,'MANAGER_STATE')=='stopped' else 0
+            need(time.monotonic()<deadline,'HOLD_NETWORK_MANAGER_STILL_ACTIVE')
+            time.sleep(1)
+        print('MANAGER_STOPPED_PASS',flush=True)
+        guest(f"ip link set {iface} down; ip link set {iface} nomaster 2>/dev/null || true; "
+              f"ip addr flush dev {iface} scope global; ip link set {iface} up; "
+              f"ip addr add 198.18.42.2/24 dev {iface}")
+        def route_ready():
+            sample=guest(f"ip -4 addr show dev {iface}; ip -4 route show; ip link show dev {iface}")
+            need('198.18.42.2/24' in sample and '198.18.42.0/24' in sample and 'master br-lan' not in sample,'HOLD_STATIC_CONFIG_OR_ROUTE')
+        route_ready()
+        time.sleep(1)
+        route_ready()
+        print('NIC_CONFIG_READY_PASS',flush=True)
         def stats():
             s=guest(f"printf 'CARRIER '; cat /sys/class/net/{iface}/carrier; "
                 f"printf 'RX '; cat /sys/class/net/{iface}/statistics/rx_packets; "
@@ -269,7 +294,9 @@ try:
         def ping(expected):
             result=guest('ping -c 3 -W 2 198.18.42.1; rc=$?; echo PING_EXIT $rc; true',timeout=15)
             status=int(markvalue(result,'PING_EXIT'))
-            need((status==0)==expected,'HOLD_PING_RESULT')
+            if (status==0)!=expected:
+                guest(f'ip -4 addr show dev {iface}; ip -4 route show; ip link show dev {iface}')
+                raise RuntimeError('HOLD_PING_RESULT')
             if expected: need(re.search(r'3 packets transmitted, 3 (?:packets )?received',result),'HOLD_PING_PACKET_COUNT')
         prev=carrier(1)
         ping(True)
@@ -282,6 +309,7 @@ try:
         print('NIC_LINK_DOWN_DENY_PASS',flush=True)
         qmp('set_link',{'name':'labnic','up':True})
         prior=carrier(1)
+        route_ready()
         ping(True)
         after=stats()
         need(after[1]>prior[1] and after[2]>prior[2] and after[3]>prior[3],'HOLD_RECOVERY_PACKET_OR_IRQ_DELTA')
