@@ -30,10 +30,10 @@ def ordered(mode,markers):
             raise SystemExit('missing, repeated or late: '+marker)
         pos=lines.index(marker)
 ordered('ra-only',['RA_FLAGS ra-only 0','SLAAC_DNS_PASS ra-only'])
-ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless'])
-ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS'])
+ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless','OPTION23_PASS fd42:41::1 fd42:41::77','RDNSS_DIFFERENTIAL_PASS fd42:41::2 fd42:41::88'])
+ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS','RENEW_TIMEOUT','REBIND_TIMEOUT','EXPIRED_SOURCE_REJECTED','RA_DEFAULT_PASS expired','SOURCE_SELECTED expired','DHCPV6_REPLY_AND_DNS_OPTION_PASS expired','LEASE_BOUND_AAAA_PASS expired'])
 v=json.loads(path.read_text())
-v.update(ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
+v.update(distinct_resolver_answers=True,expiry_reacquisition=True,ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
 path.write_text(json.dumps(v,indent=2,sort_keys=True)+'\n')
 print('ORDERED_POLICY_AND_PATH_WITNESSES_PASS')
 PY
@@ -42,7 +42,7 @@ PY
 fi
 range="fd42:41::,auto"
 case "$CELL" in
-  managed) range="fd42:41::100,fd42:41::120,64,5m";;
+  managed) range="fd42:41::100,fd42:41::120,64,2m";;
   ra-only|ra-stateless) range="fd42:41::,$CELL,64,5m";;
   *) exit 2;;
 esac
@@ -51,12 +51,13 @@ NS_BR="r2-ap-$$"
 NS_STA="r2-sta-$$"
 TMP="$(mktemp -d)"
 DAEMON_PID=""
+aux=()
 cleanup() {
   set +e
   if [ -n "$DAEMON_PID" ]; then
     sudo kill "$DAEMON_PID" >/dev/null 2>&1 || true
   fi
-  for ns in "$NS_UP" "$NS_BR" "$NS_STA"; do
+  for ns in "$NS_UP" "$NS_BR" "$NS_STA" "${aux[@]}"; do
     sudo ip netns pids "$ns" 2>/dev/null | xargs -r sudo kill -TERM >/dev/null 2>&1 || true
     sudo ip netns del "$ns" >/dev/null 2>&1 || true
   done
@@ -189,7 +190,64 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
     need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::77').packed,'AAAA record')
 
 print('SLAAC_DNS_PASS',mode)
+if mode=='ra-stateless': print('OPTION23_PASS',resolver,'fd42:41::77')
 PY
+  if [[ "$CELL" == ra-stateless ]]; then
+    # Second router advertises DNS only via RA after the Information Reply.
+    extra="r2-extra-$$"
+    sudo ip netns add "$extra"
+    aux+=("$extra")
+    sudo ip -n "$extra" link set lo up
+    sudo ip -n "$extra" link add alt0 type veth peer name alt1 netns "$NS_BR"
+    sudo ip -n "$NS_BR" link set alt1 master br0
+    sudo ip -n "$NS_BR" link set alt1 up
+    sudo ip -n "$extra" link set alt0 up
+    sudo ip -n "$extra" -6 addr add fd42:41::2/64 dev alt0 nodad
+    sleep 3
+    sudo ip netns exec "$extra" dnsmasq --no-daemon --conf-file=/dev/null --interface=alt0 --except-interface=lo --bind-interfaces --no-hosts --no-resolv --enable-ra --dhcp-range=fd42:41::,ra-only,64,5m --dhcp-option=option6:dns-server,[fd42:41::2] --host-record=service.test,fd42:41::88 &
+    sleep 1
+    sudo ip netns exec "$NS_STA" python3 -u - <<'PY'
+import ipaddress,json,os,socket,struct,subprocess,sys,time
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+idx=socket.if_nametoindex('sta0')
+def read(*args):
+    return json.loads(subprocess.check_output(['ip','-j','-6',*args]))
+def opt(k,v): return struct.pack('!HH',k,len(v))+v
+with socket.socket(socket.AF_INET6,socket.SOCK_RAW,socket.IPPROTO_ICMPV6) as rs:
+    rs.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_MULTICAST_HOPS,255)
+    rs.settimeout(10)
+    rs.sendto(bytes([133])+bytes(7),('ff02::2',0,0,idx))
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        ra,src=rs.recvfrom(4096)
+        if ra[0]!=134 or ra[5]&192: continue
+        buf=ra[16:]
+        servers=[]
+        while buf:
+            n=buf[1]*8
+            need(0<n<=len(buf),'option length')
+            if buf[0]==25 and int.from_bytes(buf[4:8],'big')>0:
+                servers.extend(str(ipaddress.IPv6Address(buf[i:i+16])) for i in range(8,n,16))
+            buf=buf[n:]
+        if servers==['fd42:41::2']: break
+    else: raise SystemExit('second RDNSS missing')
+resolver=servers[0]
+ip=next(a['local'] for a in read('addr','show','dev','sta0')[0]['addr_info'] if a['scope']=='global' and not a.get('tentative'))
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
+    dns.settimeout(4)
+    dns.bind((str(ip),0))
+    dns.connect((resolver,53))
+    q = bytes.fromhex('0773657276696365047465737400001c0001')
+    tx = os.urandom(2)
+    dns.send(tx + struct.pack('!5H',256,1,0,0,0) + q)
+    data = dns.recv(4096)
+    need(data[:2]==tx and data[2]&128 and data[3]&15==0 and data[4:8]==bytes.fromhex('00010001') and data[12:12+len(q)]==q,'AAAA header')
+    rr = data[12+len(q):]
+    need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::88').packed,'AAAA record')
+print('RDNSS_DIFFERENTIAL_PASS',resolver,'fd42:41::88')
+PY
+  fi
   exit 0
 fi
 
@@ -305,12 +363,15 @@ verify_dns reacquired
 # Each cycle starts without a default route or global client address.
 v6_cycle() {
   local phase=$1 route
-  sudo ip -n "$NS_STA" link set sta0 down
-  sudo ip -n "$NS_STA" -6 addr flush dev sta0 scope global
-  sudo ip -n "$NS_STA" -6 route flush default
-  test -z "$(sudo ip -n "$NS_STA" -6 route show default)"
-  test -z "$(sudo ip -n "$NS_STA" -6 addr show dev sta0 scope global)"
-  sudo ip -n "$NS_STA" link set sta0 up
+  if [[ "$phase" != expired ]]; then
+    sudo ip -n "$NS_STA" link set sta0 down
+    sudo ip -n "$NS_STA" -6 addr flush dev sta0 scope global
+    sudo ip -n "$NS_STA" -6 route flush default
+    test -z "$(sudo ip -n "$NS_STA" -6 route show default)"
+    test -z "$(sudo ip -n "$NS_STA" -6 addr show dev sta0 scope global)"
+    sudo ip -n "$NS_STA" link set sta0 up
+  fi
+
   for i in {1..25}; do
     route=$(sudo ip -n "$NS_STA" -6 route show default dev sta0 proto ra)
     if [[ "$route" == "default via fe80:"* ]]; then break; fi
@@ -340,8 +401,8 @@ while time.monotonic()-start<10:
     time.sleep(.15)
 else: raise SystemExit('no usable address before deadline')
 PY
-  sudo ip netns exec "$NS_STA" python3 - "$phase" <<'PY'
-import ipaddress, os, socket, struct, subprocess, sys
+  sudo ip netns exec "$NS_STA" python3 - "$phase" "$TMP/grant" <<'PY'
+import ipaddress, os, socket, struct, subprocess, sys, time, json
 def need(test, reason):
     if not test:
         raise SystemExit(reason)
@@ -381,7 +442,14 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
     resolver = str(ipaddress.IPv6Address(rep[23][:16]))
     need(resolver=='fd42:41::1','unexpected resolver')
     print('DHCPV6_REPLY_AND_DNS_OPTION_PASS',phase)
-subprocess.run(['ip','-6','addr','replace',str(ip)+'/64','dev','sta0','nodad'], check=True)
+preferred,valid=struct.unpack('!II',addr[16:24])
+t1,t2=struct.unpack('!II',rep[3][4:12])
+print('GRANT',phase,t1,t2,preferred,valid)
+need(0<t1<t2<valid<=200 and 0<preferred<=valid,'lease timers')
+start=time.monotonic()
+subprocess.run(['ip','-6','addr','replace',str(ip)+'/64','dev','sta0','nodad','valid_lft',str(valid),'preferred_lft',str(preferred)], check=True)
+with open(sys.argv[2],'w') as f:
+    json.dump([start,t1,t2,valid,str(ip),client.hex(),rep[2].hex(),iface],f)
 with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
     dns.settimeout(4)
     dns.bind((str(ip),0))
@@ -446,6 +514,52 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
 PY
 test "$(snapshot)" = "$before"
 echo "NO_CLIENT_RESET_AAAA_RECOVERY_PASS"
+sudo ip -n "$NS_BR" link set down0 nomaster
+verify_membership none
+sudo ip netns exec "$NS_STA" python3 -u - "$TMP/grant" <<'PY'
+import os,json,time,socket,struct,subprocess,sys,errno
+def need(test, reason):
+    if not test:
+        raise SystemExit(reason)
+def opt(code, val):
+    return struct.pack('!HH', code, len(val)) + val
+start,t1,t2,valid,ip,client,server,idx=json.load(open(sys.argv[1]))
+def elapsed(): return time.monotonic()-start
+def present():
+    row=json.loads(subprocess.check_output(['ip','-j','-6','addr','show','dev','sta0']))[0]
+    need(row['ifindex']==idx and {'UP','LOWER_UP'}<=set(row['flags']),'carrier changed')
+    return any(a['local']==ip for a in row['addr_info'])
+ia=struct.pack('!III',17,0,0)+opt(5,socket.inet_pton(socket.AF_INET6,ip)+bytes(8))
+with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as sock:
+    sock.bind(('::',546))
+    sock.settimeout(3)
+    for when,kind,label in [(t1,5,'RENEW'),(t2,6,'REBIND')]:
+        need(elapsed()<when,'missed timer')
+        time.sleep(max(0,when-elapsed()))
+        need(present(),'premature loss')
+        msg=bytes([kind])+os.urandom(3)+opt(1,bytes.fromhex(client))+opt(8,bytes(2))+opt(3,ia)
+        if kind==5: msg+=opt(2,bytes.fromhex(server))
+        print('SEND',label,round(elapsed(),3))
+        sock.sendto(msg,('ff02::1:2',547,0,idx))
+        try: sock.recvfrom(4096)
+        except socket.timeout: print(label+'_TIMEOUT')
+        else: raise SystemExit('unexpected traffic during isolation')
+while present():
+    need(elapsed()<valid+12,'stale lease')
+    time.sleep(.25)
+print('REMOVAL_SECONDS',round(elapsed(),3))
+need(elapsed()>=valid-1,'early removal')
+with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
+    try: probe.bind((ip,0))
+    except OSError as e: need(e.errno==errno.EADDRNOTAVAIL,'wrong bind error')
+    else: raise SystemExit('expired address usable')
+print('EXPIRED_SOURCE_REJECTED')
+PY
+verify_membership none
+sudo ip -n "$NS_BR" link set down0 master br0
+verify_membership br0
+v6_cycle expired
+test "$(snapshot | sed -n 1p)" = "${before%%$'\n'*}"
 
 # Only derived, public-safe observations are retained. This is NOT product admission.
 cat > "$OUTPUT" <<'JSON'
