@@ -1,0 +1,50 @@
+name: ARM reference functional devices R30 replication
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-reference-hardware-r29.yml'
+      - 'qualification/arm_reference_hardware/**'
+permissions:
+  contents: read
+concurrency:
+  group: arm-reference-r30-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+jobs:
+  arm-device:
+    strategy:
+      fail-fast: false
+      matrix:
+        # NOR remains a separate unresolved guest-discovery gate.
+        mode: [storage, network, storage-pci, network-pci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public QEMU runtime and fetch pinned OpenWrt reference kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm iproute2
+          qemu-system-arm --version
+          out="$RUNNER_TEMP/arm-reference"
+          mkdir -p "$out"
+          curl --fail --location --retry 2 --max-time 60 'https://downloads.openwrt.org/releases/24.10.2/targets/armsr/armv7/openwrt-24.10.2-armsr-armv7-generic-initramfs-kernel.bin' -o "$out/kernel.bin"
+          (cd "$out"; echo '11888dc84392bd66e581e26b4d4386c2f93089275f7c42403892331da290a012  kernel.bin' | sha256sum -c)
+          python3 -m py_compile qualification/arm_reference_hardware/run.py qualification/arm_reference_hardware/check.py
+      - name: Exercise reference hardware and independently verify transcript
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/arm-reference"
+          sudo python3 -u qualification/arm_reference_hardware/run.py "${{ matrix.mode }}" "$out/kernel.bin" "$out" 2>&1 | tee "$out/serial.log"
+          python3 qualification/arm_reference_hardware/check.py "${{ matrix.mode }}" "$out/serial.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: arm-reference-${{ matrix.mode }}
+          path: ${{ runner.temp }}/arm-reference/*.log
+          if-no-files-found: warn
+          retention-days: 7
