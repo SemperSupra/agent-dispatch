@@ -138,48 +138,7 @@ try:
         peers=re.findall(r'query\[AAAA\] service.test from (\S+)',trace)
         print('DNS_SOURCE_OBSERVED',phase,address,peers,flush=True)
         need(peers and set(peers)=={address},'HOLD_DNS_SOURCE_IDENTITY')
-        need('2001:db8:41::77' in result and re.search(r'^DNS_COMMAND_EXIT 0\s*
-        print('NATIVE_DNS_PASS',phase,address,flush=True)
-    dns_check(address,'initial')
-    ip(bridge,'link','set','tap0','nomaster')
-    need('master br0' not in output('ip','-n',bridge,'-o','link','show','tap0'),'membership fault missing')
-    print('DETACHED',now(),flush=True)
-    start=time.monotonic()
-    while True:
-        ident, seen=state()
-        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
-        if seen is None:
-            print('GUEST_LEASE_ABSENT',now(),flush=True)
-            break
-        need(seen==address and time.monotonic()-start<150,'HOLD_EXPIRY')
-        time.sleep(1)
-    # No manual lease or interface reset.
-    ip(bridge,'link','set','tap0','master','br0')
-    need('master br0' in output('ip','-n',bridge,'-o','link','show','tap0'),'membership restore missing')
-    print('RESTORED',now(),flush=True)
-    start=time.monotonic()
-    while True:
-        ident, again=state()
-        need(ident==identity,'HOLD_CLIENT_IDENTITY_OR_CARRIER')
-        if again: break
-        need(time.monotonic()-start<90,'HOLD_AUTOMATIC_REACQUISITION')
-        time.sleep(1)
-    print('GUEST_LEASE_REACQUIRED',now(),again,flush=True)
-    dns_check(again,'recovered')
-    guest('logread -e odhcp6c || true')
-    print('NATIVE_RECOVERY_PASS',flush=True)
-finally:
-    for child in reversed(children):
-        if child.poll() is None:
-            child.terminate()
-            try: child.wait(timeout=5)
-            except subprocess.TimeoutExpired: child.kill(); child.wait()
-    for ns in reversed(namespaces):
-        subprocess.run(['ip','netns','del',ns],check=False)
-    if dns_path.exists():
-        print('UPSTREAM_LOG',flush=True)
-        print(dns_path.read_text(),flush=True)
-,result,re.M),'guest AAAA missing')
+        need('2001:db8:41::77' in result and 'DNS_COMMAND_EXIT 0' in result.splitlines(),'guest AAAA missing')
         print('NATIVE_DNS_PASS',phase,address,flush=True)
     dns_check(address,'initial')
     ip(bridge,'link','set','tap0','nomaster')
