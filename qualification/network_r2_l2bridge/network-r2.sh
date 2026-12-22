@@ -135,7 +135,7 @@ if [[ "$CELL" == stock* ]]; then
     mount -t tmpfs tmpfs /var/lib
     mkdir -p /var/lib/dhcpcd /var/lib/dhcpcd5 /run/dhcpcd /var/lib/private/dhcpcd
     "$1" --version
-    echo $ > process
+    echo "$BASHPID" > process
     exec "$1" -6 -B -d -f "$PWD/conf" -c /bin/true sta0
   ' _ "$client" >client.log 2>&1 &
   worker=$!
@@ -165,6 +165,7 @@ if [[ "$CELL" == stock* ]]; then
   observe 160
   sudo grep -Ei '120s|120 seconds|120 sec|120$|120,' client.log || true
   identity=$(sudo cat process)
+  sudo grep -qx dhcpcd "/proc/$identity/comm"
   echo "CLIENT_PID $identity"
   sudo ip netns exec "$NS_STA" ping -6 -c1 -W2 fd42:41::1
   sudo ip -n "$NS_BR" link set down0 nomaster
