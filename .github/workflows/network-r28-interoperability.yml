@@ -1,0 +1,74 @@
+name: Network R28 synthetic DNS withdrawal and generic OpenWrt guest
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r28-interoperability.yml'
+      - 'qualification/network_r28_interop/**'
+permissions:
+  contents: read
+concurrency:
+  group: network-r28-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+jobs:
+  dns-withdrawal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 dnsmasq-base
+      - name: Run four isolated cache cells
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r28-cache"
+          bash -n qualification/network_r28_interop/cache.sh
+          bash qualification/network_r28_interop/cache.sh "$RUNNER_TEMP/r28-cache"
+          python3 qualification/network_r28_interop/check.py cache "$RUNNER_TEMP/r28-cache"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: r28-synthetic-cache
+          path: ${{ runner.temp }}/r28-cache/*.log
+          if-no-files-found: warn
+          retention-days: 7
+  openwrt-guest:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare public open-source software
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 iproute2 dnsmasq-base
+          qemu-system-x86_64 --version
+          mkdir -p "$RUNNER_TEMP/r28-guest"
+          cd "$RUNNER_TEMP/r28-guest"
+          curl --fail --location --retry 2 --max-time 60 'https://downloads.openwrt.org/releases/24.10.2/targets/x86/64/openwrt-24.10.2-x86-64-generic-ext4-combined.img.gz' -o guest.img.gz
+          echo 'e6c906efee992a2c7a2029a1c8ba688933066da92251696734fe70dbad17696d  guest.img.gz' | sha256sum -c
+          gzip -d guest.img.gz
+          chmod 0444 guest.img
+      - name: Observe stock guest DHCPv6 and DNS recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/r28-guest"
+          sudo python3 -u qualification/network_r28_interop/guest.py "$out/guest.img" "$out" 2>&1 | tee "$out/serial.log"
+          python3 qualification/network_r28_interop/check.py guest "$out/serial.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: r28-generic-guest-${{ matrix.rep }}
+          path: ${{ runner.temp }}/r28-guest/*.log
+          if-no-files-found: warn
+          retention-days: 7
