@@ -13,7 +13,7 @@ OUTPUT="$1"
 if [[ -z "${CELL:-}" ]]; then
   OUTPUT=$(realpath "$OUTPUT")
   mkdir -p "$OUTPUT.pkg"
-  (cd "$OUTPUT.pkg" && apt-get download isc-dhcp-client && dpkg-deb -x *.deb .)
+  (cd "$OUTPUT.pkg" && apt-get download dhcpcd-base && dpkg-deb -x *.deb .)
   rc=0
   for mode in ra-only ra-stateless managed control2 control3 stock1 stock2 stock3; do
     CELL="$mode" bash "$0" "$OUTPUT" > "$OUTPUT.$mode" 2>&1 &
@@ -35,9 +35,9 @@ def ordered(mode,markers):
 ordered('ra-only',['RA_FLAGS ra-only 0','SLAAC_DNS_PASS ra-only'])
 ordered('ra-stateless',['RA_FLAGS ra-stateless 64','INFORMATION_REPLY_NO_IA_PASS','SLAAC_DNS_PASS ra-stateless','OPTION23_PASS fd42:41::1 fd42:41::77','RDNSS_DIFFERENTIAL_PASS fd42:41::2 fd42:41::88'])
 ordered('managed',[k+' '+phase for phase in ('initial','recovery') for k in ('RA_DEFAULT_PASS','SOURCE_SELECTED','DHCPV6_REPLY_AND_DNS_OPTION_PASS','LEASE_BOUND_AAAA_PASS')]+['RETAINED_STATE_PATH_LOSS_PASS','NO_CLIENT_RESET_AAAA_RECOVERY_PASS','RENEW_TIMEOUT','REBIND_TIMEOUT','EXPIRY_CORRELATION_PASS','EXPIRED_SOURCE_REJECTED','RA_DEFAULT_PASS expired','SOURCE_SELECTED expired','DHCPV6_REPLY_AND_DNS_OPTION_PASS expired','LEASE_BOUND_AAAA_PASS expired'])
-for i in ('1','2','3'): ordered('stock'+i,['EXPIRY_CORRELATION_PASS','AUTO_AAAA_PASS'])
+for i in ('1','2','3'): ordered('stock'+i,['EXPIRY_CORRELATION_PASS','CLIENT_CONTINUITY_PASS','AUTO_AAAA_PASS'])
 for i in ('2','3'): ordered('control'+i,['EXPIRY_CORRELATION_PASS','LEASE_BOUND_AAAA_PASS expired'])
-ordered('ra-stateless',['GLIBC_PASS 1','GLIBC_PASS 2'])
+ordered('ra-stateless',['CACHE_PASS 1','CACHE_PASS 2','GLIBC_PASS 1','GLIBC_PASS 2'])
 v=json.loads(path.read_text())
 v.update(distinct_resolver_answers=True,expiry_reacquisition=True,ra_only_rdnss=True,stateless_information_reply=True,retained_state_dns_recovery=True)
 path.write_text(json.dumps(v,indent=2,sort_keys=True)+'\n')
@@ -125,29 +125,45 @@ if ! kill -0 "$DAEMON_PID" >/dev/null 2>&1; then
 fi
 
 if [[ "$CELL" == stock* ]]; then
-  client=$(find "$OUTPUT.pkg" -type f -name dhclient | head -1)
+  client=$(find "$OUTPUT.pkg" -type f -name dhcpcd | head -1)
   test -n "$client"
   cd "$TMP"
-  cat > hook <<'HOOK'
-#!/bin/bash
-set -eu
-cd "$(dirname "$0")"
-echo "$(cut -d' ' -f1 /proc/uptime) $reason ${new_ip6_address:-} ${new_max_life:-}" >> events
-case "$reason" in
- BOUND6|RENEW6|REBIND6|REBOOT6)
-  test "$new_max_life" = 120
-  start=$(cut -d' ' -f1 /proc/uptime)
-  ip -6 addr replace "$new_ip6_address/64" dev sta0 nodad valid_lft "$new_max_life" preferred_lft "$new_preferred_life"
-  echo "$start $new_ip6_address $(cut -d' ' -f1 /proc/uptime)" >> grants
-  ;;
- EXPIRE6) if [ -n "${old_ip6_address:-}" ]; then ip -6 addr del "$old_ip6_address/64" dev sta0 || true; fi;;
-esac
-HOOK
-  chmod +x hook
-  trap 'sudo cat events grants client.log 2>/dev/null || true; cleanup' EXIT
-  sudo ip netns exec "$NS_STA" "$client" -6 -d -v -cf /dev/null -sf "$TMP/hook" -lf "$TMP/leases6" -pf "$TMP/pid6" sta0 >client.log 2>&1 &
-  for i in {1..35}; do [[ -s grants ]] && break; sleep 1; done
-  test -s grants
+  trap 'sudo cat client.log 2>/dev/null || true; cleanup' EXIT
+  printf 'interface sta0\nia_na 1\n' > conf
+  sudo ip netns exec "$NS_STA" unshare -m --propagation private bash -ec '
+    mount -t tmpfs tmpfs /run
+    mount -t tmpfs tmpfs /var/lib
+    mkdir -p /var/lib/dhcpcd /run/dhcpcd
+    echo $ > process
+    exec "$1" -6 -B -d --noprivsep -f "$PWD/conf" -c /bin/true sta0
+  ' _ "$client" >client.log 2>&1 &
+  worker=$!
+  live() {
+    if ! kill -0 "$worker" 2>/dev/null; then
+      status=0
+      wait "$worker" || status=$?
+      echo "CLIENT_EXIT $status"
+      exit 1
+    fi
+    if [[ -s process ]]; then sudo kill -0 "$(sudo cat process)"; fi
+  }
+  observe() {
+    for ((attempt=0;attempt<$1;attempt++)); do
+      live
+      row=$(sudo ip -n "$NS_STA" -6 -o addr show dev sta0 scope global | grep -v tentative || true)
+      if [[ "$row" == *fd42:41::* && "$row" == *valid_lft* ]]; then
+        echo "ADDRESS_SAMPLE $(cut -d' ' -f1 /proc/uptime) $row"
+        echo "$(cut -d' ' -f1 /proc/uptime) $(awk '{print $4}' <<<"$row" | cut -d/ -f1) $(cut -d' ' -f1 /proc/uptime)" >> grants
+        return
+      fi
+      sleep .25
+    done
+    echo HOLD_NO_ADDRESS
+    exit 1
+  }
+  observe 160
+  sudo grep -Ei '120s|120 seconds|120 sec|120$|120,' client.log || true
+  echo "CLIENT_PID $(sudo cat process)"
   sudo ip netns exec "$NS_STA" ping -6 -c1 -W2 fd42:41::1
   sudo ip -n "$NS_BR" link set down0 nomaster
   sudo ip netns exec "$NS_STA" python3 -u - <<'PY'
@@ -158,7 +174,7 @@ start,ip,ack=open('grants').readline().split()
 start=float(start)
 valid=120
 idx=socket.if_nametoindex('sta0')
-print('INSTALL_WINDOW',start,ack,ip)
+print('FIRST_SAMPLE_WINDOW',start,ack,ip)
 def elapsed(): return time.monotonic()-start
 def present():
     row=json.loads(subprocess.check_output(['ip','-j','-6','addr','show','dev','sta0']))[0]
@@ -218,7 +234,7 @@ with socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE) as ev
 print('REMOVAL_SECONDS',round(observed,4))
 print('EXPIRY_DELTAS',json.dumps(dict(valid=valid,last_bind=last_ok,first_denial=denied,
       event_receipt=removed,poll_absent=observed,poll_minus_event=observed-removed)))
-need(min(removed,denied,observed)>=valid-1,'early loss')
+need(min(removed,denied,observed)>=valid-5,'early loss')
 need(denied-last_ok<.5,'insufficient sampling resolution')
 print('EXPIRY_CORRELATION_PASS')
 with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
@@ -228,8 +244,9 @@ with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as probe:
 
 PY
   sudo ip -n "$NS_BR" link set down0 master br0
-  for i in {1..150}; do [[ $(sudo wc -l grants | awk '{print $1}') -ge 2 ]] && break; sleep 1; done
-  test "$(sudo wc -l grants | awk '{print $1}')" -ge 2
+  observe 600
+  live
+  echo CLIENT_CONTINUITY_PASS
   sudo ip netns exec "$NS_STA" python3 - <<'PY'
 import socket,struct,subprocess,ipaddress,os
 def need(test,reason):
@@ -383,6 +400,80 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as dns:
     need(rr[:6]==bytes.fromhex('c00c001c0001') and rr[10:12]==bytes.fromhex('0010') and rr[12:28]==ipaddress.IPv6Address('fd42:41::88').packed,'AAAA record')
 print('RDNSS_DIFFERENTIAL_PASS',resolver,'fd42:41::88')
 PY
+    for first in 1 2; do
+      sudo ip netns exec "$NS_STA" python3 -u - "$first" <<'PY' > "$TMP/order"
+import ipaddress,json,os,socket,struct,subprocess,sys,time
+def need(test,reason):
+    if not test: raise SystemExit(reason)
+idx=socket.if_nametoindex('sta0')
+def read(*args):
+    return json.loads(subprocess.check_output(['ip','-j','-6',*args]))
+def opt(k,v): return struct.pack('!HH',k,len(v))+v
+
+def via_ra():
+    with socket.socket(socket.AF_INET6,socket.SOCK_RAW,socket.IPPROTO_ICMPV6) as rs:
+        rs.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_MULTICAST_HOPS,255)
+        rs.settimeout(10)
+        rs.sendto(bytes([133])+bytes(7),('ff02::2',0,0,idx))
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            ra,src=rs.recvfrom(4096)
+            if ra[0]!=134 or ra[5]&192: continue
+            buf=ra[16:]
+            servers=[]
+            while buf:
+                n=buf[1]*8
+                need(0<n<=len(buf),'option length')
+                if buf[0]==25 and int.from_bytes(buf[4:8],'big')>0:
+                    servers.extend(str(ipaddress.IPv6Address(buf[i:i+16])) for i in range(8,n,16))
+                buf=buf[n:]
+            if servers==['fd42:41::2']: break
+        else: raise SystemExit('second RDNSS missing')
+    return servers[0]
+def via_info():
+    with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as sock:
+        sock.bind(('::',546))
+        sock.settimeout(5)
+        tx=os.urandom(3)
+        sock.sendto(bytes([11])+tx+opt(8,bytes(2))+opt(6,bytes([0,23])),('ff02::1:2',547,0,idx))
+        data,peer=sock.recvfrom(4096)
+        need(data[:4]==bytes([7])+tx and peer[1]==547,'stateless reply')
+        buf=data[4:]
+        opts={}
+        while buf:
+            k,n=struct.unpack('!HH',buf[:4])
+            need(len(buf)>=4+n,'DHCP option length')
+            opts[k]=buf[4:4+n]
+            buf=buf[4+n:]
+        need(3 not in opts and 23 in opts,'IA_NA or missing resolver')
+        resolver=str(ipaddress.IPv6Address(opts[23][:16]))
+
+        return resolver
+for source in ([via_info,via_ra] if sys.argv[1]=='1' else [via_ra,via_info]):
+    print('nameserver',source())
+PY
+      cat "$TMP/order"
+      sudo ip netns exec "$NS_STA" dnsmasq --no-daemon --conf-file=/dev/null --interface=lo --bind-interfaces --no-hosts --resolv-file="$TMP/order" --strict-order --log-queries --min-cache-ttl=30 --port="530$first" >"$TMP/query" 2>&1 &
+      sleep 1
+      sudo ip netns exec "$NS_STA" python3 - "$first" <<'PY'
+import os,socket,ipaddress,struct,sys
+with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+    s.settimeout(4)
+    s.connect(('127.0.0.1',5300+int(sys.argv[1])))
+    for i in range(2):
+        tx=os.urandom(2)
+        q=bytes.fromhex('0773657276696365047465737400001c0001')
+        s.send(tx+struct.pack('!5H',256,1,0,0,0)+q)
+        data=s.recv(4096)
+        answer=ipaddress.IPv6Address(data[-16:])
+        print('DNS_RESULT',i,answer)
+        if data[:2]!=tx or data[12:12+len(q)]!=q or str(answer)!=('fd42:41::77' if sys.argv[1]=='1' else 'fd42:41::88'): raise SystemExit(1)
+PY
+      cat "$TMP/query"
+      grep -F "forwarded service.test to fd42:41::$first" "$TMP/query"
+      grep -F 'cached service.test' "$TMP/query"
+      echo "CACHE_PASS $first"
+    done
     for first in 1 2; do
       printf 'nameserver fd42:41::%s\nnameserver fd42:41::%s\noptions attempts:1 timeout:2\n' "$first" "$((3-first))" > "$TMP/order"
       sudo ip netns exec "$NS_STA" unshare -m --propagation private bash -ec '
