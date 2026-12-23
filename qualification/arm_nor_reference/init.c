@@ -17,7 +17,7 @@ int main(void) {
         for (;;) pause();
     }
     puts("NOR_GUEST_READY");
-    int observed = 0, matches = 0;
+    int observed = 0, matches = 0, qualified = 0;
     for (int i = 0; i < 16; ++i) {
         char path[128], data[sizeof(witness) - 1];
         unsigned long long size = 0;
@@ -29,19 +29,27 @@ int main(void) {
         if (n != 1) continue;
         ++observed;
         printf("NOR_ENUM mtd%d %llu\n", i, size);
-        if (size != 64ULL * 1024 * 1024) continue;
+        if (size != 128ULL * 1024 * 1024) continue;
         snprintf(path, sizeof(path), "/dev/mtd%d", i);
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        ssize_t got = read(fd, data, sizeof(data));
+        int ok[2] = {0, 0}, hit[2] = {0, 0};
+        for (int bank = 0; bank < 2; ++bank) {
+            off_t offset = (off_t)bank * 64 * 1024 * 1024;
+            ssize_t got = pread(fd, data, sizeof(data), offset);
+            ok[bank] = got == (ssize_t)sizeof(data);
+            hit[bank] = ok[bank] && !memcmp(data, witness, sizeof(data));
+            matches += hit[bank];
+            printf("NOR_BANK_CHECK mtd%d %d %d %d\n", i, bank, ok[bank], hit[bank]);
+        }
         close(fd);
-        if (got == sizeof(data) && !memcmp(data, witness, sizeof(data))) {
-            ++matches;
-            printf("NOR_READONLY_WITNESS mtd%d %llu\n", i, size);
+        if (ok[0] && ok[1] && !hit[0] && hit[1]) {
+            ++qualified;
+            printf("NOR_READONLY_WITNESS mtd%d %llu bank1\n", i, size);
         }
     }
     printf("NOR_DISCOVERY_COUNTS %d %d\n", observed, matches);
-    if (observed >= 1 && matches == 1) puts("NOR_DISCOVERY_PASS");
+    if (observed == 1 && matches == 1 && qualified == 1) puts("NOR_DISCOVERY_PASS");
     else puts("NOR_DISCOVERY_HOLD no_unique_readonly_witness");
     reboot(RB_POWER_OFF);
     for (;;) pause();
