@@ -1,0 +1,81 @@
+name: CRE ASC independent nonrunning reset pair
+on:
+  push:
+    branches: [em-r6-asc-runstate-20261223]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Build exact ASC fixture with one changed reset ownership condition
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/qemu"
+          mkdir "$src" "$RUNNER_TEMP/receipt"
+          git -C "$src" init -q
+          git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
+          cp qualification/cre_asc_lab/asc_tx.h "$src/hw/mips/cre_asc_tx.h"
+          cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
+          cp qualification/cre_onfi_lab/onfi_discovery.h "$src/hw/mips/cre_onfi_discovery.h"
+          cp qualification/cre_onfi_lab/onfi_lab.inc "$src/hw/mips/cre_onfi_lab.inc"
+          cp qualification/cre_peripheral_r203/asc_control.h "$src/hw/mips/"
+          python3 qualification/cre_peripheral_r203/compose.py asc "$src/hw/mips/cre_asc_lab.inc"
+          python3 qualification/cre_peripheral_r205/compose_asc_irq.py "$src/hw/mips/cre_asc_lab.inc"
+          if [ '${{ matrix.profile }}' = candidate ]; then
+            python3 qualification/cre_asc_reset_r205b/compose_asc_cpu_reset.py "$src/hw/mips/cre_asc_lab.inc"
+          fi
+          printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          mkdir "$src/build"
+          cd "$src/build"
+          ../configure --target-list=mips-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc
+          ninja -j 3 qemu-system-mips
+      - name: Observe guest PC Cause and reset without inferring from serial
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/qemu/build/qemu-system-mips"
+          out="$RUNNER_TEMP/receipt"
+          rev=$(git rev-parse HEAD)
+          python3 qualification/cre_asc_reset_r206c/prepare.py qualification/cre_asc_reset_r205b/qualify_asc_irq_reset.py "$RUNNER_TEMP/qualify-reset.py"
+          sha256sum "$RUNNER_TEMP/qualify-reset.py" > "$out/observer.sha256"
+          set +e
+          python3 "$RUNNER_TEMP/qualify-reset.py" "$bin" "$out/receipt.json" "$rev"
+          rc=$?
+          set -e
+          if [ '${{ matrix.profile }}' = candidate ]; then
+            test "$rc" = 0
+            python3 qualification/cre_asc_reset_r206c/validate.py "$out/receipt.json" candidate "$rev"
+            python3 qualification/cre_peripheral_r203/native.py "$bin" "$out/inherited.json" asc-onfi "$rev"
+          else
+            test "$rc" = 2
+            python3 qualification/cre_asc_reset_r206c/validate.py "$out/receipt.json" baseline "$rev"
+            python3 - "$out/receipt.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]));t=r['tcg']
+          if not (t.get('firstBootGuestCP0Witness') and t.get('resetEvent') and t.get('stage')=='observe_reset_cpu' and int(t['afterResetCpu']['pc'],16)&0xffffffff != 0xbfc00000):
+              raise SystemExit('baseline causal negative not confirmed')
+          print('EXPECTED_BASELINE_RESET_PC_NEGATIVE')
+          PY
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: asc-r206c-${{ matrix.profile }}
+          path: ${{ runner.temp }}/receipt/
+          retention-days: 7
+          if-no-files-found: warn
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/qemu" "$RUNNER_TEMP/receipt"
