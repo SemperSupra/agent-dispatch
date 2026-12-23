@@ -1,0 +1,104 @@
+name: CRE synthetic ASC ONFI EIP97 peripheral lifecycle
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-peripheral-r203.yml'
+      - 'qualification/cre_peripheral_r203/**'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic qualification/cre_peripheral_r203/test_asc_control.c -o "$RUNNER_TEMP/asc-control"
+          "$RUNNER_TEMP/asc-control"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic qualification/cre_onfi_lab/test_onfi.c -o "$RUNNER_TEMP/onfi-core"
+          "$RUNNER_TEMP/onfi-core"
+          python3 -m py_compile qualification/cre_peripheral_r203/{compose,native}.py
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [asc-onfi, eip97-baseline, eip97-candidate]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Compose exact public synthetic reference devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/peripheral-qemu"
+          mkdir "$src" "$RUNNER_TEMP/peripheral-receipt"
+          git -C "$src" init -q
+          git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
+          if [ '${{ matrix.profile }}' = asc-onfi ]; then
+            cp qualification/cre_asc_lab/asc_tx.h "$src/hw/mips/cre_asc_tx.h"
+            cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
+            cp qualification/cre_onfi_lab/onfi_discovery.h "$src/hw/mips/cre_onfi_discovery.h"
+            cp qualification/cre_onfi_lab/onfi_lab.inc "$src/hw/mips/cre_onfi_lab.inc"
+            cp qualification/cre_peripheral_r203/asc_control.h "$src/hw/mips/asc_control.h"
+            python3 qualification/cre_peripheral_r203/compose.py asc "$src/hw/mips/cre_asc_lab.inc"
+            printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          else
+            # Reuse the already public source-offset lab, NOT an expired artifact.
+            # This experiment qualifies synthetic reset behavior, not fresh vendor source provenance.
+            pin=af6540b87d53e187aa421172b5b901e533b4fa2a
+            git fetch --depth=1 https://github.com/SemperSupra/agent-dispatch.git "$pin"
+            mkdir -p qualification/cre_fritz_eip97_lab
+            for f in eip97_core.h eip97_lab.inc qualify.py test_eip97_core.c; do
+              git show "$pin:qualification/cre_fritz_eip97_lab/$f" > "qualification/cre_fritz_eip97_lab/$f"
+            done
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/eip97_core.h)" = b77a83edf13070133ce518434c43cc26d863a73a
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/eip97_lab.inc)" = af89c55f907f04fd590bcc4fc0511f45d560cd1c
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/qualify.py)" = 1e792cad58ae7b67d796a9dd248767e352bf6b16
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/test_eip97_core.c)" = 5ea5410d1de927d74f4d648a5f285244586d2d3b
+            cc -std=c11 -Wall -Wextra -Werror -pedantic qualification/cre_fritz_eip97_lab/test_eip97_core.c -o "$RUNNER_TEMP/eip-core"
+            "$RUNNER_TEMP/eip-core"
+            cp qualification/cre_fritz_eip97_lab/{eip97_core.h,eip97_lab.inc} "$src/hw/mips/"
+            if [ '${{ matrix.profile }}' = eip97-candidate ]; then
+              python3 qualification/cre_peripheral_r203/compose.py eip "$src/hw/mips/eip97_lab.inc"
+            fi
+            printf '\n#include "eip97_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          fi
+          mkdir "$src/build"
+          cd "$src/build"
+          ../configure --target-list=mips-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc
+          ninja -j 3 qemu-system-mips
+          ./qemu-system-mips --version
+      - name: Exercise actual QMP QTest and MIPS guest witnesses
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/peripheral-qemu/build/qemu-system-mips"
+          out="$RUNNER_TEMP/peripheral-receipt"
+          if [ '${{ matrix.profile }}' = asc-onfi ]; then
+            python3 qualification/cre_onfi_lab/qualify.py "$bin" "$out/onfi.json" "$(git rev-parse HEAD)"
+            python3 qualification/cre_onfi_lab/reset_lifecycle.py "$bin" "$out/onfi-reset.json" "$(git rev-parse HEAD)" candidate
+          fi
+          python3 qualification/cre_peripheral_r203/native.py "$bin" "$out/receipt.json" '${{ matrix.profile }}' "$(git rev-parse HEAD)"
+      - name: Retain bounded evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-peripheral-${{ matrix.profile }}
+          path: ${{ runner.temp }}/peripheral-receipt/*.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Dispose synthetic workcell
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/peripheral-qemu" "$RUNNER_TEMP/peripheral-receipt"
