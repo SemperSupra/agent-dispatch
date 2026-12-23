@@ -1,0 +1,41 @@
+name: ARM generic read-only NOR serial parallel DOE R34
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-nor-reference-doe.yml'
+      - 'qualification/arm_nor_doe/**'
+permissions:
+  contents: read
+jobs:
+  reference-doe:
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public build and QEMU dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-arm-linux-gnueabihf libc6-dev-armhf-cross bison flex libssl-dev libelf-dev bc cpio make
+      - name: Build and verify the frozen read-only reference
+        timeout-minutes: 23
+        shell: bash
+        run: bash qualification/arm_nor_reference/run.sh "$RUNNER_TEMP/nor-doe"
+      - name: Execute prespecified paired blocks on this allocation
+        timeout-minutes: 8
+        shell: bash
+        run: python3 qualification/arm_nor_doe/doe.py "$RUNNER_TEMP/nor-doe" "${{ matrix.slot }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: arm-nor-doe-slot-${{ matrix.slot }}
+          path: |
+            ${{ runner.temp }}/nor-doe/*.log
+            ${{ runner.temp }}/nor-doe/doe/**
+          if-no-files-found: warn
+          retention-days: 7
