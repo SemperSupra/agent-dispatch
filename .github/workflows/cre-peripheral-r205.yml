@@ -1,0 +1,128 @@
+name: CRE synthetic ASC IRQ ONFI read data EIP97 descriptor native
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-peripheral-r205.yml'
+      - 'qualification/cre_peripheral_r205/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [asc-irq, onfi-data, eip97-desc]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Compose pinned synthetic producer and portable controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/peripheral-qemu"
+          q=qualification/cre_peripheral_r205
+          mkdir "$src" "$RUNNER_TEMP/peripheral-receipt"
+          git -C "$src" init -q
+          git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
+          if [ '${{ matrix.profile }}' != eip97-desc ]; then
+            cp qualification/cre_asc_lab/asc_tx.h "$src/hw/mips/cre_asc_tx.h"
+            cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
+            cp qualification/cre_onfi_lab/onfi_discovery.h "$src/hw/mips/cre_onfi_discovery.h"
+            cp qualification/cre_onfi_lab/onfi_lab.inc "$src/hw/mips/"
+            mv "$src/hw/mips/onfi_lab.inc" "$src/hw/mips/cre_onfi_lab.inc"
+            cp qualification/cre_peripheral_r203/asc_control.h "$src/hw/mips/"
+            python3 qualification/cre_peripheral_r203/compose.py asc "$src/hw/mips/cre_asc_lab.inc"
+            if [ '${{ matrix.profile }}' = asc-irq ]; then
+              python3 "$q/compose_asc_irq.py" "$src/hw/mips/cre_asc_lab.inc"
+              python3 "$q/test_asc_irq_guest.py" | tee "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+              python3 -O "$q/test_asc_irq_guest.py" >> "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+            else
+              python3 "$q/compose_onfi_data.py" "$src/hw/mips/cre_onfi_discovery.h"
+              cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I "$src/hw/mips" "$q/test_data.c" -o "$RUNNER_TEMP/test-data"
+              "$RUNNER_TEMP/test-data" | tee "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+              mkdir "$RUNNER_TEMP/mutant"
+              cp "$src/hw/mips/cre_onfi_discovery.h" "$RUNNER_TEMP/mutant/"
+              sed -i 's/row \* 37u/row * 38u/' "$RUNNER_TEMP/mutant/cre_onfi_discovery.h"
+              cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I "$RUNNER_TEMP/mutant" "$q/test_data.c" -o "$RUNNER_TEMP/mutant-test"
+              set +e
+              "$RUNNER_TEMP/mutant-test" >> "$RUNNER_TEMP/peripheral-receipt/portable.txt" 2>&1
+              rc=$?
+              set -e
+              test "$rc" = 2
+              echo MUTANT_REFUSED >> "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+            fi
+            printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          else
+            pin=af6540b87d53e187aa421172b5b901e533b4fa2a
+            git fetch --depth=1 https://github.com/SemperSupra/agent-dispatch.git "$pin"
+            mkdir -p qualification/cre_fritz_eip97_lab
+            for f in eip97_core.h eip97_lab.inc qualify.py test_eip97_core.c; do
+              git show "$pin:qualification/cre_fritz_eip97_lab/$f" > "qualification/cre_fritz_eip97_lab/$f"
+            done
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/eip97_core.h)" = b77a83edf13070133ce518434c43cc26d863a73a
+            test "$(git hash-object qualification/cre_fritz_eip97_lab/eip97_lab.inc)" = af89c55f907f04fd590bcc4fc0511f45d560cd1c
+            cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic "$q/test_desc.c" -o "$RUNNER_TEMP/test-desc"
+            "$RUNNER_TEMP/test-desc" | tee "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+            mkdir "$RUNNER_TEMP/mutant"
+            cp "$q/"{desc.h,test_desc.c} "$RUNNER_TEMP/mutant/"
+            sed -i 's/n<=(src<=dst ? dst-src : src-dst)/true/' "$RUNNER_TEMP/mutant/desc.h"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic "$RUNNER_TEMP/mutant/test_desc.c" -o "$RUNNER_TEMP/mutant-test"
+            set +e
+            "$RUNNER_TEMP/mutant-test" >> "$RUNNER_TEMP/peripheral-receipt/portable.txt" 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 2
+            echo MUTANT_REFUSED >> "$RUNNER_TEMP/peripheral-receipt/portable.txt"
+            cp qualification/cre_fritz_eip97_lab/{eip97_core.h,eip97_lab.inc} "$src/hw/mips/"
+            cp "$q/desc.h" "$src/hw/mips/"
+            python3 qualification/cre_peripheral_r203/compose.py eip "$src/hw/mips/eip97_lab.inc"
+            python3 "$q/compose_desc.py" "$src/hw/mips/eip97_lab.inc"
+            printf '\n#include "eip97_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          fi
+          mkdir "$src/build"
+          cd "$src/build"
+          ../configure --target-list=mips-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc
+          ninja -j 3 qemu-system-mips
+          ./qemu-system-mips --version
+      - name: Actual guest witnesses and inherited native regression
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/peripheral-qemu/build/qemu-system-mips"
+          out="$RUNNER_TEMP/peripheral-receipt"
+          q=qualification/cre_peripheral_r205
+          rev=$(git rev-parse HEAD)
+          case '${{ matrix.profile }}' in
+            asc-irq)
+              python3 "$q/qualify_asc_irq.py" "$bin" "$out/receipt.json" "$rev"
+              python3 qualification/cre_peripheral_r203/native.py "$bin" "$out/inherited.json" asc-onfi "$rev"
+              ;;
+            onfi-data)
+              python3 "$q/native_data.py" "$bin" "$out/receipt.json" "$rev" qualification/cre_asc_lab/qualify.py
+              python3 qualification/cre_onfi_lab/qualify.py "$bin" "$out/onfi.json" "$rev"
+              python3 qualification/cre_peripheral_r203/native.py "$bin" "$out/inherited.json" asc-onfi "$rev"
+              ;;
+            eip97-desc)
+              python3 "$q/native_desc.py" "$bin" "$out/receipt.json" "$rev"
+              python3 qualification/cre_peripheral_r203/native.py "$bin" "$out/inherited.json" eip97-candidate "$rev"
+              ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cre-r205-${{ matrix.profile }}
+          path: ${{ runner.temp }}/peripheral-receipt/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Dispose synthetic workcell
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/peripheral-qemu" "$RUNNER_TEMP/peripheral-receipt"
