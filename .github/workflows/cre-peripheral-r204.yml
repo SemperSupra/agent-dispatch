@@ -1,0 +1,42 @@
+name: CRE peripheral primitive mutation and boundary qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-peripheral-r204.yml'
+      - 'qualification/cre_peripheral_r204/**'
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [asc, onfi, eip97]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify exact public producer inputs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/producer"
+          cp qualification/cre_peripheral_r203/asc_control.h "$RUNNER_TEMP/producer/"
+          cp qualification/cre_onfi_lab/onfi_discovery.h "$RUNNER_TEMP/producer/"
+          pin=af6540b87d53e187aa421172b5b901e533b4fa2a
+          git fetch --depth=1 https://github.com/SemperSupra/agent-dispatch.git "$pin"
+          git show "$pin:qualification/cre_fritz_eip97_lab/eip97_core.h" > "$RUNNER_TEMP/producer/eip97_core.h"
+      - name: Run independently enumerated oracle and mutation control
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/receipt"
+          { git rev-parse HEAD; cc --version | head -1; bash qualification/cre_peripheral_r204/run.sh '${{ matrix.profile }}' "$PWD/qualification/cre_peripheral_r204" "$RUNNER_TEMP/producer"; } 2>&1 | tee "$RUNNER_TEMP/receipt/result.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cre-primitive-${{ matrix.profile }}
+          path: ${{ runner.temp }}/receipt/
+          retention-days: 7
+          if-no-files-found: warn
