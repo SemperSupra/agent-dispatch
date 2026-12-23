@@ -1,0 +1,27 @@
+name: Public Go toolchain archive bootstrap
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/go-toolchain-archive-bootstrap.yml'
+permissions:
+  contents: read
+jobs:
+  verify-public-archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and verify official public archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/go-archive"
+          cd "$RUNNER_TEMP/go-archive"
+          curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 --output go1.23.2.linux-amd64.tar.gz https://go.dev/dl/go1.23.2.linux-amd64.tar.gz
+          printf '%s  %s\n' 542d3c1705f1c6a1c5a80d5dc62e2e45171af291e755d591c5e6531ef63b454e go1.23.2.linux-amd64.tar.gz | sha256sum --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: official-go1232-linux-amd64-archive
+          path: ${{ runner.temp }}/go-archive/go1.23.2.linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
