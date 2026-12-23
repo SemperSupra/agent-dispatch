@@ -1,4 +1,4 @@
-name: ARM generic read-only NOR discovery
+name: ARM generic read-only NOR discovery R33 replication
 on:
   pull_request:
     paths:
@@ -28,4 +28,28 @@ jobs:
           name: arm-nor-reference-discovery
           path: ${{ runner.temp }}/nor-reference/*.log
           if-no-files-found: warn
+          retention-days: 7
+      - name: Record reference build provenance separately
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/nor-reference"
+          provenance="$RUNNER_TEMP/nor-reference-provenance"
+          mkdir -p "$provenance"
+          {
+            git -C "$out/linux" rev-parse HEAD
+            cd "$out"
+            sha256sum linux/arch/arm/boot/zImage linux/.config initramfs.cpio.gz
+            arm-linux-gnueabihf-gcc --version
+            qemu-system-arm --version
+            uname -sm
+            nproc
+          } > "$provenance/build-provenance.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success()
+        with:
+          name: arm-nor-reference-build-provenance
+          path: ${{ runner.temp }}/nor-reference-provenance/build-provenance.log
+          if-no-files-found: error
           retention-days: 7
