@@ -1,4 +1,4 @@
-name: CRE native ONFI discovery laboratory
+name: CRE native ONFI discovery and machine-reset laboratory
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -25,6 +25,10 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, candidate]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -48,6 +52,11 @@ jobs:
           cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
           cp qualification/cre_onfi_lab/onfi_discovery.h "$src/hw/mips/cre_onfi_discovery.h"
           cp qualification/cre_onfi_lab/onfi_lab.inc "$src/hw/mips/cre_onfi_lab.inc"
+          if [ "${{ matrix.profile }}" = baseline ]; then
+            git fetch --depth=1 https://github.com/SemperSupra/agent-dispatch.git e4799ca32b30faeea205d7ac655c3efb5240ebe5
+            git show e4799ca32b30faeea205d7ac655c3efb5240ebe5:qualification/cre_onfi_lab/onfi_lab.inc > "$src/hw/mips/cre_onfi_lab.inc"
+            test "$(git hash-object "$src/hw/mips/cre_onfi_lab.inc")" = 1456b338816a2e16abfb6cd1b3ee6545237e4124
+          fi
           python3 - "$src/hw/mips/cre_asc_lab.inc" <<'PY'
           from pathlib import Path
           import sys
@@ -69,12 +78,16 @@ jobs:
         run: |
           set -euo pipefail
           python3 qualification/cre_onfi_lab/qualify.py "$RUNNER_TEMP/onfi-qemu/build/qemu-system-mips" "$RUNNER_TEMP/onfi-receipt/receipt.json" "$(git rev-parse HEAD)"
+      - name: Observe machine-reset lifecycle with QMP and QTest
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_onfi_lab/reset_lifecycle.py "$RUNNER_TEMP/onfi-qemu/build/qemu-system-mips" "$RUNNER_TEMP/onfi-receipt/reset.json" "$(git rev-parse HEAD)" '${{ matrix.profile }}'
       - name: Retain only bounded receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cre-onfi-native
-          path: ${{ runner.temp }}/onfi-receipt/receipt.json
+          name: cre-onfi-native-${{ matrix.profile }}
+          path: ${{ runner.temp }}/onfi-receipt/*.json
           if-no-files-found: warn
           retention-days: 7
       - name: Clean native experiment
