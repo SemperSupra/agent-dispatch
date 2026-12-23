@@ -1,0 +1,43 @@
+name: ARM generic NOR receipt and build reproducibility R36
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-nor-reference-receipts.yml'
+      - 'qualification/arm_nor_receipts/**'
+permissions:
+  contents: read
+jobs:
+  receipt-reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [0, 1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic receipt validator controls
+        run: python3 qualification/arm_nor_receipts/selftest.py
+      - name: Install public build and QEMU dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-arm-linux-gnueabihf libc6-dev-armhf-cross bison flex libssl-dev libelf-dev bc cpio make
+      - name: Build with fixed metadata and verify read-only reference
+        timeout-minutes: 23
+        shell: bash
+        run: bash qualification/arm_nor_receipts/build.sh "$RUNNER_TEMP/nor-receipts"
+      - name: Qualify two instrumented launch modes
+        timeout-minutes: 5
+        shell: bash
+        run: python3 qualification/arm_nor_receipts/receipts.py "$RUNNER_TEMP/nor-receipts" "${{ matrix.slot }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: arm-nor-receipts-slot-${{ matrix.slot }}
+          path: |
+            ${{ runner.temp }}/nor-receipts/*.log
+            ${{ runner.temp }}/nor-receipts/receipts/**
+          if-no-files-found: warn
+          retention-days: 7
