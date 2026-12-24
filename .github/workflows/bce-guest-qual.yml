@@ -26,7 +26,10 @@ jobs:
   guest-qualification:
     if: github.repository == 'SemperSupra/agent-dispatch' && github.event.repository.private == false && github.run_attempt == '1' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 50
+    concurrency:
+      group: ${{ inputs.mode == 'guest' && 'agent-dispatch-heavyweight-rdte' || format('bce-preflight-{0}', github.run_id) }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -71,6 +74,10 @@ jobs:
           python3 -IB test_guest_client.py
           python3 -IB test_guest_provision.py
           if [[ "${QUAL_MODE}" == "guest" ]]; then
+            if [[ "${QUAL_DEADLINE_S}" != "3000" ]]; then
+              echo "Guest deadline must be exactly 3000 seconds" >&2
+              exit 2
+            fi
             sudo apt-get update -qq
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
             python3 -IB ../truenas_outer_qemu_profile.py --profile stock --check-admission
