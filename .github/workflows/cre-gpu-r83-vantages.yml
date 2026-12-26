@@ -1,0 +1,42 @@
+name: CRE GPU R83 firmware vantage contracts
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cre-gpu-r83-vantages.yml'
+      - 'qualification/cre_gpu_r83_vantages/**'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [falcon, pmu]
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize exact public source fragments
+        run: |
+          set -euo pipefail
+          python3 -B qualification/cre_gpu_r83_vantages/materialize.py "$LANE" "$RUNNER_TEMP/r83-input"
+          mkdir -p "$RUNNER_TEMP/r83-evidence"
+          sha256sum "$RUNNER_TEMP/r83-input/original.inc" > "$RUNNER_TEMP/r83-evidence/fragment-sha256.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/r83-evidence/executing-source.txt"
+          if test "$LANE" = falcon; then cp "$RUNNER_TEMP/r83-input/donor-gap.json" "$RUNNER_TEMP/r83-evidence/"; fi
+      - name: Execute host contract qualification
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/r83-input" "qualification/cre_gpu_r83_vantages/${LANE}_test.c" -o "$RUNNER_TEMP/r83-test"
+          "$RUNNER_TEMP/r83-test" | tee "$RUNNER_TEMP/r83-evidence/result.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cre-gpu-r83-${{ matrix.lane }}
+          path: ${{ runner.temp }}/r83-evidence/
+          retention-days: 7
+          if-no-files-found: warn
