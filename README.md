@@ -127,3 +127,33 @@ Detailed run history and operational notes are intentionally not maintained in t
 ## Scope
 
 This repository is intentionally not a multi-agent platform. Do not add a scheduler, database, queue, routing engine, backend registry, automatic retries, cost optimizer, or broad provider abstraction until experiments demonstrate a concrete need.
+
+## Cedar browser smoke
+
+The [fixed profile](requests/gha/cedar-browser-smoke-v1.json) runs the
+[public Cedar counter check](https://github.com/SemperSupra/cedar/tree/6a61f2dbbe95cc5e5378846c65a04db1054c9af4/browser-smoke)
+through the typed public CPU workflow on Ubuntu 24.04 x64. It requires an
+approved first-attempt assignment, Node 22+ and installed Google Chrome.
+The legacy request path is disabled for this profile.
+
+To inspect the fixed plan without launching a browser, run
+`python3 -IB tests/test_gha_assignment_execution.py AssignmentExecutionTests.test_cedar_requires_first_typed_attempt`.
+
+<details>
+<summary>Execution and evidence</summary>
+
+The [runner](scripts/cedar_browser_profile.py) fetches only three pinned
+files and checks their digests before running any code. It uses a temporary
+home and a five-minute deadline. Three logic controls precede ten fresh
+browser profiles with a 20-second limit per launch. No package installation
+or caller-selected URL, command or browser flag is supported.
+
+Review the original typed receipt against the native run and source using
+the [assignment verifier](scripts/verify_gha_assignment_receipt.py).
+Check versions, counts, fixture digest and retirement. Stop on missing
+dependencies, changed input, timeout, failed cleanup or unclear evidence.
+Do not rerun an attempted assignment. Offline tests for the runner and
+verifier are in `tests/test_cedar_browser_profile.py` and
+`tests/test_verify_cedar_receipt.py`.
+
+</details>
