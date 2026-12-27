@@ -23,6 +23,7 @@ FIELDS = {
     "data_class", "max_attempts", "max_cost_usd",
 }
 PROFILES = {
+    profile.CEDAR_PROFILE: profile.CEDAR_PATH,
     profile.STUDIO_PROFILE: profile.STUDIO_PATH,
     "cpu-x64-arithmetic-v1": "requests/gha/cpu-x64-arithmetic-v1.json",
     "browserparity-chromium-fixture-v1": "requests/gha/browserparity-chromium-fixture-v1.json",
