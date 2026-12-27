@@ -30,6 +30,9 @@ RECEIPT_FIELDS = {
     "workload",
 }
 RESULT_FIELDS = {
+    request.CEDAR_PROFILE: {"classification", "oracle_verified", "fixture_retired",
+                            "node_version", "chrome_version", "fixture_sha256",
+                            "controls", "trials", "elapsed_ms"},
     request.STUDIO_PROFILE: {"classification", "oracle_verified", "source_sha256",
                              "node_version", "exit_code", "counts"},
     toolbelt.PROFILE: {
@@ -222,6 +225,21 @@ def evaluate(
         raise VerdictError("WORKLOAD_RESULT_FIELDS_UNTRUSTED")
     if result["classification"] != "PASS" or result["oracle_verified"] is not True:
         raise VerdictError("WORKLOAD_ORACLE_NOT_VERIFIED")
+    if p["workload"] == request.CEDAR_PROFILE:
+        # Keep the fixture pin and expected controls independent of the worker.
+        node = result["node_version"]
+        chrome = result["chrome_version"]
+        if (workload_evidence is not None or trusted_runner != "ubuntu-24.04"
+                or result["fixture_sha256"] != "29a38df816a1ec53e1cb9bafe57cb254f03c7507979b5550fee00f8c09457d34"
+                or result["fixture_retired"] is not True
+                or type(result["controls"]) is not int or result["controls"] != 3
+                or type(result["trials"]) is not int or result["trials"] != 10
+                or type(result["elapsed_ms"]) is not int or not 0 <= result["elapsed_ms"] <= 300000
+                or not isinstance(node, str) or not re.fullmatch(r"v[1-9][0-9]{1,2}[.][0-9]+[.][0-9]+", node)
+                or int(node[1:].split(".", 1)[0]) < 22
+                or not isinstance(chrome, str)
+                or not re.fullmatch(r"Google Chrome [1-9][0-9]*[.][0-9]+[.][0-9]+[.][0-9]+", chrome)):
+            raise VerdictError("CEDAR_ORACLE_MISMATCH")
     if p["workload"] == request.STUDIO_PROFILE:
         # 3 labels x 3 sizes x two binary factors. Every label/size has one
         # exact match, one benign reorder, and two conflicting rows.
