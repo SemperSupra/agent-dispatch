@@ -29,7 +29,10 @@ WORKLOADS = {"arithmetic-oracle", "sealed-contract-native", "microsoft-devproxy-
 STUDIO_PROFILE = "studio-replay-v1"
 STUDIO_PATH = "requests/gha/studio-replay-v1.json"
 STUDIO_DIGEST = "8bedd13cb334cfa87ee95b45316bc391042ad06d0c3b5e90f02ed349ea2aebe1"
-WORKLOADS.update((STUDIO_PROFILE, TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE, "browserparity-chromium-fixture"))
+CEDAR_PROFILE = "cedar-browser-smoke-v1"
+CEDAR_PATH = "requests/gha/cedar-browser-smoke-v1.json"
+CEDAR_DIGEST = "7205655bcd8794da58a9135813cf6bc01ccce40093ad4f64b7ef9be1d8a210bb"
+WORKLOADS.update((CEDAR_PROFILE, STUDIO_PROFILE, TOOLBELT_PROFILE, FOUNDRY_DIRECTORY_PROFILE, "browserparity-chromium-fixture"))
 FIELDS = {"schema", "assignment_id", "runner", "workload", "timeout_seconds",
           "data_class", "max_attempts", "max_cost_usd"}
 MAX_BYTES = 4096
@@ -74,7 +77,11 @@ def read_request(name: str) -> tuple[dict, str]:
     ):
         raise Denied("TOOLBELT_FIXED_PROFILE_REQUIRED" if fixed_profile == TOOLBELT_PROFILE
                      else "FOUNDRY_DIRECTORY_FIXED_PROFILE_REQUIRED")
-    if obj["workload"] == "mail-qwen-real-cpu":
+    if name == CEDAR_PATH or fixed_profile == CEDAR_PROFILE:
+        if (name != CEDAR_PATH or fixed_profile != CEDAR_PROFILE or
+                hashlib.sha256(raw).hexdigest() != CEDAR_DIGEST):
+            raise Denied("CEDAR_FIXED_PROFILE_REQUIRED")
+    elif obj["workload"] == "mail-qwen-real-cpu":
         if (name != "requests/gha/mail-qwen-real-cpu-v1.json" or
                 obj["assignment_id"] != "mail-qwen-real-cpu-v1" or
                 obj["runner"] != "ubuntu-24.04" or
@@ -119,6 +126,9 @@ def plan(name: str) -> dict:
 
 
 def _execute(workload: str, timeout: int) -> dict:
+    if workload == CEDAR_PROFILE:
+        from cedar_browser_profile import execute
+        return execute(ROOT, timeout)
     if workload == STUDIO_PROFILE:
         from studio_replay_profile import execute
         return execute(ROOT, timeout)
@@ -840,6 +850,11 @@ def run(name: str, expected_digest: str, *, typed_assignment=False) -> dict:
         runner_arch in (("X64",) if machine == "x86_64" else ("ARM64",))
     )
     run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if p["workload"] == CEDAR_PROFILE:
+        if typed_assignment is not True:
+            raise Denied("CEDAR_REQUIRES_TYPED_ASSIGNMENT")
+        if run_attempt != "1":
+            raise Denied("CEDAR_FIRST_NATIVE_ATTEMPT_REQUIRED")
     if p["workload"] == STUDIO_PROFILE:
         if not typed_assignment:
             raise Denied("STUDIO_REQUIRES_TYPED_ASSIGNMENT")
@@ -880,6 +895,8 @@ def main() -> int:
     opts = parser.parse_args()
     try:
         p = plan(opts.request)
+        if p["workload"] == CEDAR_PROFILE:
+            raise Denied("CEDAR_REQUIRES_TYPED_ASSIGNMENT")
         if p["workload"] == STUDIO_PROFILE:
             raise Denied("STUDIO_REQUIRES_TYPED_ASSIGNMENT")
         if p["workload"] == "browserparity-chromium-fixture":

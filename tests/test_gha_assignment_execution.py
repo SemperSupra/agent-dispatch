@@ -175,6 +175,13 @@ def built(profile_id="cpu-x64-arithmetic-v1"):
         }
     elif profile_id == "cpu-x64-arithmetic-v1":
         fixed_result = profile._execute("arithmetic-oracle", 30)
+    elif profile_id == profile.CEDAR_PROFILE:
+        fixed_result = {
+            "classification": "PASS", "oracle_verified": True, "fixture_retired": True,
+            "fixture_sha256": "29a38df816a1ec53e1cb9bafe57cb254f03c7507979b5550fee00f8c09457d34",
+            "node_version": "v22.23.5", "chrome_version": "Google Chrome 158.0.8127.88",
+            "controls": 3, "trials": 10, "elapsed_ms": 15128,
+        }
     elif profile_id == profile.STUDIO_PROFILE:
         # Synthetic v2 contract only. test_studio_replay exercises the real Node fixture.
         fixed_result = {
@@ -224,6 +231,7 @@ class AssignmentExecutionTests(unittest.TestCase):
     def test_typed_plan_cli_exports_only_the_admitted_profile_path(self):
         swi_profile = "mail-temporal-swipl-r2"
         cases = (
+            (profile.CEDAR_PROFILE, profile.CEDAR_PATH, 0),
             (swi_profile, "requests/gha/mail-temporal-swipl-r2.json", 0),
             ("cpu-x64-arithmetic-v1", "requests/gha/cpu-x64-arithmetic-v1.json", 0),
             (swi_profile, None, 2),
@@ -247,6 +255,35 @@ class AssignmentExecutionTests(unittest.TestCase):
                 else:
                     fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(fields.get("request_path"), request_path)
+
+    def test_cedar_requires_first_typed_attempt(self):
+        plan = profile.plan(profile.CEDAR_PATH)
+        self.assertEqual((plan["runner"], plan["timeout_seconds"]), ("ubuntu-24.04", 300))
+        with patch.object(profile, "_execute") as launch:
+            with self.assertRaisesRegex(profile.Denied, "CEDAR_REQUIRES_TYPED_ASSIGNMENT"):
+                profile.run(profile.CEDAR_PATH, profile.CEDAR_DIGEST)
+            for attempt in ("", "2"):
+                with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": attempt}):
+                    with self.assertRaisesRegex(profile.Denied, "CEDAR_FIRST_NATIVE_ATTEMPT_REQUIRED"):
+                        profile.run(profile.CEDAR_PATH, profile.CEDAR_DIGEST, typed_assignment=True)
+            launch.assert_not_called()
+        result = subprocess.run(
+            [sys.executable, "-IB", profile.__file__, "--action", "plan", "--request", profile.CEDAR_PATH],
+            capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+
+    def test_cedar_only_at_reviewed_path_and_digest(self):
+        raw = (ROOT / profile.CEDAR_PATH).read_bytes()
+        with tempfile.TemporaryDirectory() as td:
+            requests = Path(td) / "requests" / "gha"
+            requests.mkdir(parents=True)
+            with patch.object(profile, "ROOT", Path(td)), patch.object(profile, "REQUEST_DIR", requests):
+                for name, data in (("requests/gha/other.json", raw),
+                                   (profile.CEDAR_PATH, raw.replace(b"300", b"240")),
+                                   (profile.CEDAR_PATH, raw + b" ")):
+                    (Path(td) / name).write_bytes(data)
+                    with self.assertRaisesRegex(profile.Denied, "CEDAR_FIXED_PROFILE_REQUIRED"):
+                        profile.plan(name)
 
     def test_native_two_shapes_have_independent_v2_oracle(self):
         # BrowserParity has a separate protected executor and paired-evidence oracle.
