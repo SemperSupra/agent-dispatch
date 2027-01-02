@@ -1,0 +1,270 @@
+name: ARM64 AOSS unavailable firmware descriptor R10
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-aoss-mailbox-diagnostic-r10.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Acquire exact public reference and board input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15435934552/zip" -o hybrid.zip
+          echo 'dbfa969f28b5e9df691c36ef6087fd32fe5718e69fc51a56d9f08c934586fc87  hybrid.zip' | sha256sum -c
+          unzip -q hybrid.zip eureka-gic-timer-uart.dtb -d board
+          echo '4d30a4abdc2350b8fba38d32436078a34331e64bf425a5d53bc745580f834448  board/eureka-gic-timer-uart.dtb' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev device-tree-compiler
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/qemu-source.txt
+          cp qemu/COPYING out/
+      - name: Reuse exact SPMI patch and add bounded unavailable AOSS descriptor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15447727247/zip" -o spmi.zip
+          echo '368071bc825611dab77321d68764880c24cbd1a59b09219a00d65f8c8165601a  spmi.zip' | sha256sum -c
+          unzip -p spmi.zip gic-affinity-pdc-spmi.patch > out/prior-spmi.patch
+          git -C qemu apply --check ../out/prior-spmi.patch
+          git -C qemu apply ../out/prior-spmi.patch
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef/drivers/soc/qcom/qcom_aoss.c -o out/aoss-source.c
+          test "$(git hash-object out/aoss-source.c)" = 674ce5113a25f54887fb63a44bfb537d71e14dd2
+          cat > out/aoss-model.inc <<'EOF'
+          /* Synthetic unavailable-firmware descriptor. No remote AOP service,
+           * acknowledgement, secure identity, clock/power or mailbox command success. */
+          typedef struct RDTEAOSSState {
+              MemoryRegion mmio;
+              unsigned profile;
+          } RDTEAOSSState;
+          static MemTxResult rdte_aoss_read(void *opaque, hwaddr off, uint64_t *val,
+                                            unsigned size, MemTxAttrs attrs)
+          {
+              RDTEAOSSState *s = opaque;
+              *val = 0;
+              switch (off) {
+              case 0:
+                  *val = s->profile ? 0x4d41494c : 0;
+                  return MEMTX_OK;
+              case 4:
+                  *val = s->profile == 1 ? 2 : (s->profile == 2 ? 1 : 0);
+                  return MEMTX_OK;
+              case 0x34:
+              case 0x38:
+                  /* Size zero is a deliberate no-service response, never ready. */
+                  return MEMTX_OK;
+              default:
+                  qemu_log_mask(LOG_UNIMP, "rdte-aoss: unsupported read at 0x%" HWADDR_PRIx "\n", off);
+                  return MEMTX_ERROR;
+              }
+          }
+          static MemTxResult rdte_aoss_write(void *opaque, hwaddr off, uint64_t val,
+                                             unsigned size, MemTxAttrs attrs)
+          {
+              qemu_log_mask(LOG_UNIMP, "rdte-aoss: unavailable service write at 0x%" HWADDR_PRIx "\n", off);
+              return MEMTX_ERROR;
+          }
+          static const MemoryRegionOps rdte_aoss_ops = {
+              .read_with_attrs = rdte_aoss_read,
+              .write_with_attrs = rdte_aoss_write,
+              .endianness = DEVICE_LITTLE_ENDIAN,
+              .valid = { .min_access_size = 4, .max_access_size = 4 },
+              .impl = { .min_access_size = 4, .max_access_size = 4 },
+          };
+          static void rdte_create_aoss(VirtMachineState *vms, MemoryRegion *sysmem)
+          {
+              const char *profile = g_getenv("RDTE_EUREKA_AOSS");
+              RDTEAOSSState *s;
+              if (!profile || !*profile) {
+                  return;
+              }
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_SPMI"), "1") != 0) {
+                  error_report("RDTE AOSS requires relocated platform bus in SPMI profile");
+                  exit(EXIT_FAILURE);
+              }
+              s = g_new0(RDTEAOSSState, 1);
+              if (!strcmp(profile, "offline")) {
+                  s->profile = 0;
+              } else if (!strcmp(profile, "wrong-version")) {
+                  s->profile = 1;
+              } else if (!strcmp(profile, "zero-size")) {
+                  s->profile = 2;
+              } else {
+                  error_report("Unknown RDTE AOSS diagnostic profile");
+                  exit(EXIT_FAILURE);
+              }
+              memory_region_init_io(&s->mmio, OBJECT(vms), &rdte_aoss_ops, s,
+                                    "rdte-aoss-unavailable-descriptor", 0x400);
+              memory_region_add_subregion(sysmem, 0x0c300000, &s->mmio);
+          }
+          
+          EOF
+          python3 - <<'PY'
+          import json,subprocess,pathlib
+          dtb='board/eureka.dtb'
+          reg=[int(x,16) for x in subprocess.check_output(['fdtget','-t','x',dtb,'/soc/power-controller@c300000','reg'],text=True).split()]
+          assert reg==[0xc300000,0x400],reg
+          source=pathlib.Path('out/aoss-source.c').read_text()
+          for value in ('QMP_DESC_MAGIC','QMP_DESC_VERSION','QMP_DESC_MCORE_MBOX_SIZE','QMP_DESC_MCORE_MBOX_OFFSET','QMP magic doesn'):
+              assert value in source
+          p=pathlib.Path('qemu/hw/arm/virt.c');s=p.read_text()
+          anchor='static void create_gic(VirtMachineState *vms, MemoryRegion *mem)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,pathlib.Path('out/aoss-model.inc').read_text()+'\n'+anchor)
+          anchor='        rdte_create_spmi(vms);\n    }'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'\n    rdte_create_aoss(vms, sysmem);')
+          p.write_text(s)
+          pathlib.Path('out/aoss-profile.json').write_text(json.dumps({'reg':reg,'profiles':{'offline':{'magic':0,'version':0,'size':0},'wrong-version':{'magic':0x4d41494c,'version':2,'size':0},'zero-size':{'magic':0x4d41494c,'version':1,'size':0}},'scope':'Synthetic unavailable firmware, not authentic header, link handshake, remote services, power/clock or firmware identity. Unsupported access returns error.'},indent=2)+'\n')
+          PY
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c > out/gic-affinity-pdc-spmi-aoss.patch
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15447449420/zip" -o meta.zip
+          echo '1fa7e6dd2a29cef23e2a99a7e3f32c27542a9338b6ea5e971ed3aafcac43f683  meta.zip' | sha256sum -c
+          mkdir -p meta
+          unzip -q meta.zip kernel -d meta
+          echo '6020d9b5a51e1f08955e254cbaeedc636814949dd0e3805449bebbf33ae6dc2a  meta/kernel' | sha256sum -c
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15454129557/zip" -o diag.zip
+          echo '1dc89eea8076d933578121933d13e26e2b4e4a98ea13c56c717b7315d1fa8722  diag.zip' | sha256sum -c
+          unzip -q diag.zip diagnostic-initramfs.cpio.gz diagnostic-initramfs.sha256 -d meta
+          (cd meta && sed 's@out/@@' diagnostic-initramfs.sha256 | sha256sum -c)
+      - name: Build exact modified public QEMU source
+        run: |
+          set -euo pipefail
+          mkdir -p qemu/build
+          cd qemu/build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system > ../../out/configure.log 2>&1 || { tail -100 ../../out/configure.log; exit 1; }
+          ninja -j"$(nproc)" qemu-system-aarch64 > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          ./qemu-system-aarch64 --version > ../../out/qemu-version.txt
+          sha256sum ./qemu-system-aarch64 > ../../out/qemu-binary.sha256
+          cp ./qemu-system-aarch64 ../../out/qemu-system-aarch64
+          ldd ./qemu-system-aarch64 > ../../out/qemu-binary-dependencies.txt
+          dpkg-query -W > ../../out/build-packages.txt
+      - name: Native read-only AOSS descriptor and failure readbacks
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,socket,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          rows=[]
+          for profile,expected in [('offline',[0,0,0,0]),('wrong-version',[0x4d41494c,2,0,0]),('zero-size',[0x4d41494c,1,0,0])]:
+              env=os.environ.copy();env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_AOSS=profile)
+              qt=pathlib.Path('qt-'+profile+'.sock');qm=pathlib.Path('qm-'+profile+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-serial','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-S','-qtest','unix:'+str(qt)+',server=on,wait=off','-qmp','unix:'+str(qm)+',server=on,wait=off','-action','reboot=reset,shutdown=poweroff','-d','unimp,guest_errors','-D','out/'+profile+'.qtest.trace']
+              events=[];r={'profile':profile,'argv':args,'expected':expected}
+              with (o/(profile+'.qtest.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(300):
+                          if qt.exists() and qm.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as m:
+                          s.settimeout(8);m.settimeout(8);s.connect(str(qt));m.connect(str(qm));f=s.makefile('rwb');g=m.makefile('rwb')
+                          def log(channel,d,v):events.append({'seq':len(events)+1,'channel':channel,'direction':d,'message':v})
+                          def test(req):
+                              log('qtest','send',req);f.write((req+'\n').encode());f.flush()
+                              while True:
+                                  raw=f.readline()
+                                  if not raw:raise EOFError('QTest EOF')
+                                  z=raw.decode().strip();log('qtest','recv',z)
+                                  if z.startswith('IRQ '):continue
+                                  assert z.startswith('OK'),z
+                                  return z.split()
+                          def recv():
+                              raw=g.readline()
+                              if not raw:raise EOFError('QMP EOF')
+                              z=json.loads(raw);log('qmp','recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('qmp','send',v);g.write((json.dumps(v)+'\n').encode());g.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          (o/(profile+'.mtree')).write_text(cmd('human-monitor-command',{'command-line':'info mtree -f'}))
+                          base=0xc300000
+                          def read_descriptor():return [int(test('readl '+hex(base+i))[1],16) for i in (0,4,0x34,0x38)]
+                          r['initial']=read_descriptor();assert r['initial']==expected
+                          for off,val in [(0,0x4d41494c),(4,1),(0x34,64),(0x24,0xffff)]:test('writel '+hex(base+off)+' '+hex(val))
+                          r['after_rejected_writes']=read_descriptor();assert r['after_rejected_writes']==expected
+                          seq=len(events);cmd('system_reset')
+                          while not any(e['seq']>seq and e['channel']=='qmp' and isinstance(e['message'],dict) and e['message'].get('event')=='RESET' for e in events):recv()
+                          assert not cmd('query-status')['running']
+                          r['after_reset']=read_descriptor();assert r['after_reset']==expected
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for path in (qt,qm):path.unlink(missing_ok=True)
+              trace=(o/(profile+'.qtest.trace')).read_text(errors='replace') if (o/(profile+'.qtest.trace')).exists() else ''
+              r['rejected_writes_traced']=trace.count('rdte-aoss: unavailable service write')
+              r['pass']=r.get('exit')==0 and r.get('after_reset')==expected and r['rejected_writes_traced']>=4
+              (o/(profile+'.qtest-qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'aoss-mmio-results.json').write_text(json.dumps(rows,indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - name: Boot exact Meta Image and classify actual unavailable-firmware handling
+        if: always()
+        run: |
+          set -euo pipefail
+          test -x qemu/build/qemu-system-aarch64
+          cp board/eureka-gic-timer-uart.dtb out/eureka-native-gic-timer-uart.dtb
+          fdtput -t x out/eureka-native-gic-timer-uart.dtb /soc/interrupt-controller@17200000 reg 17200000 10000 17260000 100000
+          echo '9640ce41895d69179d703b549aacab89f3f58284f3ee1129451e4d7f79bc43c6  out/eureka-native-gic-timer-uart.dtb' | sha256sum -c
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess,time,re
+          o=pathlib.Path('out');q=str(pathlib.Path('qemu/build/qemu-system-aarch64').resolve())
+          rows=[]
+          for name,profile,expected in [('control',None,None),('offline','offline',"QMP magic doesn't match"),('wrong-version','wrong-version','unsupported QMP version 2'),('zero-size','zero-size','invalid mailbox size'),('offline-repeat','offline',"QMP magic doesn't match")]:
+              env=os.environ.copy();env.pop('RDTE_EUREKA_AOSS',None)
+              env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1')
+              if profile:env['RDTE_EUREKA_AOSS']=profile
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L',str(pathlib.Path('qemu/pc-bios').resolve()),'-serial','file:out/'+name+'.serial','-no-reboot','-kernel','meta/kernel','-initrd','meta/diagnostic-initramfs.cpio.gz','-dtb','out/eureka-native-gic-timer-uart.dtb','-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              start=time.monotonic()
+              with (o/(name+'.stderr')).open('wb') as f:
+                  try:rc=subprocess.run(args,env=env,stdout=f,stderr=f,timeout=35).returncode
+                  except subprocess.TimeoutExpired:rc=124
+              s=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              trace=(o/(name+'.trace')).read_text(errors='replace') if (o/(name+'.trace')).exists() else ''
+              row={'name':name,'profile':profile,'argv':args,'exit':rc,'seconds':round(time.monotonic()-start,3),'serial_bytes':len(s.encode()),'meta_banner':'5.10.252-g9667b2552f4c-dirty' in s,'init_ready':'RDTE_R10_INIT_READY' in s,'panic':'Kernel panic' in s,'qmp_open_stack':'qmp_open+' in s,'expected_rejection':expected,'observed_rejection':bool(expected and expected in s),'unmapped_aoss_read':'Invalid read at addr 0xC300000' in trace,'last_pc':re.findall(r'pc : ([^\n]+)',s)[-1:]}
+              row['pass']=row['meta_banner'] and (row['qmp_open_stack'] and row['unmapped_aoss_read'] if profile is None else row['observed_rejection'] and not row['qmp_open_stack'] and not row['unmapped_aoss_read'])
+              rows.append(row);print(row,flush=True)
+          (o/'aoss-boot-results.json').write_text(json.dumps({'cases':rows,'scope':'Same exact patched Meta Image, unavailable AOSS descriptor rejection only. No AOP firmware handshake or full board/stock readiness.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-aoss-mailbox-diagnostic-r10
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
