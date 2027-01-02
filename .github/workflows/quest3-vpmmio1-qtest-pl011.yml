@@ -1,0 +1,66 @@
+name: Quest 3 VP-MMIO1 QEMU QTest PL011 bounded model
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vpmmio1-qtest-pl011.yml'
+      - 'rdte/quest3/vpmmio1_qtest_pl011.py'
+      - 'rdte/quest3/VP-MMIO1.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-negative-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Syntax and CRE MMIO actuator deny/oracle tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vpmmio1_qtest_pl011.py
+          python3 rdte/quest3/vpmmio1_qtest_pl011.py selftest
+  native-pl011-qtest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public QEMU system emulation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version
+      - name: Exercise paused generic virt PL011 MMIO effect and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/vpmmio1_qtest_pl011.py run --out out/quest3-vpmmio1
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import json
+          p=Path('out/quest3-vpmmio1')
+          d=json.loads((p/'receipt.json').read_text())
+          assert d['schema']=='quest3-vpmmio1-qtest-pl011/v1'
+          assert d['serial_hex']=='5152'
+          assert d['reset_event'] and d['qemu_exit']==0
+          assert len(d['steps'])==12
+          for name,digest in d['raw_sha256'].items():
+              assert hashlib.sha256((p/name).read_bytes()).hexdigest()==digest
+          assert (p/'serial-effect.bin').read_bytes()==b'QR'
+          print('VP-MMIO1 SECOND PROCESS RAW-RECEIPT HASH CHECK:PASS')
+          PY
+      - name: Preserve original QMP/QTest and UART evidence including first failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vpmmio1-qtest-pl011-native
+          path: out/quest3-vpmmio1/
+          retention-days: 7
+          if-no-files-found: warn
