@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Disposable stock TrueNAS 25.10.8 boot/console witness on a standard public runner.
+
+The only guest media is the official verified ISO and a new blank sparse virtual
+disk. No host appliance, private product, public API credential or guest network.
+This intentionally does not install or configure TrueNAS automatically.
+"""
+from pathlib import Path
+import fcntl,hashlib,json,os,shutil,socket,struct,subprocess,tempfile,time,urllib.request,zlib,binascii
+
+ISO_URL="https://download.truenas.com/TrueNAS-SCALE-Goldeye/25.10.8/TrueNAS-SCALE-25.10.8.iso"
+PIN="af5c8cea73d6258429aa0cad4b1a30732bd85db36b1ce9ce14a55be8f419d7bc"
+result_dir=Path(__file__).parent/"results"
+result_dir.mkdir(exist_ok=True)
+report={"schema":"public.stock-truenas25.10.8-boot/v1","release":"25.10.8",
+ "official_iso_sha256":PIN,"private_product_tested":False,
+ "physical_appliance_touched":False,"guest_has_network":False,
+ "used_default_system_changes":False,"screenshots":[],"checks":[],
+ "result":"NOT_RUN","cleanup":"PENDING"}
+def expect(name,passed,detail=None):
+ item={"check":name,"status":"PASS" if passed else "FAIL"}
+ if detail is not None:item["detail"]=detail
+ report["checks"].append(item)
+ if not passed:raise RuntimeError("fixture admission failed: "+name)
+def system(*a,timeout=150):
+ return subprocess.run(list(a),capture_output=True,text=True,check=True,timeout=timeout)
+def make_png(ppm:Path,png:Path):
+ # QEMU screendump P6 PPM -> portable PNG without extra libraries.
+ with ppm.open("rb") as f:
+  magic=f.readline().strip()
+  if magic!=b"P6":raise RuntimeError("QEMU did not write P6 screenshot")
+  def next_noncomment():
+   while True:
+    line=f.readline()
+    if not line:raise RuntimeError("truncated PPM header")
+    if not line.startswith(b"#"):return line.strip()
+  wh=next_noncomment().split()
+  if len(wh)!=2:raise RuntimeError("unexpected PPM dimensions")
+  w,h=map(int,wh);depth=int(next_noncomment())
+  if not (320<=w<=4096 and 200<=h<=2160 and depth==255):
+   raise RuntimeError("unexpected PPM bitmap header")
+  raw=f.read(w*h*3)
+  if len(raw)!=w*h*3:raise RuntimeError("truncated screenshot")
+ def chunk(kind,content):
+  b=kind+content
+  return struct.pack(">I",len(content))+b+struct.pack(">I",binascii.crc32(b)&0xffffffff)
+ scan=b"".join(b"\0"+raw[i*w*3:(i+1)*w*3] for i in range(h))
+ png.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
+                 chunk(b"IDAT",zlib.compress(scan,6))+chunk(b"IEND",b""))
+ return {"width":w,"height":h,"sha256":hashlib.sha256(png.read_bytes()).hexdigest()}
+def hmp(mon:Path,command:str,deadline=20):
+ # HMP prints one command prompt on connection and a second prompt after
+ # execution. Do not mistake the greeting prompt for the command's reply.
+ def receive_prompt(sock,limit):
+  payload=bytearray()
+  until=time.monotonic()+limit
+  while time.monotonic()<until and len(payload)<16384:
+   try:
+    data=sock.recv(2048)
+    if not data:break
+    payload.extend(data)
+    if b"(qemu)" in payload[-256:]:return bytes(payload)
+   except socket.timeout:continue
+  return bytes(payload)
+ with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+  sock.settimeout(1)
+  sock.connect(str(mon))
+  greeting=receive_prompt(sock,deadline/2)
+  if b"(qemu)" not in greeting:raise RuntimeError("QEMU HMP greeting unavailable")
+  sock.sendall((command+"\n").encode())
+  reply=receive_prompt(sock,deadline/2)
+  if b"(qemu)" not in reply:raise RuntimeError("QEMU HMP command response timed out")
+  return reply.decode("utf-8","replace")
+work=None
+guest=None
+try:
+ expect("standard hosted sudo/root context",os.geteuid()==0)
+ fd=os.open("/dev/kvm",os.O_RDWR|os.O_CLOEXEC)
+ try:version=fcntl.ioctl(fd,0xAE00,0)
+ finally:os.close(fd)
+ expect("KVM API usable",version==12,"API "+str(version))
+ available=int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+   if line.startswith("MemAvailable:")))*1024
+ expect("enough current memory for 8GiB guest",available>=10*1024**3)
+ disk=shutil.disk_usage("/").free
+ expect("enough disposable disk before ISO",disk>=8*1024**3)
+ expect("QEMU system and qcow2 tooling installed",
+        bool(shutil.which("qemu-system-x86_64") and shutil.which("qemu-img")))
+ work=Path(tempfile.mkdtemp(prefix="stock-truenas25-"))
+ iso=work/"truenas-25.10.8.iso"
+ started=time.monotonic()
+ digest=hashlib.sha256()
+ with urllib.request.urlopen(ISO_URL,timeout=50) as response,iso.open("wb") as out:
+  expect("official ISO download response",response.status==200)
+  total=0
+  while True:
+   block=response.read(1024*1024*4)
+   if not block:break
+   out.write(block);digest.update(block);total+=len(block)
+   if total>3*1024**3 or time.monotonic()-started>580:
+    raise RuntimeError("ISO transfer exceeds bounded size/time")
+ report["iso_size_bytes"]=total
+ report["iso_download_seconds"]=round(time.monotonic()-started,2)
+ expect("complete official ISO cryptographic verification",digest.hexdigest()==PIN)
+ diskimage=work/"empty-boot.qcow2"
+ system("qemu-img","create","-f","qcow2",str(diskimage),"32G",timeout=30)
+ report["boot_volume"]="fresh blank 32GiB virtual disk"
+ monitor=work/"monitor.sock"
+ serial=work/"guest-serial.log"
+ argv=["qemu-system-x86_64","-machine","q35","-enable-kvm","-cpu","host",
+       "-m","8192","-smp","2","-boot","d","-no-reboot",
+       "-drive",f"file={diskimage},format=qcow2,if=virtio",
+       "-cdrom",str(iso),"-display","none","-vga","std",
+       "-monitor",f"unix:{monitor},server=on,wait=off",
+       "-serial",f"file:{serial}","-net","none"]
+ started=time.monotonic()
+ guest=subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+ waituntil=time.monotonic()+35
+ while not monitor.exists() and time.monotonic()<waituntil:
+  if guest.poll() is not None:raise RuntimeError("stock QEMU exited before monitor ready")
+  time.sleep(.25)
+ expect("stock QEMU machine and monitor start",monitor.exists())
+ for index,duration in enumerate([20,30,40,45],1):
+  time.sleep(duration)
+  if guest.poll() is not None:
+   report["guest_exit_before_capture"]=True
+   break
+  pp=work/("frame-%d.ppm"%index)
+  reply=hmp(monitor,"screendump "+str(pp))
+  if any(k in reply.lower() for k in ("error", "failed", "not found")):
+   report["checks"].append({"check":"HMP screenshot %d"%index,"status":"FAIL",
+                            "detail":"monitor reported screenshot command error"})
+  for _ in range(30):
+   if pp.exists() and pp.stat().st_size>1024:break
+   time.sleep(.1)
+  if pp.exists() and pp.stat().st_size>1024:
+   name="truenas25.10.8-stock-boot-%02d.png"%index
+   meta=make_png(pp,result_dir/name)
+   report["screenshots"].append({"name":name,"elapsed_seconds":round(time.monotonic()-started,1),**meta})
+  else:
+   report["checks"].append({"check":"screenshot %d"%index,"status":"FAIL","detail":"no QEMU framebuffer"})
+ expect("real stock ISO guest framebuffer screenshots captured",len(report["screenshots"])>=2)
+ report["qemu_actual_boot_elapsed_seconds"]=round(time.monotonic()-started,1)
+ report["result"]="PASS_BOOT_VISUAL_CAPTURE"
+except Exception as exc:
+ report["result"]="FAIL"
+ report["failure_class"]=type(exc).__name__
+ report["failure_category"]=str(exc).split(":")[0][:120] if isinstance(exc,RuntimeError) else type(exc).__name__
+finally:
+ if guest is not None:
+  try:
+   if guest.poll() is None:guest.terminate()
+   guest.communicate(timeout=10)
+  except subprocess.TimeoutExpired:
+   guest.kill();guest.communicate(timeout=5)
+ if work is not None:
+  shutil.rmtree(work,ignore_errors=True)
+ report["cleanup"]="owned VM/ISO/temp disk destroyed"
+ (result_dir/"stock-boot-report.json").write_text(json.dumps(report,indent=2)+"\n")
+ print(json.dumps({"result":report["result"],
+  "checks":len(report["checks"]),"screenshots":len(report["screenshots"]),
+  "iso_verified":any(x["check"]=="complete official ISO cryptographic verification" and x["status"]=="PASS" for x in report["checks"]),
+  "guest_installed":False,"private_product_tested":False,"cleanup":report["cleanup"]}))
+ if report["result"]!="PASS_BOOT_VISUAL_CAPTURE":raise SystemExit(1)

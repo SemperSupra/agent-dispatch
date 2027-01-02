@@ -1,0 +1,64 @@
+name: Real stock TrueNAS 25.10.8 KVM boot and installer screenshots
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/truenas-stock-boot.yml'
+      - 'rdte/truenas-stock-preflight/stock_boot.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stock-truenas25-boot-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  stock-truenas-guest-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - name: Checkout only bounded public stock guest fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/truenas-stock-preflight
+      - name: Verify hosted KVM and QEMU resource budget
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          sudo -n python3 -B root_kvm.py
+          df -h /
+          free -h
+      - name: Compile-check all stock guest Python harness files before expensive setup
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile stock_boot.py preflight.py root_kvm.py
+      - name: Install disposable QEMU tools from Ubuntu repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+          qemu-system-x86_64 --version
+      - name: Download verified official TrueNAS ISO and capture stock guest framebuffer
+        working-directory: rdte/truenas-stock-preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n python3 -B stock_boot.py
+      - name: Preserve bounded nonsecret stock boot evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-truenas-25-10-8-actual-boot
+          path: |
+            rdte/truenas-stock-preflight/results/stock-boot-report.json
+            rdte/truenas-stock-preflight/results/truenas25.10.8-stock-boot-*.png
+          if-no-files-found: error
+          retention-days: 7
