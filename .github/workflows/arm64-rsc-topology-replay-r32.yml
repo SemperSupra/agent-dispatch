@@ -1,0 +1,69 @@
+name: ARM64 exact RSC passive topology replay R32
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-rsc-topology-replay-r32.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Materialize exact first failure and immutable emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15813605361 first.zip
+          fetch 15790127220 emu.zip
+          echo 'ca7abb7cb783279d4cc979d89f79989bf228bb407b98b6b4a889bd2c5aa6d58b  first.zip' | sha256sum -c
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          unzip -q first.zip -d out
+          unzip -q emu.zip qemu-system-aarch64 ufs-candidate.patch -d out
+          echo '744726e9722e8448a6fb4d5eefdb3777ebd3abb4ca8f2af28fcbb1ff0d01dc5a  out/rsc-topology.py' | sha256sum -c
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo '1c1c397b7c73b21cfbdc302192cdb8e67b979e9f1266bbc9770fe964e244e7cd  out/ufs-candidate.patch' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          grep -F 'RDTE polled GENI requires nonsecure TCG and separate serial backend' out/ufs-candidate.patch
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1
+      - name: Correct separate serial backend and retain diagnostic stderr
+        run: |
+          set -euo pipefail
+          cp out/rsc-topology.py out/rsc-topology-first.py
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          o=pathlib.Path('out');p=o/'rsc-topology.py';s=p.read_text()
+          edits=[
+            ("'-serial','null','-L'","'-serial','null','-serial','null','-L'"),
+            ("    fdt=o/(name+'.dtb');subprocess.run(args[:2]+[machine+',dumpdtb='+str(fdt)]+args[3:],env=env,check=True,timeout=15,stdout=subprocess.PIPE,stderr=subprocess.PIPE)",
+             "    fdt=o/(name+'.dtb')\n    with (o/(name+'.dump.stdout')).open('wb') as stdout,(o/(name+'.dump.stderr')).open('wb') as stderr:\n        subprocess.run(args[:2]+[machine+',dumpdtb='+str(fdt)]+args[3:],env=env,check=True,timeout=15,stdout=stdout,stderr=stderr)")
+          ]
+          t=s
+          for a,b in edits:
+              assert t.count(a)==1,a
+              t=t.replace(a,b)
+          back=t
+          for a,b in reversed(edits):
+              assert back.count(b)==1,b
+              back=back.replace(b,a)
+          assert back==s
+          p.write_text(t)
+          (o/'replay-delta.json').write_text(json.dumps({'base':hashlib.sha256(s.encode()).hexdigest(),'candidate':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True,'changes':['second null serial backend','retain dump stdout/stderr'],'scope':'no rebuild or new controller behavior'},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/rsc-topology.py
+          python3 out/rsc-topology.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-rsc-topology-replay-r32
+          path: |
+            out/
+            !out/qemu-system-aarch64
+          retention-days: 7
+          if-no-files-found: error
