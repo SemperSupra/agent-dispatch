@@ -1,0 +1,94 @@
+name: Network R6 isolated loop-safe failover and observation convergence
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r6-loop-convergence.yml'
+      - 'qualification/network_r6_loop_convergence/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-r6-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [loop, convergence]
+    env:
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pin both sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qualification/network_r6_loop_convergence
+          test "$(git hash-object loop_cell.py)" = cd41bd1ff57409a10117f85208eb039890ebb0f8
+          test "$(git hash-object convergence_cell.py)" = ea50c90611f1214365ab451482f2e9534f72d581
+          python3 -m py_compile loop_cell.py convergence_cell.py
+          mkdir -p "$RUNNER_TEMP/network-r6"
+      - name: Execute independent scoped workcell
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD/qualification/network_r6_loop_convergence"
+          out="$RUNNER_TEMP/network-r6"
+          if [ "$BATCH" = loop ]; then
+            command -v ip
+            command -v ping
+            command -v unshare
+            set +e
+            env -u OUTER_NETNS -u OUTER_MNTNS python3 "$root/loop_cell.py" > "$out/guard.txt" 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 1
+            grep -q '^REFUSED:' "$out/guard.txt"
+            sudo env OUTER_NETNS="$(readlink /proc/self/ns/net)" OUTER_MNTNS="$(readlink /proc/self/ns/mnt)" \
+              timeout 45s unshare -mn bash -c 'set -e; mount --make-rprivate /; mkdir -p /run/netns; mount -t tmpfs tmpfs /run/netns; exec python3 "$1"' \
+              bash "$root/loop_cell.py" > "$out/verdict.json" 2> "$out/stderr.txt"
+          else
+            python3 "$root/convergence_cell.py" > "$out/verdict.json" 2> "$out/stderr.txt"
+          fi
+      - name: Independently validate bounded results
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          batch = os.environ["BATCH"]
+          r = json.loads((Path(os.environ["RUNNER_TEMP"])/"network-r6/verdict.json").read_text())
+          assert r["batch"] == batch and r["status"] == "pass"
+          if batch == "loop":
+              expected = ["both interbridge links initially down","two bridges and three ports each",
+                "initial primary admitted","primary path reachable","make-before-break cycle refused without effect",
+                "denial preserves connectivity","repeat primary is no-op","primary removed before standby",
+                "disconnected control unreachable","standby admitted after break","standby path reachable",
+                "reverse cycle refused without effect","standby removed before rollback","original primary restored",
+                "rollback connectivity verified","unknown link denied without effect"]
+              assert r["checks"] == expected and r["count"] == 16
+              print("Loop checks:", r["count"], "kernel:", r["kernel"])
+          else:
+              assert r["matrix_cases"] == r["repeat_evaluations"] == 6561
+              assert r["totals"] == {"CONVERGED":1,"DISAGREEMENT":6480,"NOT_CONVERGED":15,"UNKNOWN":65}
+              assert r["negative_controls"] == 36 and r["residual_address_control"] is True
+              print("Convergence matrix:", r["matrix_cases"], "negative controls:", r["negative_controls"])
+          PY
+          sha256sum "$RUNNER_TEMP/network-r6/verdict.json" | tee "$RUNNER_TEMP/network-r6/sha256.txt"
+      - name: Retain synthetic derived receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r6-${{ matrix.batch }}-facts
+          path: ${{ runner.temp }}/network-r6/
+          retention-days: 7
+          if-no-files-found: warn
