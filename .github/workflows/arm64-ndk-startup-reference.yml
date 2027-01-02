@@ -1,0 +1,195 @@
+name: ARM64 NDK startup reference
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-ndk-startup-reference.yml'
+permissions:
+  contents: read
+jobs:
+  startup-reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [ndk-libc] # successful freestanding cohort retained at the previous exact head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - name: Record reference environment and exact NDK identity
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          uname -a > out/host.txt
+          if ! command -v qemu-aarch64 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
+          qemu-aarch64 --version > out/qemu-version.txt
+          sha256sum "$(readlink -f "$(command -v qemu-aarch64)")" > out/qemu.sha256
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
+          test -f "$ndk/source.properties"
+          grep -Fx 'Pkg.Revision = 30.0.16248370' "$ndk/source.properties"
+          cp "$ndk/source.properties" out/
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android34-clang" --version > out/clang-version.txt
+          "$bin/ld.lld" --version > out/linker-version.txt
+          sha256sum "$(readlink -f "$bin/clang")" "$(readlink -f "$bin/ld.lld")" > out/toolchain.sha256
+      - name: Build and observe synthetic startup reference arms
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cat > out/experiment.py <<'PY'
+          import hashlib,json,os,pathlib,re,shutil,subprocess
+          out=pathlib.Path('out')
+          lane=os.environ['LANE']
+          ndk=pathlib.Path(os.environ['ANDROID_HOME'])/'ndk/30.0.16248370'
+          tc=ndk/'toolchains/llvm/prebuilt/linux-x86_64'
+          cc=str(tc/'bin/aarch64-linux-android34-clang')
+          def need(condition,message):
+              if not condition: raise ValueError(message)
+          def digest(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+          def run(tag,args,limit=30):
+              record={'argv':list(map(str,args))}
+              try:
+                  p=subprocess.run(record['argv'],capture_output=True,timeout=limit)
+                  stdout,stderr=p.stdout,p.stderr
+                  record['returncode']=p.returncode
+              except subprocess.TimeoutExpired as e:
+                  stdout,stderr=e.stdout or b'',e.stderr or b''
+                  record['timeout']=True
+              (out/(tag+'.stdout')).write_bytes(stdout)
+              (out/(tag+'.stderr')).write_bytes(stderr)
+              record['stdout_sha256']=digest(out/(tag+'.stdout'))
+              record['stderr_sha256']=digest(out/(tag+'.stderr'))
+              return record,stdout,stderr
+          def write_result(results):
+              (out/'results.json').write_text(json.dumps({'lane':lane,'scope':'NDK compiler/linker and Linux-hosted QEMU user-mode comparison only; not Android system or native board qualification','cases':results},indent=2,sort_keys=True)+'\n')
+          if lane=='ndk-libc':
+              source=out/'probe.c'
+              source.write_text(r'''
+          #include <unistd.h>
+          #if !defined(__ANDROID__) || !defined(__BIONIC__) || __ANDROID_API__ != 34
+          #error expected Android Bionic API 34
+          #endif
+          int main(void) {
+              static const char s[] = "BIONIC_MAIN_OK\n";
+              return write(1,s,sizeof(s)-1)==(ssize_t)(sizeof(s)-1)?0:31;
+          }
+          '''.lstrip())
+              arch=tc/'sysroot/usr/lib/aarch64-linux-android'
+              libdir=arch/'34'
+              need(libdir.is_dir(),'missing exact API library directory')
+              inventory={}
+              for label,directory in [('arch',arch),('api34',libdir)]:
+                  dest=out/'crt'/label
+                  dest.mkdir(parents=True)
+                  for p in sorted(directory.glob('crt*.o')):
+                      shutil.copyfile(p,dest/p.name)
+                      inventory[label+'/'+p.name]=digest(p)
+                  for p in (directory/'libc.a',directory/'libc.so'):
+                      if p.is_file(): inventory[label+'/'+p.name]=digest(p)
+              (out/'startup-inputs.json').write_text(json.dumps(inventory,indent=2,sort_keys=True)+'\n')
+              names={pathlib.Path(k).name for k in inventory}
+              need({'crtbegin_static.o','crtbegin_dynamic.o','libc.a'}<=names,'missing startup inputs')
+              arms=[('static',['-static'],'EXEC',True),('static-pie',['-static-pie'],'DYN',True),('static-pie-rela',['-static-pie','-Wl,--pack-dyn-relocs=none'],'DYN',True),('dynamic-pie',['-pie'],'DYN',False)]
+              common=['-O2','-Wall','-Wextra','-Werror']
+              expected=b'BIONIC_MAIN_OK\n'
+          elif lane=='freestanding':
+              source=out/'probe.S'
+              source.write_text(r'''
+          .text
+          .global _start
+          .type _start,%function
+          _start:
+              mov x0,#1
+              adr x1,message
+              mov x2,#16
+              mov x8,#64
+              svc #0
+              cmp x0,#16
+              cset w0,ne
+              mov x8,#93
+              svc #0
+          .section .rodata
+          message:
+              .ascii "FREESTANDING_OK\n"
+          '''.lstrip())
+              arms=[('static',['-static','-no-pie'],'EXEC',True),('static-pie',['-static-pie'],'DYN',True)]
+              common=['-nostdlib','-Wl,-e,_start']
+              expected=b'FREESTANDING_OK\n'
+          else:
+              raise ValueError('unknown lane')
+          results={}
+          for name,flags,etype,execute in arms:
+              elf=out/(name+'.elf')
+              args=[cc,*common,*flags,'-Wl,-Map='+str(out/(name+'.map')),'-Wl,--trace','-o',str(elf),str(source)]
+              drv,_,_=run(name+'-driver',[cc,'-###',*args[1:]])
+              build,_,_=run(name+'-build',args)
+              row={'driver':drv,'build':build}
+              results[name]=row
+              if build.get('returncode')!=0 or not elf.is_file():
+                  row['classification']='LINK_FAILURE'
+                  print(name+' link stderr: '+(out/(name+'-build.stderr')).read_text(errors='replace')[-600:])
+                  write_result(results)
+                  continue
+              row['elf_sha256']=digest(elf)
+              inspect,raw,_=run(name+'-readelf',[str(tc/'bin/llvm-readelf'),'-h','-l','-d','-n','-r','-s',str(elf)])
+              disasm,_,_=run(name+'-objdump',[str(tc/'bin/llvm-objdump'),'-d',str(elf)])
+              row.update(inspect=inspect,disasm=disasm)
+              s=raw.decode('utf-8','replace')
+              row['elf_contract']=bool(inspect.get('returncode')==0 and disasm.get('returncode')==0 and re.search(r'Machine:\s+AArch64',s) and re.search(r'Type:\s+'+etype+r'\b',s) and (('INTERP' not in s and '(NEEDED)' not in s) if execute else ('INTERP' in s and '/system/bin/linker64' in s and '(NEEDED)' in s)))
+              # Packed RELR entries need not contain an R_AARCH64_ spelling.
+              counts=[int(n) for n in re.findall(r"Relocation section .*? contains (\d+) entr(?:y|ies)",s)]
+              row['relocation_counts']=counts
+              row['relocation_free']=not (any(counts) or re.search(r'\bR_AARCH64_|\((?:ANDROID_)?RELR(?:SZ|ENT)?\)|\((?:ANDROID_)?RELA?SZ\)\s+(?!0x0\b)\S+',s))
+              if lane=='freestanding':
+                  row['elf_contract']=row['elf_contract'] and row['relocation_free']
+              if not row['elf_contract']:
+                  row['classification']='ELF_CONTRACT_FAILURE'
+              elif not execute:
+                  row['classification']='LINK_ONLY_NO_ANDROID_RUNTIME'
+              else:
+                  trials=[]
+                  for repeat in range(3):
+                      observed,stdout,stderr=run(name+'-run-'+str(repeat),['qemu-aarch64','-strace',str(elf)],15)
+                      observed['expected_output']=stdout==expected
+                      observed['qemu_reported_internal_signal']=b'QEMU internal SIGSEGV' in stderr
+                      if observed.get('returncode')!=0: print(name+' reference stderr tail: '+stderr.decode('utf-8','replace')[-600:])
+                      observed['passed']=observed.get('returncode')==0 and observed['expected_output']
+                      trials.append(observed)
+                  row['runs']=trials
+                  row['classification']='REFERENCE_PASS' if all(t['passed'] for t in trials) else 'REFERENCE_FAILURE'
+              write_result(results)
+          if lane=='freestanding':
+              bad=out/'bad.elf'
+              bad.write_bytes(b'not an ELF\n')
+              bad.chmod(0o755)
+              observed,stdout,stderr=run('bad-elf-run',['qemu-aarch64',str(bad)],15)
+              results['bad-elf']={'observation':observed,'classification':'EXPECTED_REJECTION' if type(observed.get('returncode')) is int and observed['returncode']>0 and not stdout else 'UNEXPECTED'}
+          write_result(results)
+          print(json.dumps({k:v['classification'] for k,v in results.items()},sort_keys=True))
+          need(results.get('static',{}).get('classification')=='REFERENCE_PASS','static reference control')
+          if lane=='freestanding':
+              need(results.get('static-pie',{}).get('classification')=='REFERENCE_PASS','freestanding ET_DYN positive control')
+              need(results['bad-elf']['classification']=='EXPECTED_REJECTION','malformed ELF negative control')
+          else:
+              need(results.get('dynamic-pie',{}).get('classification')=='LINK_ONLY_NO_ANDROID_RUNTIME','dynamic PIE link control')
+              for n in ('static-pie','static-pie-rela'):
+                  need(results.get(n,{}).get('classification') in ('REFERENCE_PASS','REFERENCE_FAILURE','LINK_FAILURE'),'static PIE observation incomplete '+n)
+          PY
+          python3 -O out/experiment.py
+      - name: Preserve exact sources, binaries and observations
+        if: always()
+        run: |
+          set -euo pipefail
+          cd out
+          find . -type f ! -name manifest.sha256 -print0 | sort -z | xargs -0 sha256sum > manifest.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-startup-reference-${{ matrix.lane }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
