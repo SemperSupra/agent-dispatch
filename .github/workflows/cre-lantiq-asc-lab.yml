@@ -1,0 +1,69 @@
+name: CRE native ASC console laboratory
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-lantiq-asc-lab.yml'
+      - 'qualification/cre_asc_lab/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile and execute portable device core
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic qualification/cre_asc_lab/test_asc_tx.c -o "$RUNNER_TEMP/asc-core"
+          "$RUNNER_TEMP/asc-core"
+          echo 'ASC portable core controls passed'
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev
+      - name: Integrate model with pinned upstream QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/asc-qemu"
+          mkdir "$src" "$RUNNER_TEMP/asc-receipt"
+          git -C "$src" init -q
+          git -C "$src" fetch --depth=1 https://github.com/qemu/qemu.git 698104725efad4b29079d857dfdebbd804e34c99
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = 698104725efad4b29079d857dfdebbd804e34c99
+          test -s "$src/hw/mips/malta.c"
+          cp qualification/cre_asc_lab/asc_tx.h "$src/hw/mips/cre_asc_tx.h"
+          cp qualification/cre_asc_lab/asc_lab.inc "$src/hw/mips/cre_asc_lab.inc"
+          printf '\n#include "cre_asc_lab.inc"\n' >> "$src/hw/mips/malta.c"
+          mkdir "$src/build"
+          cd "$src/build"
+          ../configure --target-list=mips-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc
+          ninja -j 3 qemu-system-mips
+          ./qemu-system-mips --version
+      - name: Execute actual QTest MMIO and source-known MIPS BIOS
+        run: |
+          set -euo pipefail
+          python3 qualification/cre_asc_lab/qualify.py "$RUNNER_TEMP/asc-qemu/build/qemu-system-mips" "$RUNNER_TEMP/asc-receipt/receipt.json" "$(git rev-parse HEAD)"
+      - name: Retain only bounded receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-asc-native
+          path: ${{ runner.temp }}/asc-receipt/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean native experiment
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc-qemu" "$RUNNER_TEMP/asc-receipt"
