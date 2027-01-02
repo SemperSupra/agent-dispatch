@@ -1,0 +1,52 @@
+name: Network R1 pinned public OpenWrt source census
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r1-source.yml'
+      - 'qualification/network_r1_source/**'
+
+permissions:
+  contents: read
+
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run independent source-consistency negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/network-r1"
+          python3 -m unittest discover -s qualification/network_r1_source -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/network-r1/tests.log"
+      - name: Fetch exact pinned public OpenWrt source and produce derived-only receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 120 python3 qualification/network_r1_source/source_audit.py > "$RUNNER_TEMP/network-r1/source-receipt.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path(os.environ["RUNNER_TEMP"]) / "network-r1/source-receipt.json"
+          a = json.loads(p.read_text())
+          assert a["source_checks"] == 9
+          assert a["source_only"] and not a["real_device_tested"] and not a["native_mesh_proven"]
+          assert len(a["source_sha256"]) == 4
+          print("Pinned public-source profile qualified (not hardware) with 9 exact source checks")
+          PY
+          sha256sum "$RUNNER_TEMP/network-r1/source-receipt.json" | tee "$RUNNER_TEMP/network-r1/sha256.txt"
+      - name: Preserve derived source identities only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r1-pinned-openwrt-source-only
+          path: |
+            ${{ runner.temp }}/network-r1/tests.log
+            ${{ runner.temp }}/network-r1/source-receipt.json
+            ${{ runner.temp }}/network-r1/sha256.txt
+          retention-days: 7
+          if-no-files-found: warn
