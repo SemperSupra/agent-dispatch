@@ -241,11 +241,18 @@ def run_assignment(
         stdout_path = result / "stdout.txt"
         stderr_path = result / "stderr.txt"
 
-        env = os.environ.copy()
-        env.update({
+        home = temp / "home"
+        home.mkdir()
+        scratch = temp / "scratch"
+        scratch.mkdir()
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "LANG": "C.UTF-8",
+            "HOME": str(home),
+            "TMPDIR": str(scratch),
             "SEALED_ASSIGNMENT_ID": assignment_id,
             "SEALED_RESULT_DIR": str(result / "files"),
-        })
+        }
         (result / "files").mkdir()
         exit_code = 125
         timed_out = False
