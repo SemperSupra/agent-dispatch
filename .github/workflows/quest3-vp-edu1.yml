@@ -1,0 +1,55 @@
+name: Quest 3 CRE VP-EDU1 synthetic ARM64 PCI MMIO IRQ DMA
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vp-edu1.yml'
+      - 'rdte/quest3/vp_edu1.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-receipt-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact public PR revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate source and adversarially refuse synthetic false receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vp_edu1.py
+          python3 rdte/quest3/vp_edu1.py selftest
+
+  native-arm64-edu-qtest-qmp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact public PR revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public Ubuntu ARM64 QEMU system emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version
+      - name: Native QEMU virt PCI EDU MMIO/IRQ/DMA and independent QMP witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/vp_edu1.py run --out out/quest3-vp-edu1
+      - name: Preserve original positive or first-failure evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vp-edu1-qtest-qmp-raw
+          path: out/quest3-vp-edu1/
+          retention-days: 7
+          if-no-files-found: warn
