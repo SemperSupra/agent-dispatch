@@ -1,0 +1,297 @@
+name: ARM64 PDC to guest interrupt delivery R09
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-pdc-guest-delivery-r09.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize exact native-GIC emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out emulator
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15445701947/zip" -o emulator.zip
+          echo '303366e63f08819d75b2e1f367961094573640867c58e5c6b397878777292a77  emulator.zip' | sha256sum -c
+          unzip -q emulator.zip qemu-system-aarch64 -d emulator
+          echo '4ed5398bf9c87764d0aa260c782f4aa6d843b34b707763d05e420a65667a832e  emulator/qemu-system-aarch64' | sha256sum -c
+          chmod 755 emulator/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 binutils-aarch64-linux-gnu
+          emulator/qemu-system-aarch64 --version > out/qemu-version.txt
+      - name: Assemble bounded bare-metal timer and IRQ vector fixture
+        run: |
+          set -euo pipefail
+          cat > out/irq-timer.S <<'EOF'
+          // SPDX-License-Identifier: MIT
+          // Original synthetic fixture. No vendor firmware or identity override.
+          .section .text
+          .global _start
+          _start:
+            ldr x19,=0x40400000
+            mrs x0, CurrentEL
+            str x0,[x19,#8]
+            cmp x0,#8
+            b.ne unexpected
+            msr daifset,#0xf
+            msr SPSel,#1
+            ldr x0,=0x40300000
+            mov sp,x0
+            adr x0,vectors
+            msr VBAR_EL2,x0
+            ldr x0,=0x80000010
+            msr HCR_EL2,x0
+            isb
+            mov x0,#0xf
+            msr ICC_SRE_EL2,x0
+            isb
+            mov x0,#7
+            msr ICC_SRE_EL1,x0
+            isb
+            mov x0,#0xff
+            msr ICC_PMR_EL1,x0
+            msr ICC_CTLR_EL1,xzr
+            mov x0,#1
+            msr ICC_IGRPEN1_EL1,x0
+            isb
+            ldr x20,=GIC_BASE
+            ldr x21,=REDIST_BASE
+            ldr w0,[x21,#0x14]
+            bic w0,w0,#2
+            str w0,[x21,#0x14]
+          1:
+            ldr w0,[x21,#0x14]
+            tbnz w0,#2,1b
+            ldr w0,[x20,#4]
+            str x0,[x19,#16]
+            ldr x0,=IRQ_ID
+            str x0,[x19,#24]
+            ldr x0,=GIC_BASE+0x80+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x400+IRQ_ID
+            mov w1,#0x80
+            strb w1,[x0]
+            ldr x0,=GIC_BASE+0x6000+8*IRQ_ID
+            str xzr,[x0]
+            ldr x0,=GIC_BASE+0x180+4*(IRQ_ID/32)
+            ldr w1,=1<<(IRQ_ID%32)
+            str w1,[x0]
+            ldr x0,=GIC_BASE+0x280+4*(IRQ_ID/32)
+            str w1,[x0]
+          .if ENABLE_IRQ
+            ldr x0,=GIC_BASE+0x100+4*(IRQ_ID/32)
+            str w1,[x0]
+          .endif
+            mov w0,#2
+            str w0,[x20]
+            dsb sy
+            isb
+            msr daifclr,#2
+            // Configure SPI 727 edge trigger and actual PDC input 137.
+            ldr x0,=GIC_BASE+0xc00+4*(IRQ_ID/16)
+            ldr w1,[x0]
+            orr w1,w1,#(2<<(2*(IRQ_ID%16)))
+            str w1,[x0]
+            ldr x0,=0x0b220110+4*137
+            mov w1,#6
+            str w1,[x0]
+            ldr x0,=0x0b220010+4*(137/32)
+            ldr w1,=PDC_ENABLE*(1<<(137%32))
+            str w1,[x0]
+            dsb sy
+            ldr x0,=0x5244544557444341
+            str x0,[x19,#104]
+            dsb sy
+            // Wait for external GPIO injection and independent host observation.
+          5:
+            ldr x0,[x19,#112]
+            cbz x0,5b
+            // Bounded timer wait, IRQ masked at the timer itself.
+            mrs x0,CNTFRQ_EL0
+            str x0,[x19,#32]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#40]
+            mov x0,#10000
+            msr CNTHP_TVAL_EL2,x0
+            mov x0,#3
+            msr CNTHP_CTL_EL2,x0
+            isb
+          2:
+            mrs x0,CNTHP_CTL_EL2
+            tbz x0,#2,2b
+            str x0,[x19,#48]
+            mrs x0,CNTPCT_EL0
+            str x0,[x19,#56]
+            msr CNTHP_CTL_EL2,xzr
+            msr daifset,#2
+            ldr x0,=GIC_BASE+0x200+4*(IRQ_ID/32)
+            ldr w1,[x0]
+            str x1,[x19,#80]
+            ldr x0,=0x5244544549525131
+            str x0,[x19]
+            dsb sy
+          3:
+            wfe
+            b 3b
+          irq:
+            stp x0,x1,[sp,#-16]!
+            mrs x0,ICC_IAR1_EL1
+            str x0,[x19,#64]
+            ldr x1,[x19,#72]
+            add x1,x1,#1
+            str x1,[x19,#72]
+            msr ICC_EOIR1_EL1,x0
+            isb
+            ldp x0,x1,[sp],#16
+            eret
+          unexpected:
+            mrs x0,ESR_EL2
+            str x0,[x19,#88]
+            mrs x0,ELR_EL2
+            str x0,[x19,#96]
+            ldr x0,=0x4241444558434550
+            str x0,[x19]
+            dsb sy
+          4:
+            wfe
+            b 4b
+          .balign 2048
+          vectors:
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            b irq
+            .balign 128
+            b unexpected
+            .balign 128
+            b unexpected
+            .balign 128
+            .rept 8
+            b unexpected
+            .balign 128
+            .endr
+            .ltorg
+          EOF
+          for variant in high pdc-off gic-off; do
+            enable=1; pdc=1
+            if [ "$variant" = pdc-off ]; then pdc=0; fi
+            if [ "$variant" = gic-off ]; then enable=0; fi
+            aarch64-linux-gnu-as -march=armv8-a --defsym GIC_BASE=0x17200000 --defsym REDIST_BASE=0x17260000 --defsym IRQ_ID=759 --defsym ENABLE_IRQ="$enable" --defsym PDC_ENABLE="$pdc" out/irq-timer.S -o out/"$variant".o
+            aarch64-linux-gnu-ld -Ttext=0x40200000 -e _start out/"$variant".o -o out/"$variant".elf
+            aarch64-linux-gnu-objdump -d out/"$variant".elf > out/"$variant".disassembly
+          done
+      - name: Observe PDC GPIO-to-guest handler and independently gated negatives
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,socket,struct,subprocess,time
+          o=pathlib.Path('out');q=str(pathlib.Path('emulator/qemu-system-aarch64').resolve())
+          keys=['magic','CurrentEL','gic_typer','requested_intid','cntfrq','before','timer_ctl','after','observed_intid','irq_count','pending','esr','elr','armed','release','reserved']
+          rows=[]
+          for name,variant,pdc_en,gic_en in [('high','high',True,True),('high-repeat','high',True,True),('pdc-off','pdc-off',False,True),('gic-off','gic-off',True,False)]:
+              env=os.environ.copy()
+              env.pop('RDTE_EUREKA_AFFINITY',None)
+              env.update(RDTE_EUREKA_GIC='1',RDTE_EUREKA_PDC='1')
+              sock=pathlib.Path('irq-'+name+'.sock');qt=pathlib.Path('qt-'+name+'.sock')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a76,cntfrq=19200000','-smp','1','-m','512','-display','none','-monitor','none','-serial','none','-nic','none','-L','/usr/share/qemu','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-qtest','unix:'+str(qt)+',server=on,wait=off','-device','loader,file=out/'+variant+'.elf,cpu-num=0','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'argv':args,'pdc_enabled':pdc_en,'gic_enabled':gic_en}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists() and qt.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as t:
+                          s.settimeout(6);t.settimeout(6);s.connect(str(sock));t.connect(str(qt));f=s.makefile('rwb');g=t.makefile('rwb')
+                          def log(channel,d,v):events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'channel':channel,'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              z=json.loads(raw);log('qmp','recv',z);return z
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              if arguments is not None:v['arguments']=arguments
+                              log('qmp','send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          def test(req):
+                              log('qtest','send',req);g.write((req+'\n').encode());g.flush()
+                              while True:
+                                  raw=g.readline()
+                                  if not raw:raise EOFError('QTest disconnected')
+                                  msg=raw.decode().strip();log('qtest','recv',msg)
+                                  if msg.startswith('IRQ '):continue
+                                  assert msg.startswith('OK'),msg
+                                  return msg.split()
+                          def read(addr):return int(test('readl '+hex(addr))[1],16)
+                          def save(label):
+                              dest=(o/(name+'.'+label+'.bin')).resolve()
+                              cmd('pmemsave',{'val':0x40400000,'size':128,'filename':str(dest)})
+                              return dict(zip(keys,struct.unpack('<16Q',dest.read_bytes())))
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          for _ in range(8):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              pre=save('before')
+                              if pre['armed']==0x5244544557444341 or pre['magic']==0x4241444558434550:break
+                          r['before']=pre
+                          assert pre['armed']==0x5244544557444341 and pre['irq_count']==0 and pre['magic']==0,pre
+                          assert read(0x0b221000)==0x30100
+                          assert read(0x0b220110+4*137)==6
+                          assert bool(read(0x0b220010+4*(137//32))&(1<<(137%32)))==pdc_en
+                          mask=1<<(759%32);pend=0x17200200+4*(759//32)
+                          assert bool(read(0x17200100+4*(759//32))&mask)==gic_en
+                          assert read(pend)&mask==0
+                          for level in (0,1,0):test('set_irq_in /machine/rdte-pdc unnamed-gpio-in 137 '+str(level))
+                          r['pending_after_external_pulse']=bool(read(pend)&mask)
+                          assert r['pending_after_external_pulse']==pdc_en
+                          test('writeq 0x40400070 0x1')
+                          for _ in range(8):
+                              cmd('cont');time.sleep(.12);cmd('stop');assert not cmd('query-status')['running']
+                              vals=save('after')
+                              if vals['magic'] in (0x5244544549525131,0x4241444558434550):break
+                          r['after']=vals
+                          delivered=pdc_en and gic_en
+                          r['done']=vals['magic']==0x5244544549525131 and vals['CurrentEL']==8
+                          r['irq_pass']=vals['requested_intid']==759 and (vals['irq_count']==1 and vals['observed_intid']==759 and not vals['pending']&mask if delivered else vals['irq_count']==0 and bool(vals['pending']&mask)==pdc_en)
+                          (o/(name+'.registers.txt')).write_text(cmd('human-monitor-command',{'command-line':'info registers'}))
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for path in (sock,qt):path.unlink(missing_ok=True)
+              r['pass']=r.get('exit')==0 and r.get('done') is True and bool(r.get('irq_pass'))
+              (o/(name+'.qmp-qtest.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(r,flush=True)
+          (o/'pdc-guest-results.json').write_text(json.dumps({'cases':rows,'scope':'Synthetic PDC input 137 -> actual GIC SPI727 -> EL2 handler INTID759 and EOI; separate PDC-disabled and GIC-masked negatives. No physical wake, migration, stock OS or live CRE acceptance.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-pdc-guest-delivery-r09
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
