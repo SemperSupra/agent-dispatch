@@ -1,0 +1,49 @@
+name: Quest 3 B0-E2A native Eureka overlay DTBO qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e2a-eureka-dtbo.yml'
+      - 'rdte/quest3/b0e2a_eureka_overlay_compile.py'
+      - 'rdte/quest3/upstream/meta-eureka/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Python source contract and byte identity mutation refusals
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b0e2a_eureka_overlay_compile.py
+          python3 rdte/quest3/b0e2a_eureka_overlay_compile.py selftest
+  native-dtc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public device-tree compiler tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler
+          dtc --version
+          fdtget --version
+      - name: Compile all eight source-qualified isolated DTBOs and inspect native bytes
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b0e2a_eureka_overlay_compile.py native --out out/quest3-eureka-b0e2a
+      - name: Retain original bytecode, roundtrip DTS and variant receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-eureka-b0e2a-dtbo
+          path: out/quest3-eureka-b0e2a/
+          retention-days: 7
+          if-no-files-found: warn
