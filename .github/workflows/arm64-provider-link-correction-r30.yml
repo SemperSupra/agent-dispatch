@@ -1,0 +1,245 @@
+name: ARM64 provider link closure and retained timer evidence R30
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-provider-link-correction-r30.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provider-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - factor: smmu
+            config_sha: f99727f0ccf2874d6ee9baa9a19465a2391260ab6d2ad2e1b46ca72f99634417
+            object: drivers/iommu/arm/arm-smmu/arm-smmu.o
+            artifact: 15793270274
+            archive_sha: bad8c9bc3b5126ae923a5b45c61642042247b191a83350e11bd2e3d03b9e604d
+            dependency: QCOM_IOMMU_UTIL
+            dependency_object: drivers/iommu/qcom-iommu-util.o
+          - factor: icc-chain
+            config_sha: d95e902f4fb1338eb8d0ade08e2068ea5e2adbd00b5e158782057989909d4594
+            object: drivers/interconnect/qcom/anorak.o
+            artifact: 15793197446
+            archive_sha: 6154cec636a73804e786e55eede0289d0f7f0155dd3e225174775bda576924b5
+            dependency: QCOM_SOCINFO
+            dependency_object: drivers/soc/qcom/socinfo.o
+    steps:
+      - name: Materialize exact isolated configuration and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTOR: ${{ matrix.factor }}
+          CONFIG_SHA: ${{ matrix.config_sha }}
+          ARTIFACT: ${{ matrix.artifact }}
+          ARCHIVE_SHA: ${{ matrix.archive_sha }}
+          DEPENDENCY: ${{ matrix.dependency }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch "$ARTIFACT" first-failure.zip
+          echo "$ARCHIVE_SHA  first-failure.zip" | sha256sum -c
+          unzip -p first-failure.zip kernel.config > out/baseline.config
+          unzip -p first-failure.zip compat.patch > out/compat.patch
+          unzip -p first-failure.zip build.log > out/first-failure.log
+          unzip -p first-failure.zip build-exit.txt > out/first-failure-exit.txt
+          echo "$CONFIG_SHA  out/baseline.config" | sha256sum -c
+          test "$(cat out/first-failure-exit.txt)" = 2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev qemu-system-arm libfdt1
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          cp out/baseline.config upstream/.config
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/control-configure.log 2>&1 || { cat out/control-configure.log; exit 2; }
+          cmp out/baseline.config upstream/.config
+          upstream/scripts/config --file upstream/.config -e "$DEPENDENCY"
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cp upstream/.config out/kernel.config
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          o=pathlib.Path('out')
+          def parse(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  if l.startswith('CONFIG_'):
+                      k,v=l.split('=',1);d[k[7:]]=v
+                  elif re.fullmatch(r'# CONFIG_\w+ is not set',l):d[l.split()[1][7:]]='n'
+              return d
+          before,after=map(parse,[o/'baseline.config',o/'kernel.config'])
+          factor=os.environ['FACTOR'];dep=os.environ['DEPENDENCY']
+          expected={'smmu':('QCOM_IOMMU_UTIL','n',{'QCOM_IOMMU_DEBUG'}),'icc-chain':('QCOM_SOCINFO','m',set())}
+          key,old,extra=expected[factor]
+          delta=[{'symbol':k,'before':before.get(k),'after':after.get(k)} for k in sorted(before.keys()|after.keys()) if before.get(k)!=after.get(k)]
+          result={'factor':factor,'dependency':dep,'delta':delta,'candidate_config_sha256':hashlib.sha256((o/'kernel.config').read_bytes()).hexdigest()}
+          (o/'link-config-delta.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result),flush=True)
+          assert dep==key and before[key]==old and after[key]=='y'
+          assert all(d['symbol']==key or (d['symbol'] in extra and d['before'] is None and d['after']=='n') for d in delta),delta
+          for k in ('ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT','IOMMU_IO_PGTABLE_FAST','QCOM_SCM','QCOM_SMEM','QCOM_IOMMU'):
+              assert before.get(k)==after.get(k),(k,before.get(k),after.get(k))
+          assert after['ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT']=='y' and after['IOMMU_IO_PGTABLE_FAST']=='n'
+          symbols={'smmu':['qcom_iommu_get_fast_iova_range','qcom_alloc_io_pgtable_ops','qcom_iommu_generate_resv_regions','qcom_free_io_pgtable_ops'],'icc-chain':['socinfo_get_part_info']}[factor]
+          log=(o/'first-failure.log').read_text(errors='replace')
+          assert set(re.findall(r'undefined symbol: (\w+)',log))==set(symbols)
+          source=pathlib.Path('upstream')/('drivers/iommu/qcom-iommu-util.c' if factor=='smmu' else 'drivers/soc/qcom/socinfo.c')
+          for sym in symbols:assert re.search(r'EXPORT_SYMBOL(?:_GPL)?\('+sym+r'\)',source.read_text()),sym
+          (o/'required-symbols.txt').write_text('\n'.join(symbols)+'\n')
+          PY
+          grep -qx 'CONFIG_ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT=y' upstream/.config
+          grep -qx '# CONFIG_IOMMU_IO_PGTABLE_FAST is not set' upstream/.config
+      - name: Build exact isolated provider kernel
+        env:
+          OBJECT: ${{ matrix.object }}
+          DEPENDENCY_OBJECT: ${{ matrix.dependency_object }}
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cmp out/kernel.config upstream/.config
+          test -s "upstream/$OBJECT"
+          llvm-nm --defined-only "upstream/$OBJECT" > out/provider-object.symbols
+          cp "upstream/$OBJECT" out/provider.o
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/
+          test -s "upstream/$DEPENDENCY_OBJECT"
+          llvm-nm --defined-only "upstream/$DEPENDENCY_OBJECT" > out/dependency-object.symbols
+          cp "upstream/$DEPENDENCY_OBJECT" out/dependency.o
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out')
+          need=(o/'required-symbols.txt').read_text().split()
+          names=[l.split()[-1] for l in (o/'System.map').read_text().splitlines() if l.split()]
+          obj=[l.split()[-1] for l in (o/'dependency-object.symbols').read_text().splitlines() if l.split()]
+          for sym in need:assert names.count(sym)==1 and sym in obj,sym
+          PY
+          sha256sum out/candidate.kernel > out/kernel.sha256
+      - name: Materialize exact R28 emulator and expand existing read-only observer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15790127220 emu.zip
+          fetch 15570267106 vendor.zip
+          fetch 15781006781 observer.zip
+          echo 'fd49bdaa2a21e1e0ff0771c2a92ec997a026ea5d9c4048b1b948ac756e0a95b5  emu.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          echo '253fd3c5b0267548f23bd9b030508ac7c47c86741a7ff79ad605342720487532  observer.zip' | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 composed.dtb console-only.dtb no-uart.dtb vendor-probe.py -d out
+          unzip -q observer.zip probe-init.c -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          echo 'da5e45082203318ab351af794d549a28d5fc25ff9cd49e793ea89b4fb269d23b  out/qemu-system-aarch64' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '6a17e150e0c27b02f2cf3ae41495cc14c1c2c1b40e895a918a80d90cc5e18e3d  out/probe-init.c' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/SemperSupra/agent-dispatch/cef5e703f38c1fb312b1df578d6d5d7770a71591/tools/arm64-rdte/r29-provider-census.py -o out/provider-census.py
+          echo '5ea62f528615b81c8dd2c1f6a8295bf2233c5a256921c1309851196d5025dd55  out/provider-census.py' | sha256sum -c
+          python3 out/provider-census.py emu.zip > out/provider-census.json
+          echo 'e37b750c9a907b06864b254877afe456a5677466078de49a5e1feb1422d927b0  out/provider-census.json' | sha256sum -c
+          python3 - <<'PY'
+          import hashlib,pathlib,json
+          o=pathlib.Path('out')
+          s=(o/'probe-init.c').read_text()
+          a='const char *names[]={"qupv3_geni_se","msm_geni_serial"};'
+          b='const char *names[]={"qupv3_geni_se","msm_geni_serial","arm-smmu","qnoc-anorak","rpmh","cmd-db","bcm_voter","anorak-pinctrl"};'
+          c='!strstr(node,"interconnect@"))continue;'
+          d='!strstr(node,"interconnect@")&&!strstr(node,"apps-smmu@")&&\n         !strstr(node,"rsc@17a00000")&&!strstr(node,"cmd-db")&&!strstr(node,"bcm-voter"))continue;'
+          assert s.count(a)==s.count(c)==1
+          t=s.replace(a,b).replace(c,d)
+          assert t.replace(b,a).replace(d,c)==s
+          (o/'provider-init.c').write_text(t)
+          assert hashlib.sha256(t.encode()).hexdigest()=='ce104df1eff6ba487aac7fff9b6030b28c544095657b77971222fb7a64aedf1d'
+          p=o/'vendor-probe.py';s=p.read_text()
+          assert "env['RDTE_EUREKA_TLMM']='1'" in s and "env['RDTE_EUREKA_TLMM_UFS']='1'" in s
+          assert "cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]" in s
+          # Keep the existing observation/classification gate unchanged.
+          (o/'observer-source.json').write_text(json.dumps({'observer_sha256':'ce104df1eff6ba487aac7fff9b6030b28c544095657b77971222fb7a64aedf1d','source_inverse_verified':True,'scope':'read-only provider registration and supplier observation'},indent=2)+'\n')
+          PY
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -o rootfs/init out/provider-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/probe-initramfs.cpio.gz
+          sha256sum rootfs/init out/probe-initramfs.cpio.gz > out/observer.sha256
+      - name: Native differential provider registration and dependency classification
+        env:
+          FACTOR: ${{ matrix.factor }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile out/vendor-probe.py
+          python3 out/vendor-probe.py
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          o=pathlib.Path('out');factor=os.environ['FACTOR']
+          driver={'smmu':'arm-smmu','icc-chain':'qnoc-anorak'}[factor]
+          rows=[]
+          for c in json.loads((o/'vendor-probe-results.json').read_text())['cases']:
+              name=c['name'];lines=(o/(name+'.pl011')).read_text(errors='replace').splitlines()+(o/(name+'.geni')).read_text(errors='replace').splitlines()
+              witness=c.get('witnesses',[])
+              registered=[x for x in witness if x.startswith('RDTE_R24_DRIVER name='+driver+' ')]
+              bindings=[x for x in witness if x.startswith('RDTE_R24_DEVICE ') and ('apps-smmu@' in x or 'interconnect@' in x or 'rsc@17a00000' in x or 'cmd-db' in x or 'bcm-voter' in x)]
+              fault=[x for x in lines if re.search(r'(external abort|Kernel panic|Unable to handle|deferred probe|failed to register ICC|command db|RPMh|arm-smmu)',x,re.I)][:120]
+              row={'case':name,'factor':factor,'boot_pass':c['boot_pass'],'observation_complete':c['observation_complete'],'driver_registration_witness':registered,'provider_device_witnesses':bindings,'fault_lines':fault}
+              if c['boot_pass']:
+                  assert len(registered)==1,(name,registered)
+                  if name!='baseline':assert registered==['RDTE_R24_DRIVER name='+driver+' registered=1'],registered
+                  row['classification']='BOOT_OBSERVED_PROVIDER_BINDING_SEPARATE'
+              else:
+                  row['classification']='CANDIDATE_BOOT_NOT_OBSERVED'
+              rows.append(row);print(json.dumps(row),flush=True)
+          assert len(rows)==3 and rows[0]['boot_pass'] and all(x['observation_complete'] for x in rows)
+          (o/'provider-frontier.json').write_text(json.dumps({'factor':factor,'cases':rows,'scope':'native observation and failure classification only; no DMA, bandwidth, electrical or physical service qualification'},indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-provider-link-${{ matrix.factor }}-r30
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
+  timer-evidence-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Replay exact retained native evidence without boot or build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15793070992 six.zip
+          fetch 15791564442 one.zip
+          curl -fLsS --retry 2 https://raw.githubusercontent.com/SemperSupra/agent-dispatch/15a92201444964bef47b4036d9831bdc8d409ac7/tools/arm64-rdte/r29-mmio-evidence-replay.py -o out/replay.py
+          echo '53558b7e3772089b94bbe55629e7aa092c7af094247c0780e2b9c38f7d78d55f  out/replay.py' | sha256sum -c
+          python3 -O out/replay.py six.zip one.zip > out/results.json
+          echo '9e43911303fe3d632885b5d93bca722ec5c240b23c7a5c0ab7d85a0947ad583d  out/results.json' | sha256sum -c
+          cat out/results.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-mmio-evidence-replay-r30
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
