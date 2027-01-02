@@ -1,0 +1,285 @@
+name: ARM accelerator witness A03
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a03.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  system-execution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Build exact upstream system emulator and execute isolated ELF witnesses
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison clang-18 lld-18 llvm-18
+          dpkg-query -W clang-18 lld-18 llvm-18 libglib2.0-dev libpixman-1-dev > out/packages.txt
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 900 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/executable-sha.txt
+          python3 - <<'PY'
+          import json, pathlib, select, socket, struct, subprocess, time
+          o=pathlib.Path('out').resolve()
+          exe=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          def need(c,m):
+              if not c: raise RuntimeError(m)
+          def compile_probe(a,b,mode):
+              key=f'{mode}-{a}-{b}'
+              s=o/(key+'.s')
+              # The source-pinned virt machine places DDR at zero. ELF loads
+              # code at 0x10000 and output at 0x20000; no device MMIO or firmware.
+              instructions=f' r1 = #{a}\n r2 = #{b}\n r3 = ##0x20000\n'
+              if mode=='scalar':
+                  instructions+=' r0 = add(r1,r2)\n memw(r3+#0) = r0\n'
+              else:
+                  instructions+=' v0 = vsplat(r1)\n v1 = vsplat(r2)\n v2.w = vadd(v0.w,v1.w)\n vmem(r3) = v2\n'
+              s.write_text('.text\n.globl _start\n_start:\n'+instructions+'1:\n jump 1b\n.data\n.balign 128\n.fill 36,4,0xa5a5a5a5\n')
+              obj=o/(key+'.o'); elf=o/(key+'.elf')
+              cmd=['clang-18','--target=hexagon','-mcpu=hexagonv68']
+              if mode=='hvx':cmd+=['-mhvx','-mhvx-length=128B']
+              subprocess.run(cmd+['-c',str(s),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-e','_start','-Ttext=0x10000','-Tdata=0x20000','-o',str(elf),str(obj)],check=True)
+              with (o/(key+'.disasm')).open('w') as f:
+                  subprocess.run(['llvm-objdump-18','-d',str(elf)],stdout=f,check=True)
+              return elf
+          sentinel=struct.pack('<36I',*([0xa5a5a5a5]*36))
+          rows=[]
+          def trial(cpu,a,b,rep,mode,run):
+              label=f'{mode}-{cpu}-{a}-{b}-{rep}-{int(run)}'
+              elf=compile_probe(a,b,mode)
+              sock=o/(label+'.sock')
+              transcript=o/(label+'.qmp.jsonl')
+              traces=o/(label+'.trace')
+              def record(k,x):
+                  with transcript.open('a') as f: f.write(json.dumps({'direction':k,'message':x})+'\n')
+              with (o/(label+'.stderr')).open('w') as err:
+                  p=subprocess.Popen([str(exe),'-machine','virt','-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-kernel',str(elf),'-qmp','unix:'+str(sock)+',server=on,wait=off','-d','in_asm','-D',str(traces)],stdout=subprocess.DEVNULL,stderr=err)
+                  try:
+                      for _ in range(100):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('emulator startup failed')
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as conn:
+                          conn.settimeout(4);conn.connect(str(sock)); f=conn.makefile('rb')
+                          greeting=json.loads(f.readline());record('rx',greeting);need('QMP' in greeting,'missing greeting')
+                          index=0
+                          def q(command,args=None):
+                              nonlocal index
+                              index+=1
+                              msg={'execute':command,'id':index}
+                              if args is not None:msg['arguments']=args
+                              record('tx',msg);conn.sendall((json.dumps(msg)+'\n').encode())
+                              while True:
+                                  raw=f.readline();need(raw,'QMP EOF')
+                                  data=json.loads(raw);record('rx',data)
+                                  if 'event' in data:continue
+                                  need(data.get('id')==index and 'return' in data and 'error' not in data,repr(data))
+                                  return data['return']
+                          def capture(suffix):
+                              path=o/(label+'.'+suffix)
+                              q('pmemsave',{'val':0x20000,'size':144,'filename':str(path)})
+                              raw=path.read_bytes();need(len(raw)==144,'memory size')
+                              return raw
+                          q('qmp_capabilities')
+                          need(not q('query-status')['running'],'initial running')
+                          before=capture('before.bin');need(before==sentinel,'preimage')
+                          q('query-cpus-fast')
+                          if run:
+                              q('cont')
+                              time.sleep(.15)
+                              q('stop')
+                          need(not q('query-status')['running'],'final running')
+                          after=capture('after.bin')
+                          q('human-monitor-command',{'command-line':'info registers'})
+                          q('quit')
+                      p.wait(timeout=5);need(p.returncode==0,'unclean exit')
+                  finally:
+                      if p.poll() is None:p.kill();p.wait(timeout=5)
+              count=32 if mode=='hvx' else 1
+              expect=struct.pack('<'+'I'*count,*([a+b]*count))+sentinel[count*4:]
+              if not run:
+                  need(after==sentinel,'paused memory changed')
+                  need(after!=expect,'paused false positive')
+                  need(not traces.exists() or traces.stat().st_size==0,'paused trace not empty')
+              else:
+                  need(after==expect,'guest result or guard mismatch')
+                  need(after!=struct.pack('<'+'I'*count,*([a+b+1]*count))+sentinel[count*4:],'wrong oracle')
+                  need(traces.exists() and traces.stat().st_size>0,'missing executed trace')
+              rows.append(dict(cpu=cpu,a=a,b=b,rep=rep,mode=mode,resumed=run,status='PASS',expected=a+b if run else None,observed=list(struct.unpack('<36I',after)),trace_bytes=traces.stat().st_size if traces.exists() else 0))
+              (o/'system-results.json').write_text(json.dumps(rows,indent=2))
+          failures=[]
+          for cpu in ('v68','v69','v73'):
+              for a,b in ((3,4),(17,25),(127,126)):
+                  for rep in range(2):
+                      try:trial(cpu,a,b,rep,'scalar',True)
+                      except Exception as e:failures.append(dict(cpu=cpu,a=a,b=b,rep=rep,mode='scalar',error=str(e)))
+              try:trial(cpu,3,4,0,'scalar',False)
+              except Exception as e:failures.append(dict(cpu=cpu,mode='paused',error=str(e)))
+          # HVX is a candidate, not an asserted hardware feature. No synthetic
+          # enabling of proprietary registers; retain exact refusal or fault.
+          for cpu in ('v68','v69','v73'):
+              try:trial(cpu,17,25,0,'hvx',True)
+              except Exception as e:failures.append(dict(cpu=cpu,mode='hvx',error=str(e)))
+          (o/'failures.json').write_text(json.dumps(failures,indent=2))
+          print(json.dumps({'scalar_pass':sum(r['mode']=='scalar' and r['resumed'] for r in rows),'paused_pass':sum(not r['resumed'] for r in rows),'hvx_pass':sum(r['mode']=='hvx' for r in rows),'failures':failures}))
+          need(sum(r['mode']=='scalar' and r['resumed'] for r in rows)==18,'scalar cohort incomplete')
+          need(sum(not r['resumed'] for r in rows)==3,'paused cohort incomplete')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a03-hexagon-native-system
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  fastrpc-abi:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Compile exact public UAPI layout and ioctl witness without device access
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          base=https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          curl -fLsS --retry 2 "$base/include/uapi/misc/fastrpc.h" -o out/fastrpc.h
+          curl -fLsS --retry 2 "$base/drivers/misc/fastrpc.c" -o out/fastrpc.c
+          sha256sum out/fastrpc.h out/fastrpc.c > out/source-sha.txt
+          uname -a > out/host.txt
+          cat > out/abi.c <<'C'
+          #include <sys/ioctl.h>
+          #include <stddef.h>
+          #include <stdio.h>
+          #include <stdint.h>
+          #include "fastrpc.h"
+          #define NEED(x) do{if(!(x)){fprintf(stderr,"failed at %d: %s\n",__LINE__,#x);return 1;}}while(0)
+          #define SZ(t,n) NEED(sizeof(struct t)==(n));printf("size %s %zu\n",#t,sizeof(struct t))
+          #define OFF(t,f,n) NEED(offsetof(struct t,f)==(n));printf("offset %s.%s %zu\n",#t,#f,offsetof(struct t,f))
+          #define CMD(c,n,s,d) NEED(_IOC_TYPE(c)=='R' && _IOC_NR(c)==(n) && _IOC_SIZE(c)==(s) && _IOC_DIR(c)==(d));printf("ioctl %s 0x%08lx nr=%lu size=%lu dir=%lu\n",#c,(unsigned long)(c),(unsigned long)_IOC_NR(c),(unsigned long)_IOC_SIZE(c),(unsigned long)_IOC_DIR(c))
+          int main(void) {
+            SZ(fastrpc_invoke_args,24); OFF(fastrpc_invoke_args,ptr,0);OFF(fastrpc_invoke_args,length,8);OFF(fastrpc_invoke_args,fd,16);OFF(fastrpc_invoke_args,reserved,20);
+            SZ(fastrpc_invoke,16);OFF(fastrpc_invoke,handle,0);OFF(fastrpc_invoke,sc,4);OFF(fastrpc_invoke,args,8);
+            SZ(fastrpc_init_create,24);OFF(fastrpc_init_create,file,16);
+            SZ(fastrpc_alloc_dma_buf,16);OFF(fastrpc_alloc_dma_buf,size,8);
+            SZ(fastrpc_req_mmap,32);OFF(fastrpc_req_mmap,vaddrin,8);OFF(fastrpc_req_mmap,size,16);OFF(fastrpc_req_mmap,vaddrout,24);
+            SZ(fastrpc_req_munmap,16);OFF(fastrpc_req_munmap,size,8);
+            CMD(FASTRPC_IOCTL_ALLOC_DMA_BUFF,1,16,3);CMD(FASTRPC_IOCTL_FREE_DMA_BUFF,2,4,3);
+            CMD(FASTRPC_IOCTL_INVOKE,3,16,3);CMD(FASTRPC_IOCTL_INIT_ATTACH,4,0,0);
+            CMD(FASTRPC_IOCTL_INIT_CREATE,5,24,3);CMD(FASTRPC_IOCTL_MMAP,6,32,3);
+            CMD(FASTRPC_IOCTL_MUNMAP,7,16,3);CMD(FASTRPC_IOCTL_INIT_ATTACH_SNS,8,0,0);
+            NEED(FASTRPC_IOCTL_INVOKE!=_IOC(_IOC_READ|_IOC_WRITE,'R',3,8));
+            NEED(FASTRPC_IOCTL_INVOKE!=_IOC(_IOC_READ|_IOC_WRITE,'X',3,16));
+            NEED(FASTRPC_IOCTL_INVOKE!=_IOC(_IOC_READ,'R',3,16));
+            puts("ABI_LAYOUT_PASS six structs eight command encodings three mutated encodings rejected; no ioctl invoked");
+            return 0;
+          }
+          C
+          gcc -Wall -Wextra -Werror -O2 out/abi.c -o out/abi
+          out/abi | tee out/abi.log
+          python3 - <<'PY'
+          import json,re,pathlib
+          p=pathlib.Path('out/fastrpc.c')
+          lines=p.read_text().splitlines()
+          patterns={'invoke':'fastrpc_internal_invoke|fastrpc_invoke','transport':'rpmsg_send|rpmsg_trysend|rpmsg_driver','completion':'complete\\(|wait_for_completion','mapping':'dma_buf_attach|dma_buf_map_attachment|dma_map','release':'fastrpc_release|dma_buf_put|dma_buf_detach','refcount':'kref_get|kref_put|refcount_'}
+          out={k:[{'line':i+1,'text':s.strip()} for i,s in enumerate(lines) if re.search(v,s)][:30] for k,v in patterns.items()}
+          pathlib.Path('out/lifecycle.json').write_text(json.dumps({'scope':'exact source anchor inventory; no observed driver execution or target equivalence','anchors':out},indent=2))
+          print({k:len(v) for k,v in out.items()})
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a03-fastrpc-${{ matrix.runner }}
+          path: |
+            out/abi.c
+            out/abi.log
+            out/lifecycle.json
+            out/source-sha.txt
+            out/host.txt
+          retention-days: 7
+          if-no-files-found: warn
+  archive-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Independently re-read five A02 public evidence archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,io,json,os,pathlib,re,subprocess,zipfile
+          pins=[
+            (15847830328,'c854e1b4e5b939a447e14c85543ce88793b15423b6fdd3e8c39876f934129018','vulkan-x64'),
+            (15847805302,'e2c445d5e3a13826c300b1894536532308804bb1f0593ee1aa00a16cda52ccbb','vulkan-arm'),
+            (15847293546,'78d0b7b5ea43eac2f01dbcc662a667f9a9c97b84dbd07f3240478e4bfdb9e3b6','abi'),
+            (15847109834,'abe6ded35e912b76e3cb3d2547dea2ed2e36c08c5a2fd1e98c741214396dbf94','a01-audit'),
+            (15846028540,'48dea605e3efbe44485438042f29e2971315fb6ba20abd783a7e4d616157d605','system-build')]
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          receipts=[];vulkan=[]
+          for aid,digest,kind in pins:
+              url=f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{aid}/zip"
+              raw=subprocess.check_output(['curl','-fLsS','--retry','2','--max-time','60','-H','Authorization: Bearer '+os.environ['GH_TOKEN'],url])
+              need(sha(raw)==digest,'digest '+kind)
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  need(z.testzip() is None,'CRC')
+                  names=[n for n in z.namelist() if not n.endswith('/')]
+                  by={pathlib.PurePosixPath(n).name:n for n in names}
+                  need(len(by)==len(names),'duplicate identity')
+                  def read(n):return z.read(by[n])
+                  result={}
+                  if kind.startswith('vulkan'):
+                      log=read('compute.log').decode()
+                      need('CPU ICD: llvmpipe' in log,'software renderer')
+                      rows=[]
+                      for n,s,r,total,wrong,guard in re.findall(r'n=(\d+) seed=(\d+) rep=(\d+) sum=(\d+) wrong=(\d+) guard=(\d+) PASS',log):
+                          n,s,r,total,wrong,guard=map(int,(n,s,r,total,wrong,guard))
+                          need(total==sum(((i*17+s)*3+7)&0xffffffff for i in range(n)) and wrong==n and guard==256-n,'oracle')
+                          rows.append((n,s,r,total,wrong,guard))
+                      need(len(rows)==27 and {x[:3] for x in rows}=={(n,s,r) for n in (32,64,128) for s in (0,19,4294967280) for r in range(3)},'coverage')
+                      vulkan.append(sorted(rows));result={'cases':27,'compute_log_sha':sha(read('compute.log'))}
+                  elif kind=='abi':
+                      data=json.loads(read('abi-census.json'))
+                      observed=[x for x in data['rows'] if x['status']=='SOURCE_OBSERVED']
+                      need(len(observed)==10 and len(data['rows'])==11,'ABI census')
+                      need(all(x['commit']=='9667b2552f4ce199872b6f6cd7ae475ccc59c6ef' for x in data['rows']),'kernel pin')
+                      result={'source_paths':len(observed),'missing':1}
+                  elif kind=='a01-audit':
+                      data=json.loads(read('audit.json'));need(len(data)==6 and sum(len(r['cases']) for r in data)==52,'A01 audit')
+                      result={'archives':6,'cases':52}
+                  else:
+                      need(read('source-sha.txt').decode().strip()=='4fc49f46dc95d4a27de2509e7fceb2931e91faeb','QEMU pin')
+                      need(read('status.txt').decode().strip()=='BUILT_MACHINE_CENSUS_ONLY','system marker')
+                      need('v69' in read('cpus.txt').decode() and 'v73' in read('cpus.txt').decode() and 'virt' in read('machines.txt').decode(),'system census')
+                      result={'scope':'actual build; no guest execution'}
+                  receipts.append({'id':aid,'kind':kind,'sha256':digest,'bytes':len(raw),'result':result})
+                  pathlib.Path('out/audit.json').write_text(json.dumps(receipts,indent=2))
+          need(len(vulkan)==2 and vulkan[0]==vulkan[1],'cross-host result mismatch')
+          print('VERIFIED 5 archives; 54 Vulkan cases; identical ordered numerical cohort across hosts')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a03-a02-independent-audit
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
