@@ -1,93 +1,77 @@
+"""Synthetic public passive runner-template probes; never infer T8 admission."""
 from __future__ import annotations
 
 import importlib.util
-import pathlib
+from pathlib import Path
+import sys
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-
-SPEC_CONTRACT = importlib.util.spec_from_file_location(
-    "runner_runtime_template_contract",
-    ROOT / "scripts" / "runner_runtime_template_contract.py",
-)
-CONTRACT = importlib.util.module_from_spec(SPEC_CONTRACT)
-assert SPEC_CONTRACT and SPEC_CONTRACT.loader
-SPEC_CONTRACT.loader.exec_module(CONTRACT)
-
-SPEC_PROBE = importlib.util.spec_from_file_location(
-    "runner_runtime_template_probe",
-    ROOT / "scripts" / "runner_runtime_template_probe.py",
-)
-PROBE = importlib.util.module_from_spec(SPEC_PROBE)
-assert SPEC_PROBE and SPEC_PROBE.loader
-SPEC_PROBE.loader.exec_module(PROBE)
-
-CATALOG = ROOT / "config" / "runner-runtime-templates.json"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
-def receipt(system: str, arch: str):
-    return {
-        "schema": "github-runner-capability/v1",
-        "runner": {
-            "system": system,
-            "architecture": arch,
-            "machine": arch,
-        },
-    }
+def load_module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+contract = load_module("runner_runtime_template_contract", "runner_runtime_template_contract.py")
+probe = load_module("runner_runtime_template_probe", "runner_runtime_template_probe.py")
+
+
+def receipt(system="Linux", arch="x86_64", schema=None):
+    return {"schema": probe.census.SCHEMA if schema is None else schema,
+            "runner": {"system": system, "architecture": arch}}
 
 
 class RunnerRuntimeTemplatePassiveProbeTests(unittest.TestCase):
-    def setUp(self):
-        self.catalog = CONTRACT.load(CATALOG)
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = contract.load(ROOT / "config" / "runner-runtime-templates.json")
 
-    def test_linux_x64_match_is_inconclusive_not_admitted(self):
-        result = PROBE.evaluate_passive(
-            self.catalog,
-            "truenas-ubuntu-24.04-x64",
-            receipt("Linux", "x86_64"),
-        )
+    def test_linux_x64_agreement_is_inconclusive_not_admitted(self):
+        result = probe.evaluate_passive(self.doc, "synthetic-linux-x64-vm", receipt())
         self.assertTrue(result["passive_platform_arch_match"])
         self.assertEqual(result["classification"], "INCONCLUSIVE")
+        self.assertTrue(result["t2_passive_observation_complete"])
         self.assertFalse(result["oracleSatisfied"])
         self.assertFalse(result["t3_primitive_oracles_claimed"])
         self.assertFalse(result["t4_representative_workloads_claimed"])
         self.assertFalse(result["placement_admitted"])
 
     def test_cross_architecture_mismatch_is_negative(self):
-        result = PROBE.evaluate_passive(
-            self.catalog,
-            "bigmac-ubuntu-24.04-arm64",
-            receipt("Linux", "x86_64"),
-        )
+        result = probe.evaluate_passive(self.doc, "synthetic-windows-arm64", receipt("Windows", "AMD64"))
         self.assertFalse(result["passive_platform_arch_match"])
         self.assertEqual(result["classification"], "NEGATIVE_OBSERVATION")
         self.assertFalse(result["placement_admitted"])
 
-    def test_enhanced_profile_resolves_through_compatible_base_reference(self):
-        result = PROBE.evaluate_passive(
-            self.catalog,
-            "truenas-linux-x64-nvidia-gpu",
-            receipt("Linux", "amd64"),
-        )
+    def test_enhanced_candidate_resolves_only_through_first_compatible_base(self):
+        result = probe.evaluate_passive(self.doc, "synthetic-enhanced-linux-x64", receipt())
         self.assertEqual(result["candidate_classification"], "SOVEREIGN_ENHANCED")
-        self.assertEqual(result["compatible_base"], "truenas-ubuntu-24.04-x64")
+        self.assertEqual(result["compatible_base"], "synthetic-linux-x64-vm")
         self.assertEqual(result["reference"], "ubuntu-24.04")
-        self.assertIn("gpu:device-visible-in-runner", result["required_local_oracles"])
+        self.assertIn("primitive:fictional-extra-capability", result["required_local_oracles"])
         self.assertFalse(result["placement_admitted"])
 
-    def test_macos_arm_normalization(self):
-        result = PROBE.evaluate_passive(
-            self.catalog,
-            "bigmac-macos-26-arm64",
-            receipt("Darwin", "arm64"),
-        )
+    def test_nonstandard_platform_name_normalizes_to_linux(self):
+        result = probe.evaluate_passive(self.doc, "synthetic-linux-slim-x64", receipt("LINUX", "amd64"))
+        self.assertEqual(result["observed"]["platform"], "linux")
+        self.assertEqual(result["observed"]["architecture"], "x64")
         self.assertTrue(result["passive_platform_arch_match"])
-        self.assertEqual(result["observed"]["platform"], "macos")
-        self.assertEqual(result["observed"]["architecture"], "arm64")
+
+    def test_wrong_census_schema_cannot_earn_passive_rung(self):
+        result = probe.evaluate_passive(self.doc, "synthetic-linux-x64-vm", receipt(schema="foreign.census/v1"))
+        self.assertFalse(result["t2_passive_observation_complete"])
+        self.assertFalse(result["placement_admitted"])
+        self.assertFalse(result["oracleSatisfied"])
 
     def test_unknown_candidate_fails_closed(self):
-        with self.assertRaises(PROBE.ProbeError):
-            PROBE.evaluate_passive(self.catalog, "ubuntu-latest-local", receipt("Linux", "x86_64"))
+        with self.assertRaises(probe.ProbeError):
+            probe.evaluate_passive(self.doc, "synthetic-not-listed", receipt())
 
 
 if __name__ == "__main__":
