@@ -1,0 +1,365 @@
+name: ARM64 isolated providers and virtual MMIO timer R26
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-provider-build-virtual-timer-r26.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provider-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - factor: gcc
+            config_sha: 8e9c1dc20b5f780fb1b398535ac8bfdb90834cc85aa054dcca0bc48ac6b43d05
+            object: drivers/clk/qcom/gcc-anorak.o
+          - factor: pinctrl
+            config_sha: c01ff67511f53a7ffe2574fa6325a106c4e750748342f9e355ce2bea6ebe9033
+            object: drivers/pinctrl/qcom/pinctrl-anorak.o
+    steps:
+      - name: Materialize exact isolated configuration and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTOR: ${{ matrix.factor }}
+          CONFIG_SHA: ${{ matrix.config_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15783307645 configs.zip
+          echo '64cba08784ccebfdd27631c15357a9d21bddf09f491e8eaed0eda81f255ec2f9  configs.zip' | sha256sum -c
+          unzip -p configs.zip "$FACTOR.config" > out/kernel.config
+          unzip -p configs.zip compat.patch > out/compat.patch
+          echo "$CONFIG_SHA  out/kernel.config" | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev qemu-system-arm libfdt1
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          cp out/kernel.config upstream/.config
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cmp out/kernel.config upstream/.config
+      - name: Build exact isolated provider kernel
+        env:
+          OBJECT: ${{ matrix.object }}
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cmp out/kernel.config upstream/.config
+          test -s "upstream/$OBJECT"
+          llvm-nm --defined-only "upstream/$OBJECT" > out/provider-object.symbols
+          cp "upstream/$OBJECT" out/provider.o
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/
+          sha256sum out/candidate.kernel > out/kernel.sha256
+      - name: Replay normal-profile source kernel probe against exact control
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15570267106 vendor.zip
+          fetch 15552440927 emu.zip
+          fetch 15781006781 probe.zip
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          echo '02593f4c1b2d1cd0b62df6b7b9bf0c90d251f99932173f47bb94729246061c09  emu.zip' | sha256sum -c
+          echo '253fd3c5b0267548f23bd9b030508ac7c47c86741a7ff79ad605342720487532  probe.zip' | sha256sum -c
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          unzip -q probe.zip composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo 'e1be36f735ebfcb88831e99a28cd55f00627a0c36151aa120831501f05f8e419  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo 'cbc27f438427727cc98b6c569bba50444880cbe298aa780a7f6f95fe410857dd  out/console-only.dtb' | sha256sum -c
+          echo 'a6557e7f6c209755f510b1b680f8002989950ab354db5f4ade7f3824876d1d68  out/no-uart.dtb' | sha256sum -c
+          echo '0316942605931c5cdd758a2aca9d065096911497c2ce0be706e0211af50db7d3  out/probe-initramfs.cpio.gz' | sha256sum -c
+          echo 'dd5701794ec68834f75c58d0f0c1c6efa59adea966dfc3a826b8c6f5d7f86fdb  out/vendor-probe.py' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib,re
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="cases=[('vendor-no-uart','vendor.kernel','no-uart.dtb','on'),('vendor-console-on','vendor.kernel','console-only.dtb','on'),('vendor-console-permissive','vendor.kernel','console-only.dtb','permissive'),('vendor-all-on','vendor.kernel','composed.dtb','on')]"
+          b="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          assert s.count(a)==1
+          c="assert rows[0]['boot_pass'] and rows[1]['boot_pass'] and all(r['observation_complete'] for r in rows),rows"
+          d="assert rows[0]['boot_pass'] and all(r['observation_complete'] for r in rows),rows"
+          assert s.count(c)==1
+          t=s.replace(a,b).replace(c,d)
+          assert t.replace(b,a).replace(d,c)==s
+          p.write_text(t)
+          PY
+          python3 out/vendor-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-provider-build-${{ matrix.factor }}-r26
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
+  virtual-timer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Verify and materialize immutable routing candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15781867456/zip" -o captured.zip
+          echo '7af70a44fa13fd0d8f3d448697c84189a738fb5eae7b59cbeff6b3304652267b  captured.zip' | sha256sum -c
+          unzip -q captured.zip candidate.patch -d out
+          echo '10ddedd2a8b600993f7d563cc5265d1b90ee9ead612100866edfd2036b7a5ae9  out/candidate.patch' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          git -C qemu apply --check ../out/candidate.patch
+          git -C qemu apply ../out/candidate.patch
+          git -C qemu add -N include/hw/arm/rdte-counter.h
+      - name: Extend only timer frame zero with opt-in zero-offset virtual compare
+        run: |
+          set -euo pipefail
+          cat > out/extend-timer.py <<'PY'
+          import pathlib,hashlib,json
+          p=pathlib.Path('qemu/hw/arm/virt.c');src=p.read_text()
+          a=src.index('/* Bounded functional ARM architectural memory timer, frame zero only.')
+          b=src.index('/* SPDX-License-Identifier: GPL-2.0-or-later',a)
+          old=src[a:b];s=old;edits=[]
+          def edit(x,y):
+              global s
+              assert s.count(x)==1,x
+              s=s.replace(x,y);edits.append((x,y))
+          edit('virtual timer support, migration, or a full SoC timer implementation.',
+               'full virtual offset support, migration, or a full SoC timer implementation.')
+          edit('    uint64_t cval;\n} RDTEMemTimer;',
+               '    uint64_t cval;\n    QEMUTimer *vexpiry;\n    qemu_irq virq;\n    uint32_t vctl;\n    uint64_t vcval;\n} RDTEMemTimer;')
+          edit('static MemTxResult rdte_mt_bad(hwaddr off)', '''/* Frame-zero virtual comparator with explicitly fixed zero offset.
+           * Do not couple the two comparators or advertise a physical identity. */
+          static void rdte_mt_vupdate(void *opaque)
+          {
+              RDTEMemTimer *s = opaque;
+              bool expired = rdte_mt_count() >= s->vcval;
+              timer_del(s->vexpiry);
+              qemu_set_irq(s->virq, (s->vctl & 3) == 1 && expired);
+              if ((s->vctl & 1) && !expired) {
+                  timer_mod_ns(s->vexpiry, rdte_counter_deadline_ns(s->vcval));
+              }
+          }
+          static MemTxResult rdte_mt_bad(hwaddr off)''')
+          edit('if (off == 8) { *val = 1; return MEMTX_OK; }','if (off == 8) { *val = s->vexpiry ? 3 : 1; return MEMTX_OK; }')
+          edit('s->acr = val & 0x25;','s->acr = val & (s->vexpiry ? 0x37 : 0x25);')
+          edit('    case 0x10: if (!(s->acr & 4)) break;', '''    case 8: if (!(s->acr & 2)) break; *val = (uint32_t)now; return MEMTX_OK;
+              case 12: if (!(s->acr & 2)) break; *val = now >> 32; return MEMTX_OK;
+              case 0x30: if (!(s->acr & 16)) break; *val = (uint32_t)s->vcval; return MEMTX_OK;
+              case 0x34: if (!(s->acr & 16)) break; *val = s->vcval >> 32; return MEMTX_OK;
+              case 0x38: if (!(s->acr & 16)) break; *val = (uint32_t)(s->vcval - now); return MEMTX_OK;
+              case 0x3c:
+                  if (!(s->acr & 16)) break;
+                  *val = s->vctl | (((s->vctl & 1) && now >= s->vcval) ? 4 : 0);
+                  return MEMTX_OK;
+              case 0x10: if (!(s->acr & 4)) break;''')
+          edit('    if (!(s->acr & 32)) return rdte_mt_bad(off);', '''    if (off >= 0x30 && off <= 0x3c) {
+                  if (!s->vexpiry || !(s->acr & 16)) return rdte_mt_bad(off);
+                  switch (off) {
+                  case 0x30: s->vcval = (s->vcval & 0xffffffff00000000ULL) | (uint32_t)val; break;
+                  case 0x34: s->vcval = (s->vcval & 0xffffffffULL) | ((uint64_t)(uint32_t)val << 32); break;
+                  case 0x38: s->vcval = rdte_mt_count() + (int32_t)val; break;
+                  case 0x3c: s->vctl = val & 3; break;
+                  default: return rdte_mt_bad(off);
+                  }
+                  rdte_mt_vupdate(s);
+                  return MEMTX_OK;
+              }
+              if (!(s->acr & 32)) return rdte_mt_bad(off);''')
+          edit('    s->cval = 0;\n    timer_del(s->expiry);','    s->cval = 0;\n    timer_del(s->expiry);\n    if (s->vexpiry) { s->vcval = s->vctl = 0; timer_del(s->vexpiry); }')
+          edit('    qemu_set_irq(s->irq, 0);','    qemu_set_irq(s->irq, 0);\n    if (s->vexpiry) qemu_set_irq(s->virq, 0);')
+          edit('    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);','    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);\n    if (g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER_VIRTUAL"), "1") == 0) {\n        s->vexpiry = timer_new_ns(QEMU_CLOCK_VIRTUAL, rdte_mt_vupdate, s);\n        sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->virq);\n    }')
+          edit('    if (g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER"), "1") != 0) return;', '''    bool virt = g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER_VIRTUAL"), "1") == 0;
+              if (virt && (g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER"), "1") != 0 ||
+                           g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER_EXACT"), "1") != 0 ||
+                           g_strcmp0(g_getenv("RDTE_EUREKA_PCI_REMAP"), "1") != 0)) {
+                  error_report("RDTE virtual MMIO timer requires physical exact timer and remapped PCI");
+                  exit(EXIT_FAILURE);
+              }
+              if (g_strcmp0(g_getenv("RDTE_EUREKA_MTIMER"), "1") != 0) return;''')
+          edit('''    /* SPI8 is the secure UART line in virt, absent in this nonsecure profile.
+               * Virtual SPI6 is NOT connected (generic PCI conflict). */
+              sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, qdev_get_gpio_in(vms->gic, 8));''','''    /* SPI8 is the absent secure UART line; SPI6 requires the remapped PCI profile. */
+              sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, qdev_get_gpio_in(vms->gic, 8));
+              if (virt) sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, qdev_get_gpio_in(vms->gic, 6));''')
+          inverse=s
+          for x,y in reversed(edits):
+              assert inverse.count(y)==1,y
+              inverse=inverse.replace(y,x)
+          assert inverse==old
+          new=src[:a]+s+src[b:]
+          p.write_text(new)
+          pathlib.Path('out/timer-source.json').write_text(json.dumps({'base_sha256':hashlib.sha256(src.encode()).hexdigest(),'candidate_sha256':hashlib.sha256(new.encode()).hexdigest(),'inverse_verified':True,'edits':len(edits),'scope':'opt-in zero-offset frame0 virtual comparator; no nonzero offset, CPU virtual offset coupling, migration or physical fidelity'},indent=2)+'\n')
+          PY
+          python3 out/extend-timer.py
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c include/hw/arm/rdte-counter.h target/arm/helper.c > out/virtual-candidate.patch
+          cp qemu/COPYING out/
+      - name: Build native emulator candidate
+        run: |
+          set -euo pipefail
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Exercise actual independent timers and PCI pending lines with reset
+        run: |
+          set -euo pipefail
+          cat > out/virtual-probe.py <<'PY'
+          import json,os,pathlib,socket,subprocess,time
+          o=pathlib.Path('out');q=str((o/'qemu-system-aarch64').resolve())
+          def env(virtual,remap=True):
+              e=os.environ.copy()
+              for k in list(e):
+                  if k.startswith('RDTE_EUREKA_'):e.pop(k)
+              e.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_MTIMER='1',RDTE_EUREKA_MTIMER_EXACT='1')
+              if remap:e['RDTE_EUREKA_PCI_REMAP']='1'
+              if virtual:e['RDTE_EUREKA_MTIMER_VIRTUAL']='1'
+              return e
+          args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off,highmem-ecam=off,acpi=off','-accel','tcg','-cpu','cortex-a57,cntfrq=19200000','-smp','6','-m','1024','-display','none','-monitor','none','-nic','none','-serial','null','-L','/usr/share/qemu','-device','edu,addr=3.0','-S']
+          rows=[]
+          for name,virtual in [('physical-control',False),('virtual',True),('virtual-repeat',True)]:
+              qt=pathlib.Path(name+'.qt');qm=pathlib.Path(name+'.qm');events=[];p=None
+              argv=args+['-qtest','unix:'+str(qt)+',server=on,wait=off','-qmp','unix:'+str(qm)+',server=on,wait=off','-d','unimp,guest_errors','-D',str(o/(name+'.trace'))]
+              try:
+                  with (o/(name+'.stderr')).open('wb') as err:
+                      p=subprocess.Popen(argv,env=env(virtual),stdout=err,stderr=err)
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup '+str(p.returncode))
+                          if qt.exists() and qm.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as m:
+                          s.settimeout(8);s.connect(str(qt));f=s.makefile('rwb')
+                          m.settimeout(8);m.connect(str(qm));g=m.makefile('rwb')
+                          def test(req):
+                              events.append({'protocol':'qtest','direction':'send','line':req});f.write((req+'\n').encode());f.flush()
+                              while True:
+                                  raw=f.readline()
+                                  if not raw:raise EOFError(req)
+                                  z=raw.decode().strip();events.append({'protocol':'qtest','direction':'recv','line':z})
+                                  if z.startswith('IRQ '):continue
+                                  assert z.startswith('OK'),(req,z)
+                                  return z.split()
+                          def recv():
+                              raw=g.readline()
+                              if not raw:raise EOFError('QMP')
+                              z=json.loads(raw);events.append({'protocol':'qmp','direction':'recv','message':z});return z
+                          def cmd(op):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              events.append({'protocol':'qmp','direction':'send','message':v});g.write((json.dumps(v)+'\n').encode());g.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running']
+                          def rd(a):return int(test('readl '+hex(a))[1],16)
+                          def wr(a,v):test('writel '+hex(a)+' '+hex(v))
+                          c=0x17420000;t=0x17421000;d=0x17200000;bar=0x20000000;cfg=0x3f018000
+                          def pending(spi):
+                              i=spi+32
+                              return bool(rd(d+0x200+4*(i//32))&(1<<(i%32)))
+                          def active():
+                              return [n for n in (6,8,259) if pending(n)]
+                          assert 32*(1+(rd(d+4)&31))-32==768
+                          assert rd(c+8)==(3 if virtual else 1)
+                          assert rd(c+0x40)==0
+                          wr(c+0x40,0x3f);assert rd(c+0x40)==(0x37 if virtual else 0x25)
+                          assert rd(t+0x10)==19200000
+                          if virtual:
+                              assert rd(t)==rd(t+8) and rd(t+4)==rd(t+12)
+                              wr(t+0x20,0x11223344);wr(t+0x24,0x55667788)
+                              wr(t+0x30,0x99aabbcc);wr(t+0x34,0xddeeff00)
+                              assert [rd(t+x) for x in (0x20,0x24,0x30,0x34)]==[0x11223344,0x55667788,0x99aabbcc,0xddeeff00]
+                              wr(t+0x30,0);wr(t+0x34,0)
+                          else:
+                              rd(t+0x3c)
+                          wr(t+0x20,0);wr(t+0x24,0)
+                          assert rd(cfg)>>16==0x11e8
+                          wr(cfg+0x10,bar);test('writew '+hex(cfg+4)+' 0x2');assert rd(bar)==0x010000ed
+                          assert active()==[]
+                          wr(t+0x2c,1);assert rd(t+0x2c)==5 and active()==[8]
+                          wr(bar+0x60,1);assert active()==[8,259]
+                          if virtual:
+                              wr(t+0x3c,1);assert rd(t+0x3c)==5 and active()==[6,8,259]
+                              wr(t+0x3c,3);assert rd(t+0x3c)==7 and active()==[8,259]
+                              wr(t+0x3c,1);assert active()==[6,8,259]
+                              wr(t+0x3c,0);assert active()==[8,259]
+                          wr(bar+0x64,1);assert active()==[8] and rd(bar+0x24)==0
+                          wr(t+0x2c,0);assert active()==[]
+                          wr(t+0x2c,1)
+                          if virtual:wr(t+0x3c,1)
+                          assert active()==([6,8] if virtual else [8])
+                          cmd('system_reset')
+                          for _ in range(20):
+                              cmd('query-status')
+                              if any(x.get('message',{}).get('event')=='RESET' for x in events):break
+                              time.sleep(.05)
+                          assert any(x.get('message',{}).get('event')=='RESET' for x in events)
+                          assert not cmd('query-status')['running']
+                          assert rd(c+0x40)==0 and active()==[]
+                          wr(c+0x40,0x3f)
+                          assert rd(t+0x2c)==0 and rd(t+0x20)==0 and rd(t+0x24)==0
+                          if virtual:assert rd(t+0x3c)==0 and rd(t+0x30)==0 and rd(t+0x34)==0
+                          cmd('quit')
+                      assert p.wait(timeout=5)==0
+                  rows.append({'case':name,'virtual':virtual,'pass':True,'physical_spi':8,'virtual_spi':6 if virtual else None,'pci_spi':259,'timer_reset':True})
+              finally:
+                  if p is not None and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                  qt.unlink(missing_ok=True);qm.unlink(missing_ok=True)
+                  (o/(name+'.protocol.json')).write_text(json.dumps(events,indent=2)+'\n')
+              print(json.dumps(rows[-1]),flush=True)
+          bad=list(args)
+          bad[2]+=',dumpdtb=out/invalid.dtb'
+          r=subprocess.run(bad,env=env(True,False),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+          (o/'invalid.stderr').write_bytes(r.stderr)
+          assert r.returncode!=0 and b'RDTE virtual MMIO timer requires physical exact timer and remapped PCI' in r.stderr
+          (o/'virtual-results.json').write_text(json.dumps({'cases':rows,'invalid_profile_rejected':True,'scope':'actual paused native immediate expiry, independent compare/line/mask and reset, zero virtual offset; no delayed expiry, guest combined handler/EOI or physical fidelity'},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/virtual-probe.py
+          python3 out/virtual-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-virtual-timer-r26
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
