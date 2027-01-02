@@ -1,0 +1,67 @@
+name: Network R0 offline dual-input gate and wired AP guard
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/network-r0-preflight.yml'
+      - 'qualification/network_r0/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-r0-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fixture-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Checkout reviewed public-safe PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Execute Go race and negative-control tests
+        env:
+          GO111MODULE: off
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/network-r0"
+          go version | tee "$RUNNER_TEMP/network-r0/toolchain.txt"
+          go test -race -count=1 -v ./qualification/network_r0 | tee "$RUNNER_TEMP/network-r0/tests.log"
+      - name: Execute bounded pending-readiness fixture
+        env:
+          GO111MODULE: off
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./qualification/network_r0 -fixture qualification/network_r0/fixture-pending.json > "$RUNNER_TEMP/network-r0/verdict.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          p = Path(os.environ["RUNNER_TEMP"])/"network-r0/verdict.json"
+          a = json.loads(p.read_text())
+          assert a["structural_ready"] is False
+          assert a["network_candidate_valid"] is True
+          assert a["physical_qualified"] is False
+          assert a["native_mesh_qualified"] is False
+          assert a["fixture_only"] is True
+          assert len(a["reasons"]) == 4
+          print("Independent offline negative/hold control PASS")
+          PY
+          sha256sum "$RUNNER_TEMP/network-r0/verdict.json" | tee "$RUNNER_TEMP/network-r0/sha256.txt"
+      - name: Preserve only synthetic derived evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-r0-preflight-synthetic
+          path: |
+            ${{ runner.temp }}/network-r0/toolchain.txt
+            ${{ runner.temp }}/network-r0/tests.log
+            ${{ runner.temp }}/network-r0/verdict.json
+            ${{ runner.temp }}/network-r0/sha256.txt
+          if-no-files-found: warn
+          retention-days: 7
