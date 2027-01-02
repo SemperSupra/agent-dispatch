@@ -1,0 +1,252 @@
+name: ARM64 UFS pin register and GCC RPMh dependency R28
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-ufs-rpmh-r28.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provider-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - factor: combined
+            config_sha: 004cc0bfa3844bd76eb6c3fdf75f91ddab8e33f64f030b03073c4c3eaa84d570
+            object: drivers/clk/qcom/gcc-anorak.o
+    steps:
+      - name: Materialize exact isolated configuration and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTOR: ${{ matrix.factor }}
+          CONFIG_SHA: ${{ matrix.config_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15788306288 configs.zip
+          echo '3d990f5f61779036c266869a35526d9207ad502315891329cf578f84e282ef77  configs.zip' | sha256sum -c
+          unzip -p configs.zip "$FACTOR.config" > out/kernel.config
+          unzip -p configs.zip compat.patch > out/compat.patch
+          echo "$CONFIG_SHA  out/kernel.config" | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev qemu-system-arm libfdt1
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          cp out/kernel.config upstream/.config
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cmp out/kernel.config upstream/.config
+      - name: Build exact combined GCC RPMh provider kernel
+        env:
+          OBJECT: ${{ matrix.object }}
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cmp out/kernel.config upstream/.config
+          test -s "upstream/$OBJECT"
+          llvm-nm --defined-only "upstream/$OBJECT" > out/provider-object.symbols
+          cp "upstream/$OBJECT" out/provider.o
+          for file in drivers/clk/qcom/clk-rpmh.o drivers/regulator/rpmh-regulator.o drivers/soc/qcom/cmd-db.o drivers/soc/qcom/rpmh-rsc.o; do
+            test -s "upstream/$file"
+            name="$(basename "$file")"
+            llvm-nm --defined-only "upstream/$file" > "out/$name.symbols"
+            cp "upstream/$file" "out/$name"
+          done
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/
+          sha256sum out/candidate.kernel > out/kernel.sha256
+      - name: Replay normal-profile source kernel probe against exact control
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15786673072 vendor.zip
+          fetch 15552440927 emu.zip
+          fetch 15781006781 probe.zip
+          echo '2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35  vendor.zip' | sha256sum -c
+          echo '02593f4c1b2d1cd0b62df6b7b9bf0c90d251f99932173f47bb94729246061c09  emu.zip' | sha256sum -c
+          echo '253fd3c5b0267548f23bd9b030508ac7c47c86741a7ff79ad605342720487532  probe.zip' | sha256sum -c
+          unzip -p vendor.zip candidate.kernel > out/vendor.kernel
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          unzip -q probe.zip composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          echo 'e39bb9e274fc8f4a132ac5e58f58b5770f34a3f497cd79d5a7c4871f3da32115  out/vendor.kernel' | sha256sum -c
+          echo 'e1be36f735ebfcb88831e99a28cd55f00627a0c36151aa120831501f05f8e419  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo 'cbc27f438427727cc98b6c569bba50444880cbe298aa780a7f6f95fe410857dd  out/console-only.dtb' | sha256sum -c
+          echo 'a6557e7f6c209755f510b1b680f8002989950ab354db5f4ade7f3824876d1d68  out/no-uart.dtb' | sha256sum -c
+          echo '0316942605931c5cdd758a2aca9d065096911497c2ce0be706e0211af50db7d3  out/probe-initramfs.cpio.gz' | sha256sum -c
+          echo 'dd5701794ec68834f75c58d0f0c1c6efa59adea966dfc3a826b8c6f5d7f86fdb  out/vendor-probe.py' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib,re
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="cases=[('vendor-no-uart','vendor.kernel','no-uart.dtb','on'),('vendor-console-on','vendor.kernel','console-only.dtb','on'),('vendor-console-permissive','vendor.kernel','console-only.dtb','permissive'),('vendor-all-on','vendor.kernel','composed.dtb','on')]"
+          b="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          assert s.count(a)==1
+          c="assert rows[0]['boot_pass'] and rows[1]['boot_pass'] and all(r['observation_complete'] for r in rows),rows"
+          d="assert rows[0]['boot_pass'] and all(r['observation_complete'] for r in rows),rows"
+          assert s.count(c)==1
+          t=s.replace(a,b).replace(c,d)
+          assert t.replace(b,a).replace(d,c)==s
+          p.write_text(t)
+          PY
+          python3 out/vendor-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-gcc-rpmh-build-r28
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/vendor.kernel
+          retention-days: 7
+          if-no-files-found: error
+
+  ufs-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Materialize exact prior TLMM source and failed source kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15786844932 tlmm.zip
+          fetch 15787585800 pinctrl.zip
+          fetch 15570267106 vendor.zip
+          echo '3f54cdd1c8600e7b9d7909d057709c5e7b32bf4c95af6c598dee47431d175c1a  tlmm.zip' | sha256sum -c
+          echo '621e636228d5bf8c974a449bcaef50cc2d5a39349bc969ce5ce4192d99d2abde  pinctrl.zip' | sha256sum -c
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          unzip -q tlmm.zip tlmm-candidate.patch tlmm.inc pinctrl-anorak.h tlmm-probe.py vendor-probe.py composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz -d out
+          unzip -q pinctrl.zip candidate.kernel -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          echo '09d82d5e9bce6f988bd22cf544c1380c6ad5474f90e6f382ef7fbb5fdabb16d7  out/tlmm-candidate.patch' | sha256sum -c
+          echo 'e119bc1d18a0e94120be61764f41b8b54655e65539eaafe7556303cc77e3618c  out/tlmm.inc' | sha256sum -c
+          echo '878251c70c960f27fd680ede1afbb32119681923dddfd194eae63093ebfcb968  out/candidate.kernel' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          test "$(git hash-object out/pinctrl-anorak.h)" = e3f6256dc699eaada051a4fb87a00812358492f1
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 git build-essential ninja-build pkg-config python3-venv python3-pip libglib2.0-dev libpixman-1-dev libfdt-dev
+          git init -q qemu
+          git -C qemu remote add origin https://github.com/qemu/qemu.git
+          git -C qemu fetch -q --depth=1 origin 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu checkout -q --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea
+          git -C qemu apply --check ../out/tlmm-candidate.patch
+          git -C qemu apply ../out/tlmm-candidate.patch
+          git -C qemu add -N include/hw/arm/rdte-counter.h
+      - name: Extend only separately gated synthetic UFS pin register state
+        run: |
+          set -euo pipefail
+          cat > out/extend-ufs.py <<'PY'
+          import hashlib,json,pathlib,re
+          o=pathlib.Path('out')
+          h=(o/'pinctrl-anorak.h').read_text()
+          m=h[h.index('#define UFS_RESET'):h.index('#define QUP_I3C')]
+          for x in ('.ctl_reg = offset','.io_reg = offset + 0x4','.pull_bit = 3','.drv_bit = 0','.oe_bit = -1','.out_bit = 0'):assert x in m,x
+          assert re.search(r'\[224\]\s*=\s*UFS_RESET\(ufs_reset,\s*0x1ee000\)',h)
+          p=pathlib.Path('qemu/hw/arm/virt.c');src=p.read_text()
+          old=(o/'tlmm.inc').read_text();s=old;edits=[]
+          assert src.count(old)==1
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b);edits.append((a,b))
+          edit('    uint32_t ctl[RDTE_TLMM_PINS], io[RDTE_TLMM_PINS];','    uint32_t ctl[RDTE_TLMM_PINS], io[RDTE_TLMM_PINS];\n    bool ufs_enabled;\n    uint32_t ufs_ctl, ufs_io;')
+          edit('    if (!rdte_tlmm_decode(off, &pin, &reg)) {\n        return rdte_tlmm_bad(off, "unsupported read");','    if (s->ufs_enabled && (off == 0x1ee000 || off == 0x1ee004)) {\n        *val = off == 0x1ee000 ? s->ufs_ctl : s->ufs_io;\n        return MEMTX_OK;\n    }\n    if (!rdte_tlmm_decode(off, &pin, &reg)) {\n        return rdte_tlmm_bad(off, "unsupported read");')
+          edit('    if (!rdte_tlmm_decode(off, &pin, &reg)) {\n        return rdte_tlmm_bad(off, "unsupported write");','    /* Synthetic pin-local register latch only: never signals a storage device. */\n    if (s->ufs_enabled && off == 0x1ee000) {\n        s->ufs_ctl = val & 0x1f;\n        return MEMTX_OK;\n    }\n    if (s->ufs_enabled && off == 0x1ee004) {\n        s->ufs_io = val & 1;\n        return MEMTX_OK;\n    }\n    if (!rdte_tlmm_decode(off, &pin, &reg)) {\n        return rdte_tlmm_bad(off, "unsupported write");')
+          edit('    memset(s->io, 0, sizeof(s->io));','    memset(s->io, 0, sizeof(s->io));\n    s->ufs_ctl = s->ufs_io = 0;')
+          edit('    memory_region_init_io(&s->mmio, obj, &rdte_tlmm_ops, s,','    s->ufs_enabled = g_strcmp0(g_getenv("RDTE_EUREKA_TLMM_UFS"), "1") == 0;\n    memory_region_init_io(&s->mmio, obj, &rdte_tlmm_ops, s,')
+          edit('    if (g_strcmp0(g_getenv("RDTE_EUREKA_TLMM"), "1") != 0) {\n        return;\n    }','    if (g_strcmp0(g_getenv("RDTE_EUREKA_TLMM"), "1") != 0) {\n        if (g_strcmp0(g_getenv("RDTE_EUREKA_TLMM_UFS"), "1") == 0) {\n            error_report("RDTE UFS pin model requires TLMM");\n            exit(EXIT_FAILURE);\n        }\n        return;\n    }')
+          back=s
+          for a,b in reversed(edits):
+              assert back.count(b)==1,b
+              back=back.replace(b,a)
+          assert back==old
+          t=src.replace(old,s);assert t.replace(s,old)==src
+          p.write_text(t)
+          (o/'tlmm-ufs.inc').write_text(s)
+          (o/'ufs-source-delta.json').write_text(json.dumps({'base':hashlib.sha256(src.encode()).hexdigest(),'candidate':hashlib.sha256(t.encode()).hexdigest(),'inverse_verified':True,'edits':len(edits),'scope':'synthetic pin-local CTL and output latch; no storage or electrical reset'},indent=2)+'\n')
+          PY
+          python3 out/extend-ufs.py
+          git -C qemu diff --check
+          git -C qemu diff -- hw/arm/virt.c include/hw/arm/rdte-counter.h target/arm/helper.c > out/ufs-candidate.patch
+          cd qemu
+          mkdir -p build
+          cd build
+          ../configure --target-list=aarch64-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-slirp --enable-fdt=system
+          ninja -j"$(nproc)" > ../../out/build.log 2>&1 || { tail -100 ../../out/build.log; exit 1; }
+          cp qemu-system-aarch64 ../../out/
+          sha256sum ../../out/qemu-system-aarch64 > ../../out/qemu.sha256
+      - name: Native register differential and UFS pin-local reset
+        run: |
+          set -euo pipefail
+          cp out/tlmm-probe.py out/tlmm-probe-original.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/tlmm-probe.py');s=p.read_text()
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          edit("for name,enabled in [('control',False),('tlmm',True),('tlmm-repeat',True)]:","for name,enabled,ufs in [('control',False,False),('tlmm-control',True,False),('ufs',True,True),('ufs-repeat',True,True)]:")
+          edit("    if enabled:env['RDTE_EUREKA_TLMM']='1'","    if enabled:env['RDTE_EUREKA_TLMM']='1'\n    if ufs:env['RDTE_EUREKA_TLMM_UFS']='1'")
+          edit('                    rd(base+8);wr(base+8,1);rd(0xf1ee000)',('                    rd(base+8);wr(base+8,1)\n'
+                               '                    if ufs:\n'
+                               '                        assert rd(0xf1ee000)==rd(0xf1ee004)==0\n'
+                               '                        wr(0xf1ee000,0xffffffff);wr(0xf1ee004,0xffffffff)\n'
+                               '                        assert rd(0xf1ee000)==0x1f and rd(0xf1ee004)==1\n'
+                               '                        rd(0xf1ee008);wr(0xf1ee008,1)\n'
+                               '                        assert rd(0xf1ee000)==0x1f and rd(0xf1ee004)==1\n'
+                               '                    else:\n'
+                               '                        rd(0xf1ee000)'))
+          edit('                    assert all(rd(base+i*0x1000)==0 and rd(base+i*0x1000+4)==0 for i in (0,1,2,223))','                    assert all(rd(base+i*0x1000)==0 and rd(base+i*0x1000+4)==0 for i in (0,1,2,223))\n                    if ufs:assert rd(0xf1ee000)==rd(0xf1ee004)==0')
+          edit("'negative_trace':enabled}","'negative_trace':enabled,'ufs_latch_and_reset':ufs}")
+          p.write_text(s)
+          PY
+          python3 -m py_compile out/tlmm-probe.py
+          python3 out/tlmm-probe.py
+      - name: Replay exact failed pinctrl kernel with new register model
+        run: |
+          set -euo pipefail
+          cp out/vendor-probe.py out/vendor-probe-original.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('out/vendor-probe.py');s=p.read_text()
+          a="    env['RDTE_EUREKA_TLMM']='1'"
+          assert s.count(a)==1
+          b=a+"\n    env['RDTE_EUREKA_TLMM_UFS']='1'"
+          t=s.replace(a,b);assert t.replace(b,a)==s
+          p.write_text(t)
+          PY
+          python3 out/vendor-probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-ufs-pin-r28
+          path: |
+            out/
+            !out/vendor.kernel
+            !out/candidate.kernel
+          retention-days: 7
+          if-no-files-found: error
