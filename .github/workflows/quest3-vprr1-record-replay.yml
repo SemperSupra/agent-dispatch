@@ -1,0 +1,50 @@
+name: CRE Quest 3 VP-RR1 ARM64 QEMU record replay protector
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-vprr1-record-replay.yml'
+      - 'rdte/quest3/vprr1_qemu_record_replay.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deterministic-host-evidence-negative:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout own public synthetic source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify static syntax and fail-closed forged evidence controls
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/vprr1_qemu_record_replay.py
+          python3 rdte/quest3/vprr1_qemu_record_replay.py selftest
+  native-arm64-record-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout own public synthetic source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public ARM64 cross toolchain and QEMU TCG
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm
+          qemu-system-aarch64 --version
+          aarch64-linux-gnu-gcc --version | head -1
+      - name: Record actual synthetic ARM64 QEMU execution and replay
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/vprr1_qemu_record_replay.py native --out out/quest3-vprr1
+      - name: Retain separate native record, replay, QMP, UART and original bytes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-vprr1-native
+          path: out/quest3-vprr1/
+          retention-days: 7
+          if-no-files-found: warn
