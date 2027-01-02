@@ -1,0 +1,290 @@
+name: ARM64 Android boot prerequisites B01
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-boot-b01.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  config-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Compare exact retained diagnostic config with pinned AOSP 5.10 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15570267106/zip" -o vendor.zip
+          echo '3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391  vendor.zip' | sha256sum -c
+          curl -fLsS --retry 2 'https://android.googlesource.com/kernel/configs/+/9c1a24347d97ebb647b854e087b4b708a3b8af09/android-5.10/android-base.config?format=TEXT' | base64 -d > out/android-base.config
+          test "$(git hash-object out/android-base.config)" = b6617bd12c0a6dfe412402cd69bf0ade667a38b4
+          cat > out/config-audit.py <<'PY'
+          import hashlib,json,pathlib,re,zipfile
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          wanted='d086384e060d3df377e73d31b0aad978beb2537bd81ede6344f504d0a7df69aa'
+          with zipfile.ZipFile('vendor.zip') as z:
+              candidates=[i for i in z.infolist() if not i.is_dir() and 0<i.file_size<2*1024*1024]
+              matched=[(i.filename,z.read(i)) for i in candidates if sha(z.read(i))==wanted]
+              need(len(matched)==1,'exact config identity')
+          name,b=matched[0]
+          def config(s):
+              d={}
+              for ln in s.splitlines():
+                  m=re.fullmatch(r'(CONFIG_[A-Za-z0-9_]+)=(.*)',ln)
+                  if not m:
+                      n=re.fullmatch(r'# (CONFIG_[A-Za-z0-9_]+) is not set',ln)
+                      if not n:continue
+                      k,v=n[1],'n'
+                  else:k,v=m[1],m[2]
+                  need(k not in d or d[k]==v,'contradictory config '+k)
+                  d[k]=v
+              return d
+          expected=config((o/'android-base.config').read_text())
+          actual=config(b.decode())
+          need(len(expected)>200 and len(actual)>1000,'configuration size')
+          need(expected.get('CONFIG_ANDROID_BINDER_IPC')=='y' and expected.get('CONFIG_CGROUPS')=='y','baseline anchors')
+          def compare(e,a):
+              return [{'key':k,'expected':v,'actual':a.get(k),'status':'UNOBSERVED' if k not in a else 'MATCH' if a[k]==v else 'DIFFERENT'} for k,v in sorted(e.items())]
+          rows=compare(expected,actual)
+          from collections import Counter
+          for bad in ['CONFIG_X=y\n# CONFIG_X is not set\n','CONFIG_X=m\nCONFIG_X=y\n']:
+              try:config(bad)
+              except ValueError:pass
+              else:raise ValueError('conflict accepted')
+          need([r['status'] for r in compare({'CONFIG_A':'y','CONFIG_B':'n','CONFIG_C':'m'},{'CONFIG_A':'m','CONFIG_B':'n'})]==['DIFFERENT','MATCH','UNOBSERVED'],'classifier control')
+          critical=[r for r in rows if any(t in r['key'] for t in ('BINDER','CGROUP','SELINUX','DM_VERITY','SECCOMP','BPF','IKCONFIG','FS_ENCRYPTION','FS_VERITY','NAMESPACES'))]
+          result={'scope':'historical unconditional AOSP 5.10 reference vs exact diagnostic config; not VTS, not production config, missing symbol is not automatically disabled','config_path':name,'config_sha256':wanted,'reference_git_blob':'b6617bd12c0a6dfe412402cd69bf0ade667a38b4','reference_sha256':sha((o/'android-base.config').read_bytes()),'counts':dict(Counter(r['status'] for r in rows)),'critical':critical,'rows':rows}
+          (o/'config-result.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
+          print(json.dumps({k:v for k,v in result.items() if k!='rows'}))
+          PY
+          python3 out/config-audit.py
+          cp out/config-result.json out/first.json
+          python3 -O out/config-audit.py
+          cmp out/first.json out/config-result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-config-contract-b01
+          path: |
+            out/config-audit.py
+            out/config-result.json
+          retention-days: 7
+          if-no-files-found: error
+  boot-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Exercise upstream Android 14 tools on synthetic boot and vendor boot images
+        run: |
+          set -euo pipefail
+          mkdir -p out tool work
+          pin=028bdc06ce87ab1ee23204feb5cd5ee406484618
+          # Resolve exact upstream commit and check its actual tree before use.
+          git -C tool init -q
+          git -C tool fetch -q --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$pin"
+          test "$(git -C tool rev-parse FETCH_HEAD)" = "$pin"
+          test "$(git -C tool rev-parse 'FETCH_HEAD^{tree}')" = 0921ab3b257bd2e1724da2ea06cad119a50ea1d2
+          git -C tool checkout -q --detach FETCH_HEAD
+          cat > out/boot-test.py <<'PY'
+          import hashlib,json,pathlib,struct,subprocess,sys
+          p=pathlib.Path('work');o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          def run(tool,args):
+              return subprocess.run([sys.executable,'tool/'+tool]+list(map(str,args)),capture_output=True,timeout=30)
+          def okay(r):
+              need(r.returncode==0,r.stderr.decode(errors='replace'))
+          # Arbitrary nonexecutable bytes: never a stock or bootable image.
+          for n,size in [('kernel',5271),('ramdisk',113),('vendor_ramdisk',2229),('dtb',271)]:
+              (p/n).write_bytes(bytes((i*37+size)%256 for i in range(size)))
+          rows=[]
+          for version in (3,4):
+              for vendor in (False,True):
+                  n=('vendor' if vendor else 'boot')+str(version)
+                  img=p/(n+'.img');d=p/n;d.mkdir()
+                  if vendor:
+                      args=['--header_version',version,'--vendor_ramdisk',p/'vendor_ramdisk','--dtb',p/'dtb','--vendor_boot',img]
+                      files=('vendor_ramdisk','dtb')
+                  else:
+                      args=['--header_version',version,'--kernel',p/'kernel','--ramdisk',p/'ramdisk','--output',img]
+                      files=('kernel','ramdisk')
+                  okay(run('mkbootimg.py',args))
+                  r=run('unpack_bootimg.py',['--boot_img',img,'--out',d])
+                  okay(r)
+                  data=img.read_bytes()
+                  need(data[:8]==(b'VNDRBOOT' if vendor else b'ANDROID!'),'magic')
+                  need(struct.unpack_from('<I',data,8 if vendor else 40)[0]==version,'version')
+                  # v4 vendor ramdisk table may output named fragments in addition
+                  # to the whole concatenated vendor_ramdisk. Require byte readback.
+                  verified={}
+                  for f in files:
+                      expected=(p/f).read_bytes()
+                      if (d/f).is_file():
+                          actual=(d/f).read_bytes()
+                      elif vendor and f=='vendor_ramdisk':
+                          parts=sorted(d.glob('vendor_ramdisk*'))
+                          need(bool(parts),'missing vendor fragment')
+                          actual=b''.join(x.read_bytes() for x in parts if x.is_file())
+                      else:raise ValueError('missing unpacked '+f)
+                      need(actual==expected,'component mismatch '+f)
+                      verified[f]=digest(actual)
+                  rows.append({'case':n,'header_version':version,'container_sha256':digest(data),'bytes':len(data),'components':verified})
+          bad=p/'bad.img';bad.write_bytes(b'NOIMAGE!'+b'\0'*4096)
+          r=run('unpack_bootimg.py',['--boot_img',bad,'--out',p/'bad'])
+          need(r.returncode!=0,'bad magic accepted')
+          r=run('mkbootimg.py',['--header_version',99,'--kernel',p/'kernel','--output',p/'badversion.img'])
+          need(r.returncode!=0,'unsupported header accepted')
+          result={'tool_commit':'028bdc06ce87ab1ee23204feb5cd5ee406484618','cases':rows,'negative_controls':2,'scope':'synthetic byte packaging only; no AVB signature, executable guest, stock image, or loader acceptance'}
+          (o/'boot-result.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          print(json.dumps(result))
+          PY
+          python3 out/boot-test.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-boot-container-b01
+          path: |
+            out/boot-test.py
+            out/boot-result.json
+          retention-days: 7
+          if-no-files-found: error
+  native-observer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Rehydrate exact publicly qualified diagnostic inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15785309033 timer.zip 17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b
+          fetch 15786673072 provider.zip 2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35
+          fetch 15570267106 vendor.zip 3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391
+          fetch 15781006781 init.zip 253fd3c5b0267548f23bd9b030508ac7c47c86741a7ff79ad605342720487532
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb probe-initramfs.cpio.gz vendor-probe.py -d out
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q init.zip probe-init.c -d out
+          echo '6a17e150e0c27b02f2cf3ae41495cc14c1c2c1b40e895a918a80d90cc5e18e3d  out/probe-init.c' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          echo '0316942605931c5cdd758a2aca9d065096911497c2ce0be706e0211af50db7d3  out/probe-initramfs.cpio.gz' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Boot exact diagnostic kernel with bounded read-only userspace observations
+        run: |
+          set -euo pipefail
+          cat > out/android-observe.inc <<'C'
+          static void android_observe(void) {
+            const char *paths[]={"/proc/filesystems","/proc/cgroups","/proc/self/cgroup","/proc/misc","/sys/fs/selinux/enforce","/sys/fs/cgroup/cgroup.controllers","/sys/kernel/security/lsm","/proc/sys/kernel/ostype"};
+            for(unsigned i=0;i<sizeof paths/sizeof paths[0];i++){
+              FILE *f=fopen(paths[i],"r");
+              if(!f){report("HOS_B01_PATH index=%u open=0 errno=%d\n",i,errno);continue;}
+              report("HOS_B01_PATH index=%u open=1 errno=0\n",i);
+              char line[512];unsigned count=0;
+              while(count<96&&fgets(line,sizeof line,f)){
+                line[strcspn(line,"\r\n")]=0;
+                report("HOS_B01_ROW index=%u row=%u value=%s\n",i,count,line);
+                count++;
+              }
+              int extra=fgetc(f);int err=ferror(f);
+              report("HOS_B01_END index=%u rows=%u truncated=%d read_error=%d\n",i,count,extra!=EOF,err!=0);
+              fclose(f);
+            }
+            report("HOS_B01_OBSERVED\n");
+          }
+          C
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out');s=(o/'probe-init.c').read_text()
+          a='int main(void){';b='  r24_probe();'
+          inc=(o/'android-observe.inc').read_text()+'\n'
+          if s.count(a)!=1 or s.count(b)!=1:raise ValueError('source anchor drift')
+          t=s.replace(a,inc+a).replace(b,b+'\n  android_observe();')
+          if t.replace(inc+a,a).replace(b+'\n  android_observe();',b)!=s:raise ValueError('nonlocal change')
+          (o/'android-init.c').write_text(t)
+          p=o/'vendor-probe.py';s=p.read_text()
+          a="cases=[('baseline','vendor.kernel','console-only.dtb','on'),('candidate','candidate.kernel','console-only.dtb','on'),('candidate-repeat','candidate.kernel','console-only.dtb','on')]"
+          b="cases=[('android-observe','vendor.kernel','console-only.dtb','on'),('android-repeat','vendor.kernel','console-only.dtb','on')]"
+          i="str(o/'probe-initramfs.cpio.gz')";j="str(o/'android-initramfs.cpio.gz')"
+          anchor="    sock=pathlib.Path(name+'.sock')"
+          extra="    env['RDTE_EUREKA_PCI_REMAP']='1'\n    env['RDTE_EUREKA_MTIMER_VIRTUAL']='1'\n"
+          if any(s.count(x)!=1 for x in (a,i,anchor)):raise ValueError('harness anchor drift')
+          t=s.replace(a,b).replace(i,j).replace(anchor,extra+anchor)
+          if t.replace(b,a).replace(j,i).replace(extra+anchor,anchor)!=s:raise ValueError('nonlocal harness change')
+          p.write_text(t)
+          PY
+          mkdir -p rootfs/{proc,sys,dev}
+          aarch64-linux-gnu-gcc -static -Os -Wall -o rootfs/init out/android-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/android-initramfs.cpio.gz
+          sha256sum rootfs/init out/android-initramfs.cpio.gz > out/fixture.sha256
+          python3 -m py_compile out/vendor-probe.py
+          python3 out/vendor-probe.py
+          cat > out/native-audit.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          paths=['/proc/filesystems','/proc/cgroups','/proc/self/cgroup','/proc/misc','/sys/fs/selinux/enforce','/sys/fs/cgroup/cgroup.controllers','/sys/kernel/security/lsm','/proc/sys/kernel/ostype']
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def parse(log):
+              need(log.count('HOS_B01_OBSERVED')==1,'observer completion')
+              result=[]
+              for i,p in enumerate(paths):
+                  m=re.findall(r'HOS_B01_PATH index='+str(i)+r' open=([01]) errno=(\d+)',log)
+                  need(len(m)==1,'path event '+p)
+                  opened,err=map(int,m[0])
+                  rows=re.findall(r'HOS_B01_ROW index='+str(i)+r' row=(\d+) value=([^\r\n]*)',log)
+                  end=re.findall(r'HOS_B01_END index='+str(i)+r' rows=(\d+) truncated=([01]) read_error=([01])',log)
+                  if opened:
+                      need(err==0 and len(end)==1,'opened endpoint '+p)
+                      count,trunc,read_error=map(int,end[0])
+                      need([int(n) for n,_ in rows]==list(range(count)),'row sequence '+p)
+                      status='PARTIAL' if trunc or read_error else 'READ'
+                  else:
+                      need(err!=0 and not end and not rows,'unopened endpoint '+p)
+                      status='UNAVAILABLE'
+                  result.append({'path':p,'status':status,'errno':err,'rows':[v for _,v in rows]})
+              need(result[-1]['status']=='READ' and result[-1]['rows']==['Linux'],'live proc control')
+              return result
+          runs=json.loads((o/'vendor-probe-results.json').read_text())['cases']
+          need(len(runs)==2,'native repetitions')
+          result=[]
+          for r in runs:
+              name=r['name'];need(r['boot_pass'],'native boot '+name)
+              text=(o/(name+'.pl011')).read_text(errors='replace')
+              result.append({'case':name,'observations':parse(text)})
+          # Do not interpret absence of an unmounted path as disabled kernel support.
+          receipt={'cases':result,'scope':'actual diagnostic PID1 read-only observations, not Android init, stock Horizon OS or kernel feature absence proof'}
+          (o/'native-result.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          print(json.dumps(receipt))
+          PY
+          python3 -O out/native-audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-native-observer-b01
+          path: |
+            out/android-observe.inc
+            out/android-init.c
+            out/vendor-probe.py
+            out/*.pl011
+            out/*.qmp.json
+            out/vendor-probe-results.json
+            out/native-audit.py
+            out/native-result.json
+            out/fixture.sha256
+          retention-days: 7
+          if-no-files-found: error
