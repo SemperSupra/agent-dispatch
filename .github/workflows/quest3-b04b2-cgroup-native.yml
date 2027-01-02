@@ -1,0 +1,58 @@
+name: Quest 3 HOS B04B2-CG1 cgroup native comparator
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b04b2-cgroup-native.yml'
+      - 'rdte/quest3/b04b2_cgroup_native.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Syntax check guest and adversarially verify strict receipt oracle
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b04b2_cgroup_native.py
+          python3 rdte/quest3/b04b2_cgroup_native.py selftest
+          python3 - <<'PY'
+          import importlib.util
+          import subprocess
+          spec=importlib.util.spec_from_file_location('hos','rdte/quest3/b04b2_cgroup_native.py')
+          module=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          subprocess.run(['cc','-O2','-Wall','-Wextra','-Werror','-std=gnu11','-x','c','-fsyntax-only','-'],
+                         input=module.GUEST_C,text=True,check=True)
+          print('GUEST_C_SYNTAX:PASS')
+          PY
+  native-arm64-cgroup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact proposed public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install public ARM64 cross compiler and QEMU TCG
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm
+          printf '#include <features.h>\nint main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/b04b2-cross-libc-probe
+          file /tmp/b04b2-cross-libc-probe
+          qemu-system-aarch64 --version
+          aarch64-linux-gnu-gcc --version | head -1
+      - name: Compile synthetic PID1, boot native ARM64 and verify actual cgroup effects
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b04b2_cgroup_native.py run --out out/quest3-b04b2-cg1
+      - name: Preserve exact sources, QMP, guest console and first failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-hos-b04b2-cg1-native
+          path: out/quest3-b04b2-cg1/
+          retention-days: 7
+          if-no-files-found: warn
