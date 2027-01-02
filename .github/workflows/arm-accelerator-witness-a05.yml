@@ -1,0 +1,219 @@
+name: ARM accelerator witness A05
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a05.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-dsp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Qualify native topology, mailbox and vector witnesses
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison clang-18 lld-18 llvm-18
+          dpkg-query -W clang-18 lld-18 llvm-18 libglib2.0-dev libpixman-1-dev > out/packages.txt
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 900 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/executable-sha.txt
+          python3 - <<'PY'
+          import contextlib,hashlib,json,pathlib,random,re,socket,struct,subprocess,tempfile,time
+          o=pathlib.Path('out').resolve();exe=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          def compile_probe(key,code,data,hvx=False):
+              s=o/(key+'.s');obj=o/(key+'.o');elf=o/(key+'.elf')
+              s.write_text('.text\n.globl _start\n_start:\n'+code+'\n.data\n.balign 128\n.byte '+','.join(map(str,data))+'\n')
+              cmd=['clang-18','--target=hexagon','-mcpu=hexagonv68']
+              if hvx:cmd+=['-mhvx','-mhvx-length=128B']
+              subprocess.run(cmd+['-c',str(s),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-e','_start','-Ttext=0x10000','-Tdata=0x20000','-o',str(elf),str(obj)],check=True)
+              with (o/(key+'.disasm')).open('w') as f:subprocess.run(['llvm-objdump-18','-d',str(elf)],stdout=f,check=True)
+              return elf
+          @contextlib.contextmanager
+          def machine(label,model,cpu,elf=None,qtest=False):
+              with tempfile.TemporaryDirectory(prefix='dsp-') as td,(o/(label+'.stderr')).open('w') as err:
+                  qs=pathlib.Path(td)/'qmp';ts=pathlib.Path(td)/'qtest'
+                  args=[str(exe),'-machine',model,'-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-qmp','unix:'+str(qs)+',server=on,wait=off','-d','in_asm','-D',str(o/(label+'.trace'))]
+                  if elf is not None:args+=['-kernel',str(elf)]
+                  if qtest:args+=['-qtest','unix:'+str(ts)+',server=on,wait=off']
+                  p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
+                  def log(kind,msg):
+                      with (o/(label+'.events.jsonl')).open('a') as f:f.write(json.dumps({'vantage':kind,'message':msg})+'\n')
+                  try:
+                      for _ in range(150):
+                          if qs.exists() and (not qtest or ts.exists()):break
+                          need(p.poll() is None,'startup failed');time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as conn:
+                          conn.settimeout(4);conn.connect(str(qs));f=conn.makefile('rb')
+                          greeting=json.loads(f.readline());log('qmp-rx',greeting);need('QMP' in greeting,'greeting')
+                          index=0
+                          def q(command,args=None):
+                              nonlocal index
+                              index+=1;msg={'execute':command,'id':index}
+                              if args is not None:msg['arguments']=args
+                              log('qmp-tx',msg);conn.sendall((json.dumps(msg)+'\n').encode())
+                              while True:
+                                  raw=f.readline();need(raw,'QMP EOF')
+                                  d=json.loads(raw);log('qmp-rx',d)
+                                  if 'event' in d:continue
+                                  need(d.get('id')==index and 'return' in d and 'error' not in d,repr(d));return d['return']
+                          def capture(suffix,n):
+                              need(not q('query-status')['running'],'capture while running')
+                              path=o/(label+'.'+suffix)
+                              q('pmemsave',{'val':0x20000,'size':n,'filename':str(path)})
+                              raw=path.read_bytes();need(len(raw)==n,'capture length');return raw
+                          def write(data):
+                              need(qtest and not q('query-status')['running'],'write admission')
+                              need(len(data)==16,'request bounds')
+                              with socket.socket(socket.AF_UNIX) as t:
+                                  t.settimeout(4);t.connect(str(ts));tf=t.makefile('rb')
+                                  command='write 0x20000 16 0x'+data.hex()
+                                  log('qtest-tx',command);t.sendall((command+'\n').encode())
+                                  reply=tf.readline().decode().strip();log('qtest-rx',reply);need(reply=='OK','write refusal')
+                          def run():
+                              q('cont');time.sleep(.10);q('stop')
+                          q('qmp_capabilities');need(not q('query-status')['running'],'initial running')
+                          yield q,capture,write,run
+                          q('quit')
+                      p.wait(timeout=5);need(p.returncode==0,'unclean exit')
+                  finally:
+                      if p.poll() is None:p.kill();p.wait(timeout=5)
+          results={'topology':[],'mailbox':[],'hvx':[],'failures':[]}
+          def save():
+              (o/'results.json').write_text(json.dumps(results,indent=2))
+          # Source-vs-documentation comparison: a documented device or type name
+          # is not evidence that it is realized in either machine.
+          src=pathlib.Path('qemu/hw/hexagon/hexagon_dsp.c').read_text()
+          doc=pathlib.Path('qemu/docs/system/hexagon/cdsp.rst').read_text()
+          for model,cpu in [('virt','v68'),('V66G_1024','v66')]:
+              label='topology-'+model
+              try:
+                  with machine(label,model,cpu) as (q,capture,write,run):
+                      tree=q('human-monitor-command',{'command-line':'info qtree'})
+                      mem=q('human-monitor-command',{'command-line':'info mtree'})
+                      types=q('qom-list-types')
+                      (o/(label+'.qtree.txt')).write_text(tree);(o/(label+'.mtree.txt')).write_text(mem)
+                      (o/(label+'.types.json')).write_text(json.dumps(types,indent=2))
+                      need(not q('query-status')['running'],'topology resumed')
+                      row={'machine':model,'cpu':cpu,'doc_mentions':{n:n.lower() in doc.lower() for n in ('L2VIC','QTimer')},'board_source_mentions':{n:n.lower() in src.lower() for n in ('L2VIC','QTimer')},'realized_text_matches':{n:[l for l in (tree+'\n'+mem).splitlines() if n.lower() in l.lower()] for n in ('L2VIC','QTimer')},'type_matches':{n:[x['name'] for x in types if n.lower() in x['name'].lower()] for n in ('L2VIC','QTimer')},'scope':'paused topology only; guest IRQ and timer semantics not admitted'}
+                      results['topology'].append(row)
+              except Exception as e:results['failures'].append({'lane':'topology','machine':model,'error':str(e)})
+              save()
+          # Two fresh incarnations, one host writer, stopped-state admission.
+          # Sequence high-water mark prevents repeated/stale request effects.
+          # Conflicting same-sequence payloads are ignored, not authenticated.
+          guard=[0xa5a5a5a5]*4;zero=struct.pack('<12I',*([0]*8+guard))
+          for cpu in ('v68','v69','v73'):
+              for epoch in (1,2):
+                  label=f'mailbox-{cpu}-epoch{epoch}'
+                  code=f' r3 = ##0x20000\n r8 = #{epoch}\n1:\n r4 = memw(r3+#0)\n p0 = cmp.eq(r4,r8)\n if (!p0) jump 1b\n r4 = memw(r3+#4)\n r5 = memw(r3+#16)\n p0 = cmp.gtu(r4,r5)\n if (!p0) jump 1b\n r1 = memw(r3+#8)\n r2 = memw(r3+#12)\n r0 = add(r1,r2)\n r6 = memw(r3+#24)\n r6 = add(r6,#1)\n memw(r3+#20) = r0\n memw(r3+#24) = r6\n memw(r3+#28) = r8\n memw(r3+#16) = r4\n jump 1b'
+                  cases=[('zero',epoch,0,9,23,True),('foreign-epoch',3-epoch,7,9,23,True),('paused-new',epoch,1,9,23,False),('first',epoch,1,9,23,True),('duplicate',epoch,1,9,23,True),('conflicting-duplicate',epoch,1,99,23,True),('second-gap',epoch,3,100,21,True),('stale',epoch,2,1,2,True),('third-wrap',epoch,4,0xffffffff,2,True),('old-epoch',3-epoch,9,8,7,True)]
+                  reply=[0]*4
+                  try:
+                      elf=compile_probe('mailbox-epoch'+str(epoch),code,zero)
+                      with machine(label,'virt',cpu,elf,True) as (q,capture,write,run):
+                          need(capture('initial.bin',48)==zero,'mailbox initial')
+                          for i,(kind,ep,seq,a,b,resume) in enumerate(cases):
+                              pre=capture(f'{i:02}-before.bin',48);need(list(struct.unpack('<12I',pre))[4:]==reply+guard,'preimage')
+                              request=struct.pack('<4I',ep,seq,a,b);write(request)
+                              armed=capture(f'{i:02}-armed.bin',48);need(armed==request+pre[16:],'request changed response')
+                              old=reply[:];accepted=resume and ep==epoch and seq>reply[0]
+                              if accepted:reply=[seq,(a+b)&0xffffffff,reply[2]+1,epoch]
+                              if resume:run()
+                              after=capture(f'{i:02}-after.bin',48)
+                              need(after==request+struct.pack('<8I',*(reply+guard)),'response/guard mismatch')
+                              if not accepted:need(old==reply and armed==after,'unexpected effect')
+                              results['mailbox'].append({'machine':label,'case':i,'kind':kind,'epoch':epoch,'request':[ep,seq,a,b],'resumed':resume,'accepted':accepted,'reply':reply[:]});save()
+                  except Exception as e:results['failures'].append({'lane':'mailbox','machine':label,'error':str(e)});save()
+          # Upstream test source gives independent unsigned saturation and
+          # even-byte interleave semantics. Use nonuniform inputs and guards.
+          for cpu in ('v68','v69','v73'):
+              for seed in (19,1204):
+                  rng=random.Random(seed)
+                  a=bytes(rng.randrange(256) for _ in range(128));b=bytes(rng.randrange(256) for _ in range(128))
+                  for op,ins,ans in [
+                    ('sat-u32','v2.uw = vadd(v0.uw,v1.uw):sat',b''.join(min(0xffffffff,int.from_bytes(a[i:i+4],'little')+int.from_bytes(b[i:i+4],'little')).to_bytes(4,'little') for i in range(0,128,4))),
+                    ('shuff-even','v2.b = vshuffe(v1.b,v0.b)',b''.join(bytes([a[i],b[i]]) for i in range(0,128,2)))]:
+                      label=f'hvx-{cpu}-{op}-{seed}'
+                      initial=a+b+b'\xa5'*144;expected=a+b+ans+b'\xa5'*16
+                      code=' r3 = ##0x20000\n v0 = vmem(r3+#0)\n v1 = vmem(r3+#1)\n '+ins+'\n vmem(r3+#2) = v2\n1:\n jump 1b'
+                      try:
+                          elf=compile_probe(op+'-'+str(seed),code,initial,True)
+                          with machine(label,'virt',cpu,elf) as (q,capture,write,run):
+                              need(capture('before.bin',400)==initial,'preimage')
+                              run();after=capture('after.bin',400)
+                              need(after==expected,'HVX oracle')
+                          need((o/(label+'.trace')).stat().st_size>0,'trace')
+                          results['hvx'].append({'cpu':cpu,'op':op,'seed':seed,'status':'PASS','output_sha256':hashlib.sha256(ans).hexdigest()})
+                      except Exception as e:results['failures'].append({'lane':'hvx','machine':label,'error':str(e)})
+                      save()
+          counts={k:len(results[k]) for k in ('topology','mailbox','hvx')}
+          print(json.dumps({'counts':counts,'accepted_mailbox':sum(x['accepted'] for x in results['mailbox']),'topology':results['topology'],'failures':results['failures']}))
+          need(counts=={'topology':2,'mailbox':60,'hvx':12} and not results['failures'],'incomplete native cohort')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a05-native-dsp
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+  transport-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Pin transport donors and distinguish data plane from notification and lifecycle
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > out/source.py <<'PY'
+          import hashlib,json,pathlib,urllib.request
+          rev='9667b2552f4ce199872b6f6cd7ae475ccc59c6ef'
+          base=f'https://raw.githubusercontent.com/facebookincubator/oculus-linux-kernel/{rev}/'
+          specs=[
+            ('drivers/rpmsg/qcom_glink_native.c','9cd2f30466a8913f73ebef5b96ed19979410e0ba','channel/flow-control',['qcom_glink_tx_avail','qcom_glink_tx_write','mbox_send_message','qcom_glink_send_version','atomic_read(&glink->in_reset)']),
+            ('drivers/rpmsg/qcom_glink_smem.c','38595b4cc175f634ca728dccee45d4d25b1c9846','shared FIFO',['SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR','SMEM_GLINK_NATIVE_XPRT_FIFO_0','SMEM_GLINK_NATIVE_XPRT_FIFO_1','qcom_smem_alloc','qcom_smem_get','qcom_glink_native_probe']),
+            ('drivers/soc/qcom/smp2p.c','df65d3ccee9b66fa34393b484514630595763441','state/notification',['qcom_smp2p_kick','wmb()','qcom_smp2p_intr','qcom_smp2p_notify_in','qcom_smp2p_do_ssr_ack']),
+            ('drivers/mailbox/qcom-ipcc.c','584700cd15855181dfb41c9485db28e5612cdc5b','mailbox controller',['qcom_ipcc_probe','mbox_controller','irq_domain']),
+            ('drivers/soc/qcom/smem.c','d7722740207c6b547514790dd89c4d4e70f74d95','shared partition',['qcom_smem_alloc','qcom_smem_get','hwspin_lock_timeout_irqsave','hwspin_unlock_irqrestore']),
+            ('drivers/misc/fastrpc.c','cc2eff117689b2a740d50352af21628b8d13ddd1','RPC client',['fastrpc_invoke_send','rpmsg_send','dma_wmb','dma_rmb','fastrpc_rpmsg_callback','idr_find'])]
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          rows=[]
+          for path,pin,role,tokens in specs:
+              raw=urllib.request.urlopen(base+path,timeout=30).read();lines=raw.decode().splitlines()
+              blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest();need(blob==pin,'source identity '+path)
+              anchors={}
+              for token in tokens:
+                  hit=[i+1 for i,l in enumerate(lines) if token in l];need(hit,'missing '+token+' in '+path);anchors[token]=hit
+              rows.append({'path':path,'commit':rev,'git_blob':blob,'sha256':hashlib.sha256(raw).hexdigest(),'role':role,'anchors':anchors})
+          result={'sources':rows,'qualification':'SOURCE_CONTRACT_ONLY','native_driver_execution':False,'target_topology_admitted':False,'physical_equivalence':False,'unresolved':['production shared-memory addresses and partitions','authenticated firmware/resource provenance','actual IRQ routes and masks','remote endpoint incarnation and negotiated features','cache/DMA coherence']}
+          pathlib.Path('out/transport.json').write_text(json.dumps(result,indent=2));print(json.dumps({'source_blobs':len(rows),'anchors':sum(len(r['anchors']) for r in rows),'scope':result['qualification']}))
+          PY
+          python3 out/source.py
+          cp out/transport.json out/normal.json
+          python3 -O out/source.py
+          cmp out/normal.json out/transport.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a05-transport-source
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
