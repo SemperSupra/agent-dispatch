@@ -1,0 +1,32 @@
+{
+  "schema": "agent-dispatch.public-verified-render/v1",
+  "data_class": "public-synthetic",
+  "provenance": {
+    "repository": "SemperSupra/agent-dispatch",
+    "pull_request": 1580,
+    "workflow": ".github/workflows/cre-gpu-r01-mesa-render.yml",
+    "run_id": 49228670962,
+    "run_attempt": 1,
+    "source_sha": "b07b468cb3310184c27ad5540b93a05ff05e55d5",
+    "artifact_id": 16724645880,
+    "artifact_sha256": "231f6734dc1305a8260345f8c9413df1dd42afd56df39fa83b63c39117b9e4e2",
+    "artifact_expires": "2026-12-21T06:39:12Z"
+  },
+  "retained": {
+    "path": "triangle-mesa.png",
+    "bytes": 402,
+    "width": 128,
+    "height": 96,
+    "sha256": "b9b6d95e7d51a104885554da9c7dd95a4f9f3bc1d3e68f46892157f515fefc6f",
+    "git_blob_sha": "3b5dfd6d352189fff63580121ac46efff7773ead"
+  },
+  "checks": {
+    "independent_artifact_checksum": true,
+    "independent_core_pixels": 12288,
+    "independent_negative_controls": 4,
+    "duplicate_png_byte_identical": true,
+    "repeat_source_path": "repeat/triangle-mesa.png",
+    "renderer": "llvmpipe (LLVM 20.1.2, 256 bits)"
+  },
+  "limitations": "Synthetic public software raster output; does not establish physical GPU, VM, host, release, owner acceptance, or production hardware effect."
+}
