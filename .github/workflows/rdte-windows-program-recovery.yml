@@ -1,0 +1,240 @@
+name: RDTE actual Windows program recovery
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rdte-windows-program-recovery.yml'
+      - 'qualification/cre/windows_re/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-program-recovery-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Verify released PE and build observer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install distribution compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Verify fixed official release and license
+        run: python3 qualification/cre/windows_re/acquire.py --outputdir package
+      - name: Inspect actual PE
+        run: python3 qualification/cre/windows_re/pe_static.py --input package/reference/dos2unix.exe --output package/static.json
+      - name: Build and bind same binaries for both systems
+        run: python3 qualification/cre/windows_re/build_package.py
+      - name: Preserve fixed execution package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-re-package
+          path: |
+            package/**
+            !package/reference/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Actual PE on native Windows
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-re-package
+          path: package
+      - name: Observe program, effects and debugger actuation
+        shell: pwsh
+        run: python qualification/cre/windows_re/run_campaign.py --platform windows --package package --outputdir results/windows --workdir "$env:RUNNER_TEMP/cre-windows-cases"
+      - name: Preserve native observations including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-re-windows
+          path: results/windows
+          if-no-files-found: error
+          retention-days: 1
+
+  wine:
+    name: Same actual PE under Wine
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      WINEARCH: win64
+      WINEDEBUG: '-all'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-re-package
+          path: package
+      - name: Install distribution Wine and initialize owned prefix
+        env:
+          WINEPREFIX: ${{ runner.temp }}/cre-wine-prefix
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine wine64
+          timeout 90s wineboot --init
+          wine --version
+      - name: Observe same PE, effects and debugger actuation
+        env:
+          WINEPREFIX: ${{ runner.temp }}/cre-wine-prefix
+        run: python3 qualification/cre/windows_re/run_campaign.py --platform wine --package package --outputdir results/wine --workdir "$RUNNER_TEMP/cre-wine-cases"
+      - name: Retire owned Wine processes
+        if: always()
+        env:
+          WINEPREFIX: ${{ runner.temp }}/cre-wine-prefix
+        run: timeout 15s wineserver -k
+      - name: Preserve Wine observations including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-re-wine
+          path: results/wine
+          if-no-files-found: error
+          retention-days: 1
+
+  wine11-sensor:
+    name: Wine 11 bounded host descriptor sensor
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      WINE11_IMAGE: ghcr.io/sempersupra/winebot@sha256:9bac690e5a742462ea5606e22eb83944798f1b6ce791d7708099f81c96dc6ed8
+      CRE_CONTAINER_NAME: cre-wine11-sensor-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Reuse accepted exact-incarnation retirement helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2a6458a70160450111d70d0ca84b9eab7e779c2d
+          path: .retirement-source
+          persist-credentials: false
+          sparse-checkout: qualification/cre/retirement.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-re-package
+          path: package
+      - name: Acquire the immutable public instrumented runtime
+        run: timeout 360 docker pull "$WINE11_IMAGE"
+      - name: Run fixed offline sensor qualification
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/cre-wine11-sensor-evidence"
+          test ! -e "$RUNNER_TEMP/cre-wine11-sensor.cid"
+          docker create --name "$CRE_CONTAINER_NAME" \
+            --cidfile "$RUNNER_TEMP/cre-wine11-sensor.cid" \
+            --network none --read-only --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --cap-add SYS_PTRACE --security-opt no-new-privileges \
+            --pids-limit 256 --memory 3g --memory-swap 3g --cpus 2 \
+            --shm-size 64m --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=2g \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/package/reference,target=/target,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/cre-wine11-sensor-evidence,target=/evidence" \
+            --env GITHUB_SHA --entrypoint /bin/sh "$WINE11_IMAGE" \
+            /source/qualification/cre/windows_re/wine_host_io_ci.sh
+          container_id="$(cat "$RUNNER_TEMP/cre-wine11-sensor.cid")"
+          [[ "$container_id" =~ ^[0-9a-f]{64}$ ]]
+          docker image inspect --format '{{json .RepoDigests}}' "$WINE11_IMAGE" \
+            > "$RUNNER_TEMP/cre-wine11-sensor-evidence/image-digests.json"
+          set +e
+          timeout 300 docker start --attach "$container_id"
+          execution_status=$?
+          set -e
+          docker inspect --format '{{json .State}}' "$container_id" \
+            > "$RUNNER_TEMP/cre-wine11-sensor-evidence/container-state.json"
+          exit "$execution_status"
+      - name: Observe and retire only the created sensor body
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          sys.path.insert(0, '.retirement-source/qualification/cre')
+          from retirement import retire_owned_container
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          out=temp/'cre-wine11-sensor-evidence'
+          out.mkdir(exist_ok=True)
+          cidfile=temp/'cre-wine11-sensor.cid'
+          identifier=cidfile.read_text().strip() if cidfile.is_file() else None
+          receipt=retire_owned_container(identifier,os.environ['CRE_CONTAINER_NAME'])
+          (out/'retirement.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print(json.dumps({'retirement':receipt['status'],'reason':receipt['reason']}))
+          raise SystemExit(0 if receipt['status']=='CONFIRMED_ABSENT' else 1)
+          PY
+      - name: Bound public sensor evidence
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'cre-wine11-sensor-evidence'
+          paths=list(root.rglob('*'))
+          if any(p.is_symlink() for p in paths):raise SystemExit('evidence symlink refused')
+          total=sum(p.stat().st_size for p in paths if p.is_file())
+          if total>40*1024*1024:raise SystemExit('sensor evidence exceeds 40 MiB')
+          print({'evidence_bytes':total})
+          PY
+      - name: Preserve exact sensor results and failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-re-wine11-sensor
+          path: ${{ runner.temp }}/cre-wine11-sensor-evidence
+          if-no-files-found: error
+          retention-days: 1
+
+  compare:
+    name: Independent four-way comparison
+    if: always() && needs.package.result == 'success'
+    needs: [package, windows, wine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: windows-re-*
+          path: evidence
+      - name: Compare only after behavior-derived candidate exists
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          config=json.loads(pathlib.Path('qualification/cre/windows_re/campaign.json').read_text())
+          if config['phase']=='validation':
+              raise SystemExit(subprocess.call(['python3','qualification/cre/windows_re/validate.py','--windows','evidence/windows-re-windows/report.json','--wine','evidence/windows-re-wine/report.json','--outputdir','comparison']))
+          for lane in ('windows','wine'):
+              report=json.loads(pathlib.Path('evidence/windows-re-'+lane+'/report.json').read_text())
+              print(json.dumps({'platform':lane,'phase':'discovery','cases':len(report['cases']),'target_sha256':report['target_sha256'],'candidate_not_built':True}))
+          PY
+      - name: Render the complete independent verdict for people
+        if: always()
+        run: python3 qualification/cre/windows_re/render_validation.py --input comparison/validation-report.json --output comparison/index.html
+      - name: Retain independent comparison
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-re-comparison
+          path: comparison
+          if-no-files-found: ignore
+          retention-days: 1
