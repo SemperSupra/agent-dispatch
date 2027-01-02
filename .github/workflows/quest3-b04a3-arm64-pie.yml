@@ -1,0 +1,51 @@
+name: Quest 3 B04A3 ARM64 PIE loader comparison under native QEMU-user
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b04a3-arm64-pie.yml'
+      - 'rdte/quest3/b04a3_arm64_pie.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  negative-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b04a3_arm64_pie.py
+          python3 rdte/quest3/b04a3_arm64_pie.py selftest
+
+  native-arm64-glibc-pie:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public GNU ARM64 toolchain and QEMU linux-user
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libc6-arm64-cross qemu-user patchelf binutils-aarch64-linux-gnu
+          qemu-aarch64 --version | head -1
+          aarch64-linux-gnu-gcc --version | head -1
+      - name: Compile real ET_DYN positive and corrupted-PT_INTERP negative
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b04a3_arm64_pie.py native --out "$RUNNER_TEMP/quest3-b04a3"
+      - name: Preserve original ELF, stdout, stderr, status, and first failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-b04a3-original-glibc-pie
+          path: ${{ runner.temp }}/quest3-b04a3/
+          if-no-files-found: warn
+          retention-days: 7
