@@ -2,7 +2,7 @@
 """Apply and qualify a public-safe declarative overlay to an ephemeral FRITZ root.
 
 M1 is intentionally narrow:
-- exact stock image is downloaded and verified;
+- exact stock image is explicitly supplied or downloaded and verified;
 - rootfs is extracted ephemerally;
 - overlay operations may create new paths only under /opt/supra;
 - existing target paths may not be replaced;
@@ -35,6 +35,36 @@ EXPERIMENT = "fritz-instrumented-overlay-m1/v1"
 QEMU_GUEST_PATH = "/usr/bin/qemu-mips-static"
 CPU_PROFILE = "24KEc"
 ALLOWED_PREFIX = "/opt/supra/"
+SAFE_STAGES = frozenset((
+    "manifest", "download", "outer_extract", "root_extract",
+    "root_select", "inventory", "overlay", "qemu_setup",
+    "guest_run", "unknown",
+))
+SAFE_REASONS = frozenset((
+    "FileNotFoundError", "PermissionError", "TimeoutExpired",
+    "CalledProcessError", "HTTPError", "URLError", "ValueError",
+    "OSError", "RuntimeError", "TypeError", "KeyError",
+    "FirmwareHTTPNotFound", "FirmwareHTTPFailure", "FirmwareTransportFailure",
+    "FirmwareSizeMismatch", "FirmwareDigestMismatch", "FirmwareInputUnavailable",
+    "FirmwareInputRejected",
+    "OracleMismatch", "Other",
+))
+
+
+class StageFailure(RuntimeError):
+    """Fixed-stage error, with arbitrary exception text deliberately discarded."""
+    def __init__(self, stage: str, reason: str) -> None:
+        self.stage = stage if stage in SAFE_STAGES else "unknown"
+        self.reason = reason if reason in SAFE_REASONS else "Other"
+        super().__init__("bounded harness stage failure")
+
+
+def checked(stage: str, func, *args, **kwargs):
+    try:
+        return func(*args, **kwargs)
+    except Exception as exc:
+        kind = type(exc).__name__
+        raise StageFailure(stage, kind if kind in SAFE_REASONS else "Other") from None
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -219,7 +249,7 @@ def execute_helper(root: pathlib.Path, guest_path: str) -> dict:
 def run_probe(args: argparse.Namespace) -> dict:
     repo_root = pathlib.Path(__file__).resolve().parents[1]
     manifest_path = (repo_root / args.manifest).resolve()
-    manifest = load_manifest(manifest_path)
+    manifest = checked("manifest", load_manifest, manifest_path)
 
     work = pathlib.Path(args.work_dir).resolve()
     firmware = work / "original" / "firmware.image"
@@ -229,24 +259,24 @@ def run_probe(args: argparse.Namespace) -> dict:
     for p in (firmware.parent, payload, roots_dir, scratch):
         p.mkdir(parents=True, exist_ok=True)
 
-    exact = base.download_exact(
-        args.firmware_url,
-        firmware,
+    exact = checked(
+        "download", base.acquire_exact, firmware,
+        url=args.firmware_url, local_file=args.firmware_file,
         expected_size=args.expected_size,
         expected_sha256=args.expected_sha256,
     )
-    outer = base.extract_outer(firmware, payload)
-    roots = base.extract_squashfs_roots(payload, roots_dir, scratch)
-    root = base.select_root(roots)
+    outer = checked("outer_extract", base.extract_outer, firmware, payload)
+    roots = checked("root_extract", base.extract_squashfs_roots, payload, roots_dir, scratch)
+    root = checked("root_select", base.select_root, roots)
 
-    stock_count = base.root_file_count(root)
+    stock_count = checked("inventory", base.root_file_count, root)
     manifest_hash = canonical_sha256(manifest)
-    changes = apply_overlay(root, manifest, repo_root)
-    qemu_scaffold = prepare_qemu(root)
+    changes = checked("overlay", apply_overlay, root, manifest, repo_root)
+    qemu_scaffold = checked("qemu_setup", prepare_qemu, root)
 
     changed_paths = sorted(item["destination"] for item in changes)
     helper_path = changed_paths[0]
-    execution = execute_helper(root, helper_path)
+    execution = checked("guest_run", execute_helper, root, helper_path)
 
     all_before_absent = all(not c["before"]["exists"] for c in changes)
     stock_files_replaced = any(c["before"]["exists"] for c in changes)
@@ -262,6 +292,10 @@ def run_probe(args: argparse.Namespace) -> dict:
         "oracleSatisfied": bool(
             execution["safeResultValidated"] and not stock_files_replaced
         ),
+        "failure": None if execution["safeResultValidated"] and not stock_files_replaced else {
+            "stage": "overlay" if stock_files_replaced else "guest_run",
+            "reason": "OracleMismatch",
+        },
         "stockTarget": {
             "expectedBytes": args.expected_size,
             "expectedSha256": args.expected_sha256.lower(),
@@ -301,7 +335,9 @@ def run_probe(args: argparse.Namespace) -> dict:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser()
-    p.add_argument("--firmware-url", required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--firmware-url")
+    source.add_argument("--firmware-file", type=pathlib.Path)
     p.add_argument("--expected-size", required=True, type=int)
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--manifest", required=True)
@@ -323,7 +359,10 @@ def main(argv: list[str] | None = None) -> int:
             "experiment": EXPERIMENT,
             "classification": "HARNESS_FAILURE",
             "oracleSatisfied": False,
-            "error": {"type": type(exc).__name__, "message": str(exc)[:1000]},
+            "failure": {
+                "stage": getattr(exc, "stage", "unknown"),
+                "reason": getattr(exc, "reason", "Other"),
+            },
             "safety": {
                 "rawFirmwarePublished": False,
                 "rootfsPublished": False,
