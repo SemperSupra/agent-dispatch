@@ -1,0 +1,76 @@
+name: RDTE WRT R23 primary-radio preview and ABI compiler corroboration
+on:
+  pull_request:
+    paths:
+      - 'qualification/cre_wrt_r23_wave8/**'
+      - '.github/workflows/rdte-wrt-r23-wave8.yml'
+permissions:
+  contents: read
+jobs:
+  independent-arm-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize isolated ARM assembler and emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/r23-w8"
+          "$RUNNER_TEMP/r23-w8/bin/python" -m pip install --disable-pip-version-check --no-input unicorn==2.1.4
+      - run: timeout 150 "$RUNNER_TEMP/r23-w8/bin/python" qualification/cre_wrt_r23_wave8/preview_test.py
+      - name: Validate narrow receipt
+        run: |
+          python3 - <<'PY'
+          import json
+          r=json.load(open("out-hw-preview/receipt.json"))
+          assert r["verdict"]=="PASS_INDEPENDENT_PRIMARY_SPEC_PREVIEW"
+          assert len(r["cases"])==26 and sum(c["outcome"]=="PARTIAL_PREVIEW" for c in r["cases"])==6
+          assert all(not c["hostcmd_completion_claimed"] for c in r["cases"])
+          assert all(not r[k] for k in ("actual_hostcmd_response_generated","original_firmware_executed","native_driver_executed","actual_device_identity_claimed","runtime_allocation_qualified","dma_qualified","firmware_replaced","physical_device_or_rf","f3_accepted"))
+          PY
+          sha256sum out-hw-preview/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-primary-spec-preview-receipt
+          path: out-hw-preview/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
+  packed-abi-corroboration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile independent packed layout oracle for native and ARM targets
+        run: |
+          set -euo pipefail
+          mkdir -p out-abi
+          cc -std=c11 -Wall -Wextra -Werror qualification/cre_wrt_r23_wave8/layout.c -o "$RUNNER_TEMP/layout"
+          "$RUNNER_TEMP/layout" > out-abi/native-layout.json
+          clang --target=armv7-none-eabi -ffreestanding -std=c11 -Wall -Wextra -Werror -fsyntax-only qualification/cre_wrt_r23_wave8/layout.c
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess
+          p=pathlib.Path("qualification/cre_wrt_r23_wave8/source_facts.json")
+          raw=p.read_bytes()
+          f=json.loads(raw)["facts"]
+          actual=json.loads(pathlib.Path("out-abi/native-layout.json").read_text())
+          expected={k:f[k] for k in ("header_size","wire_size","queue_count","offsets")}
+          assert actual==expected
+          r={"schema":"rdte.primary-radio-packed-abi/1","verdict":"PASS_PUBLIC_FACTS_NATIVE_ARM_COMPILER_CORROBORATION","source_manifest_sha256":hashlib.sha256(raw).hexdigest(),"layout":actual,"arm_compile_time_assertions_passed":True,"native_compiler":subprocess.check_output(["cc","--version"],text=True).splitlines()[0],"arm_target_compiler":subprocess.check_output(["clang","--version"],text=True).splitlines()[0],"claim_ceiling":"INDEPENDENT_LAYOUT_COMPILER_CORROBORATION_ONLY","native_driver_executed":False,"actual_radio_response_qualified":False,"firmware_replaced":False,"physical_device_accessed":False}
+          pathlib.Path("out-abi/receipt.json").write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(r,sort_keys=True))
+          PY
+          sha256sum out-abi/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r23-primary-abi-compiler-receipt
+          path: out-abi/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
