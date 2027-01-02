@@ -1,0 +1,35 @@
+name: Public pinned ARM system rehost
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/federated-arm-system.yml'
+      - 'qualification/federated_arm_system/**'
+permissions:
+  contents: read
+jobs:
+  arm-system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install distribution ARM emulator and build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-arm-linux-gnueabihf libc6-dev-armhf-cross squashfs-tools binutils
+      - name: Execute stock ARM system and exact target userspace with no NIC
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/arm-system-facts"
+          python3 qualification/federated_arm_system/system.py "$RUNNER_TEMP/arm-system-facts/receipt.json"
+      - name: Upload fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arm-system-facts
+          path: ${{ runner.temp }}/arm-system-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn

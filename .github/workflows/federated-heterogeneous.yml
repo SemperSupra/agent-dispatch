@@ -1,0 +1,47 @@
+name: Public heterogeneous target userspace qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/federated-heterogeneous.yml'
+      - 'qualification/federated_heterogeneous/**'
+permissions:
+  contents: read
+jobs:
+  packet-evidence-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic TCP correlation and producer drain negative controls
+        run: python3 -m unittest discover -s qualification/federated_heterogeneous -p 'test_mixed_capture.py' -v
+  target-arm-userspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install distribution ARM user-mode and filesystem tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user squashfs-tools iproute2 binutils util-linux qemu-system-x86 linux-image-virtual busybox-static cpio zstd kmod gcc libc6-dev tcpdump
+      - name: Execute pinned ARM userspace against two independently booted system guests
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/heterogeneous-facts"
+          build="$(mktemp -d "$RUNNER_TEMP/mixed-guest.XXXXXX")"
+          trap 'sudo rm -rf "$build"' EXIT
+          sudo bash qualification/federated_heterogeneous/build-mixed.sh "$build"
+          python3 qualification/federated_heterogeneous/mixed.py "$RUNNER_TEMP/heterogeneous-facts/receipt.json" "$build"
+      - name: Upload fact-only receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mixed-system-userspace-facts
+          path: ${{ runner.temp }}/heterogeneous-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
