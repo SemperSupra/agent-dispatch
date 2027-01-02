@@ -1,0 +1,172 @@
+name: ARM accelerator witness A05P
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a05p.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-mailbox-correction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Qualify quiescent two-phase mailbox handoff
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev python3-venv flex bison clang-18 lld-18 llvm-18
+          dpkg-query -W clang-18 lld-18 llvm-18 libglib2.0-dev libpixman-1-dev > out/packages.txt
+          git init -q qemu
+          git -C qemu fetch --depth 1 https://github.com/qemu/qemu.git 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu checkout --detach FETCH_HEAD
+          test "$(git -C qemu rev-parse HEAD)" = 4fc49f46dc95d4a27de2509e7fceb2931e91faeb
+          git -C qemu rev-parse HEAD > out/source-sha.txt
+          mkdir qemu/build
+          root="$PWD"
+          cd qemu/build
+          ../configure --target-list=hexagon-softmmu --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc > "$root/out/configure.log" 2>&1
+          timeout 900 ninja -j"$(nproc)" qemu-system-hexagon > "$root/out/build.log" 2>&1
+          cd "$root"
+          qemu/build/qemu-system-hexagon --version > out/version.txt
+          sha256sum qemu/build/qemu-system-hexagon > out/executable-sha.txt
+          python3 - <<'PY'
+          import contextlib,hashlib,json,pathlib,random,re,socket,struct,subprocess,tempfile,time
+          o=pathlib.Path('out').resolve();exe=pathlib.Path('qemu/build/qemu-system-hexagon').resolve()
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          def compile_probe(key,code,data,hvx=False):
+              s=o/(key+'.s');obj=o/(key+'.o');elf=o/(key+'.elf')
+              s.write_text('.text\n.globl _start\n_start:\n'+code+'\n.data\n.balign 128\n.byte '+','.join(map(str,data))+'\n')
+              cmd=['clang-18','--target=hexagon','-mcpu=hexagonv68']
+              if hvx:cmd+=['-mhvx','-mhvx-length=128B']
+              subprocess.run(cmd+['-c',str(s),'-o',str(obj)],check=True)
+              subprocess.run(['ld.lld-18','-static','-e','_start','-Ttext=0x10000','-Tdata=0x20000','-o',str(elf),str(obj)],check=True)
+              with (o/(key+'.disasm')).open('w') as f:subprocess.run(['llvm-objdump-18','-d',str(elf)],stdout=f,check=True)
+              return elf
+          @contextlib.contextmanager
+          def machine(label,model,cpu,elf=None,qtest=False):
+              with tempfile.TemporaryDirectory(prefix='dsp-') as td,(o/(label+'.stderr')).open('w') as err:
+                  qs=pathlib.Path(td)/'qmp';ts=pathlib.Path(td)/'qtest'
+                  args=[str(exe),'-machine',model,'-cpu',cpu,'-smp','1','-m','64M','-nodefaults','-display','none','-monitor','none','-serial','none','-S','-qmp','unix:'+str(qs)+',server=on,wait=off','-d','in_asm','-D',str(o/(label+'.trace'))]
+                  if elf is not None:args+=['-kernel',str(elf)]
+                  if qtest:args+=['-qtest','unix:'+str(ts)+',server=on,wait=off']
+                  p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=err)
+                  def log(kind,msg):
+                      with (o/(label+'.events.jsonl')).open('a') as f:f.write(json.dumps({'vantage':kind,'message':msg})+'\n')
+                  try:
+                      for _ in range(150):
+                          if qs.exists() and (not qtest or ts.exists()):break
+                          need(p.poll() is None,'startup failed');time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as conn:
+                          conn.settimeout(4);conn.connect(str(qs));f=conn.makefile('rb')
+                          greeting=json.loads(f.readline());log('qmp-rx',greeting);need('QMP' in greeting,'greeting')
+                          index=0
+                          def q(command,args=None):
+                              nonlocal index
+                              index+=1;msg={'execute':command,'id':index}
+                              if args is not None:msg['arguments']=args
+                              log('qmp-tx',msg);conn.sendall((json.dumps(msg)+'\n').encode())
+                              while True:
+                                  raw=f.readline();need(raw,'QMP EOF')
+                                  d=json.loads(raw);log('qmp-rx',d)
+                                  if 'event' in d:continue
+                                  need(d.get('id')==index and 'return' in d and 'error' not in d,repr(d));return d['return']
+                          def capture(suffix,n):
+                              need(not q('query-status')['running'],'capture while running')
+                              path=o/(label+'.'+suffix)
+                              q('pmemsave',{'val':0x20000,'size':n,'filename':str(path)})
+                              raw=path.read_bytes();need(len(raw)==n,'capture length');return raw
+                          def write(data):
+                              need(qtest and not q('query-status')['running'],'write admission')
+                              need(len(data)==20,'request bounds')
+                              with socket.socket(socket.AF_UNIX) as t:
+                                  t.settimeout(4);t.connect(str(ts));tf=t.makefile('rb')
+                                  command='write 0x20000 20 0x'+data.hex()
+                                  log('qtest-tx',command);t.sendall((command+'\n').encode())
+                                  reply=tf.readline().decode().strip();log('qtest-rx',reply);need(reply=='OK','write refusal')
+                          def run():
+                              q('cont');time.sleep(.10);q('stop')
+                          q('qmp_capabilities');need(not q('query-status')['running'],'initial running')
+                          yield q,capture,write,run
+                          q('quit')
+                      p.wait(timeout=5);need(p.returncode==0,'unclean exit')
+                  finally:
+                      if p.poll() is None:p.kill();p.wait(timeout=5)
+          # Doorbell is host-owned; ack and business result are guest-owned.
+          # Host may publish only when both doorbell and ack are zero.
+          # Guest ack=1 is emitted after completing/rejecting the whole request.
+          # Host clears the doorbell only after ack=1, preserving payload.
+          # Guest ack=0 is emitted after observing doorbell clear.
+          # No simultaneous writer, actual IRQ, DMA, or authentication claim.
+          guard=[0xa5a5a5a5]*6
+          initial=struct.pack('<16I',*([0]*10+guard))
+          rows=[];fail=[]
+          def save():
+              (o/'results.json').write_text(json.dumps({'rows':rows,'failures':fail},indent=2))
+          for cpu in ('v68','v69','v73'):
+              for epoch in (1,2):
+                  label=f'mailbox-{cpu}-epoch{epoch}'
+                  code=f' r3 = ##0x20000\n r8 = #{epoch}\n1:\n r9 = memw(r3+#0)\n p0 = cmp.eq(r9,#1)\n if (!p0) jump 1b\n r4 = memw(r3+#4)\n p0 = cmp.eq(r4,r8)\n if (!p0) jump 2f\n r4 = memw(r3+#8)\n r5 = memw(r3+#24)\n p0 = cmp.gtu(r4,r5)\n if (!p0) jump 2f\n r1 = memw(r3+#12)\n r2 = memw(r3+#16)\n r0 = add(r1,r2)\n r6 = memw(r3+#32)\n r6 = add(r6,#1)\n memw(r3+#28) = r0\n memw(r3+#32) = r6\n memw(r3+#36) = r8\n memw(r3+#24) = r4\n2:\n r9 = #1\n memw(r3+#20) = r9\n3:\n r9 = memw(r3+#0)\n p0 = cmp.eq(r9,#0)\n if (!p0) jump 3b\n r9 = #0\n memw(r3+#20) = r9\n jump 1b'
+                  cases=[('zero',epoch,0,9,23,True),('foreign-epoch',3-epoch,7,9,23,True),('paused-new',epoch,1,9,23,False),('first',epoch,1,9,23,True),('duplicate',epoch,1,9,23,True),('conflicting-duplicate',epoch,1,99,23,True),('second-gap',epoch,3,100,21,True),('stale',epoch,2,1,2,True),('third-wrap',epoch,4,0xffffffff,2,True),('old-epoch',3-epoch,9,8,7,True)]
+                  reply=[0]*4
+                  staged=None
+                  try:
+                      elf=compile_probe('handshake-epoch'+str(epoch),code,initial)
+                      with machine(label,'virt',cpu,elf,True) as (q,capture,write,run):
+                          need(capture('initial.bin',64)==initial,'initial memory')
+                          def words(raw):return list(struct.unpack('<16I',raw))
+                          def wait_ack(case,phase,want):
+                              for attempt in range(8):
+                                  run()
+                                  raw=capture(f'{case:02}-{phase}-{attempt}.bin',64)
+                                  if words(raw)[5]==want:return raw,attempt+1
+                              raise RuntimeError(f'{phase} timeout')
+                          for i,(kind,ep,seq,a,b,resume) in enumerate(cases):
+                              pre=capture(f'{i:02}-before.bin',64);w=words(pre)
+                              need(w[6:]==reply+guard,'preimage')
+                              request=[1,ep,seq,a,b]
+                              if staged is None:
+                                  need(w[0]==0 and w[5]==0,'not quiescent')
+                                  write(struct.pack('<5I',*request))
+                              else:
+                                  need(staged==request and w[:5]==request and w[5]==0,'staged request mismatch')
+                              armed=capture(f'{i:02}-armed.bin',64)
+                              need(words(armed)==request+[0]+reply+guard,'armed state')
+                              old=reply[:];accepted=resume and ep==epoch and seq>reply[0]
+                              if not resume:
+                                  need(capture(f'{i:02}-paused.bin',64)==armed,'paused effect')
+                                  staged=request
+                                  rows.append({'machine':label,'case':i,'kind':kind,'epoch':epoch,'request':request[1:],'resumed':False,'accepted':False,'reply':reply[:],'publish_reused':False,'ack_rounds':0,'drain_rounds':0})
+                                  save();continue
+                              reused=staged is not None
+                              staged=None
+                              if accepted:reply=[seq,(a+b)&0xffffffff,reply[2]+1,epoch]
+                              observed,ack_rounds=wait_ack(i,'ack',1)
+                              need(words(observed)==request+[1]+reply+guard,'committed result/guard mismatch')
+                              if not accepted:need(old==reply,'unexpected business effect')
+                              # Only clear the doorbell after observed ack=1.
+                              # Payload remains immutable until ack=0.
+                              cleared=[0]+request[1:]
+                              write(struct.pack('<5I',*cleared))
+                              cleared_raw=capture(f'{i:02}-cleared.bin',64)
+                              need(words(cleared_raw)==cleared+[1]+reply+guard,'clear changed result')
+                              drained,drain_rounds=wait_ack(i,'drain',0)
+                              need(words(drained)==cleared+[0]+reply+guard,'drain changed result')
+                              rows.append({'machine':label,'case':i,'kind':kind,'epoch':epoch,'request':request[1:],'resumed':True,'accepted':accepted,'reply':reply[:],'publish_reused':reused,'ack_rounds':ack_rounds,'drain_rounds':drain_rounds})
+                              save()
+                          need(staged is None and reply[2]==3,'cohort completion')
+                      need((o/(label+'.trace')).stat().st_size>0,'missing trace')
+                  except Exception as e:
+                      fail.append({'machine':label,'error':str(e)});save()
+          print(json.dumps({'cases':len(rows),'accepted':sum(r['accepted'] for r in rows),'paused':sum(not r['resumed'] for r in rows),'reused_publish':sum(r['publish_reused'] for r in rows),'failures':fail}))
+          need(len(rows)==60 and sum(r['accepted'] for r in rows)==18 and sum(r['publish_reused'] for r in rows)==6 and not fail,'incomplete corrected cohort')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a05p-native-mailbox
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
