@@ -1,0 +1,326 @@
+name: ARM64 native Linux synthetic SPMI transactions R18
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-spmi-linux-transactions-r18.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Materialize exact public source and qualified inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15520725778 emu.zip
+          fetch 15521390726 kernel.zip
+          fetch 15487619091 diag.zip
+          echo 'c98745aafe34f819dad40d17e7edfb431d2c3ef5dda1d89fe114a7fc65f12589  emu.zip' | sha256sum -c
+          echo '8d33e284fe4868cc1b7af07e1b7d08c210c668d07bb9ce67f5ba6cecfdb2c62a  kernel.zip' | sha256sum -c
+          echo '265f9eda5981e0519b83e7321b2de983bf2892bc86babcd4de7c0544077a4dbe  diag.zip' | sha256sum -c
+          unzip -q emu.zip qemu-system-aarch64 -d out
+          unzip -q kernel.zip kernel.config compat.patch -d out
+          unzip -q diag.zip uart-corrected.dtb initramfs.cpio.gz -d out
+          echo '3dcd4649b5bad36a8a2ea572007ed0bbf14f095b8b74f166098d3d65716b3fdb  out/qemu-system-aarch64' | sha256sum -c
+          echo '65fa6282f7a05e938aa9237badf8e4a9079ccff2dceac2b766ef88795014e02e  out/kernel.config' | sha256sum -c
+          echo '92573f0cdd8fafd71550fe7216bc97fe1a1d2e163bcf19aef47954a73e57b682  out/uart-corrected.dtb' | sha256sum -c
+          echo 'db71b580ce08846d66373a5b200f96575bf2bece9c063b02fe98c761307c5b47  out/initramfs.cpio.gz' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm libfdt1 device-tree-compiler gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev
+          clang --version > out/clang-version.txt
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/facebookincubator/oculus-linux-kernel.git
+          git -C upstream fetch -q --depth=1 origin 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git hash-object upstream/drivers/spmi/spmi-pmic-arb.c)" = 874d3641d005a277c47b2dc738f88a6ba59c0bf5
+          test "$(git hash-object upstream/drivers/spmi/spmi.c)" = 8ca7e004a53dc6092fc179adb3443fbde4d4717a
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          cp upstream/COPYING out/
+          git -C upstream apply --check ../out/compat.patch
+          git -C upstream apply ../out/compat.patch
+          cp out/kernel.config upstream/.config
+          grep -Fx CONFIG_SPMI=y upstream/.config
+          grep -Fx CONFIG_SPMI_MSM_PMIC_ARB=y upstream/.config
+      - name: Add opt-in synthetic SPMI fixture to disposable source build
+        run: |
+          set -euo pipefail
+          cat > out/rdte-spmi-transaction.c <<'EOF'
+          // SPDX-License-Identifier: GPL-2.0-only
+          /* Original disposable RDTE fixture: ONLY the synthetic SID 15 nodes.
+           * Never install on a physical board. No real PMIC register or power semantics.
+           */
+          #include <linux/module.h>
+          #include <linux/of.h>
+          #include <linux/spmi.h>
+          #include <linux/string.h>
+          #include <linux/errno.h>
+          
+          static int rdte_spmi_probe(struct spmi_device *sdev)
+          {
+              u32 bus;
+              u8 payload[8], got[8], zero[8] = {0}, patch[2] = {0x5a, 0xa5};
+              u8 foreign[8], denied[8] = {0x99};
+              unsigned int pass = 0, total = 0;
+              int rc, i;
+              if (!of_property_read_bool(sdev->dev.of_node, "rdte,synthetic-only") ||
+                  of_property_read_u32(sdev->dev.of_node, "rdte,fixture-bus", &bus) ||
+                  bus > 1 || sdev->usid != 15 || sdev->ctrl->nr != bus)
+                  return -ENODEV;
+          
+          #define CHECK(tag, expected, condition) do { \
+              bool ok = rc == (expected) && (condition); \
+              total++; pass += ok; \
+              pr_info("RDTE_SPMI_TX bus=%u case=%s rc=%d pass=%u\n", \
+                      bus, tag, rc, (unsigned int)ok); \
+          } while (0)
+              for (i = 0; i < 8; i++) payload[i] = (bus ? 0x80 : 0x10) + i;
+              memset(got, 0xee, sizeof(got));
+              rc = spmi_ext_register_readl(sdev, 0x1020, got, sizeof(got));
+              CHECK("initial-zero", 0, !memcmp(got, zero, 8));
+              rc = spmi_ext_register_writel(sdev, 0x1020, payload, 8);
+              CHECK("write-eight", 0, true);
+              memset(got, 0xee, sizeof(got));
+              rc = spmi_ext_register_readl(sdev, 0x1020, got, 8);
+              CHECK("read-eight", 0, !memcmp(got, payload, 8));
+              rc = spmi_ext_register_writel(sdev, 0x1023, patch, 2);
+              CHECK("partial-write", 0, true);
+              memcpy(payload + 3, patch, 2);
+              rc = spmi_ext_register_readl(sdev, 0x1020, got, 8);
+              CHECK("partial-readback", 0, !memcmp(got, payload, 8));
+              rc = spmi_ext_register_readl(sdev, 0x1120, foreign, 8);
+              CHECK("foreign-observer", 0, !memcmp(foreign, zero, 8));
+              rc = spmi_ext_register_writel(sdev, 0x1120, denied, 8);
+              CHECK("foreign-denied", -EPERM, true);
+              memset(got, 0xee, 8);
+              rc = spmi_ext_register_readl(sdev, 0x1120, got, 8);
+              CHECK("foreign-unchanged", 0, !memcmp(got, foreign, 8));
+              rc = spmi_ext_register_readl(sdev, 0x1220, got, 8);
+              CHECK("absent-read", -ENODEV, true);
+              rc = spmi_ext_register_writel(sdev, 0x1220, denied, 8);
+              CHECK("absent-write", -ENODEV, true);
+              rc = spmi_ext_register_readl(sdev, 0x10fc, got, 8);
+              CHECK("boundary-read", -EIO, true);
+              rc = spmi_ext_register_writel(sdev, 0x10fc, denied, 8);
+              CHECK("boundary-write", -EIO, true);
+              memset(got, 0xee, 8);
+              rc = spmi_ext_register_readl(sdev, 0x10fc, got, 4);
+              CHECK("boundary-unchanged", 0, !memcmp(got, zero, 4));
+              rc = spmi_ext_register_readl(sdev, 0x1020, got, 8);
+              CHECK("recovery", 0, !memcmp(got, payload, 8));
+              pr_info("RDTE_SPMI_TX_SUMMARY bus=%u pass=%u total=%u final=%*phN\n",
+                      bus, pass, total, 8, got);
+          #undef CHECK
+              return pass == total ? 0 : -EIO;
+          }
+          static const struct of_device_id rdte_spmi_ids[] = {
+              { .compatible = "rdte,synthetic-spmi-transaction-fixture" },
+              { }
+          };
+          static struct spmi_driver rdte_spmi_driver = {
+              .driver = {
+                  .name = "rdte-synthetic-spmi-transaction",
+                  .of_match_table = rdte_spmi_ids,
+                  .probe_type = PROBE_FORCE_SYNCHRONOUS,
+              },
+              .probe = rdte_spmi_probe,
+          };
+          module_spmi_driver(rdte_spmi_driver);
+          MODULE_LICENSE("GPL");
+          EOF
+          set -euo pipefail
+          cp out/rdte-spmi-transaction.c upstream/drivers/spmi/
+          printf '\nobj-y += rdte-spmi-transaction.o\n' >> upstream/drivers/spmi/Makefile
+          git -C upstream add -N drivers/spmi/rdte-spmi-transaction.c
+          git -C upstream diff --check
+          git -C upstream diff -- drivers/spmi > out/spmi-fixture.patch
+          make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ olddefconfig > out/configure.log 2>&1 || { cat out/configure.log; exit 2; }
+          cmp out/kernel.config upstream/.config
+          cp out/uart-corrected.dtb out/spmi-fixture.dtb
+          for pair in '0 c42d000' '1 c432000'; do
+            read -r bus address <<< "$pair"
+            parent="/soc/qcom,spmi@$address"
+            test "$(fdtget out/spmi-fixture.dtb "$parent" compatible)" = qcom,spmi-pmic-arb
+            test "$(fdtget -t x out/spmi-fixture.dtb "$parent" '#address-cells')" = 2
+            node="$parent/rdte-fixture@f"
+            fdtput -c out/spmi-fixture.dtb "$node"
+            fdtput -t s out/spmi-fixture.dtb "$node" compatible rdte,synthetic-spmi-transaction-fixture
+            fdtput -t x out/spmi-fixture.dtb "$node" reg f 0
+            fdtput -t x out/spmi-fixture.dtb "$node" rdte,fixture-bus "$bus"
+            fdtput -t x out/spmi-fixture.dtb "$node" rdte,synthetic-only
+          done
+          sha256sum out/*.dtb > out/dtb.sha256
+          
+          cat > out/checktree.py <<'PY'
+          import pathlib,struct,json
+          o=pathlib.Path('out')
+          def parse(path):
+              b=path.read_bytes();magic,total,pos,strings,_,_,_,_,ns,sz=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              stack=[];nodes={};end=pos+sz
+              while pos<end:
+                  tok=struct.unpack_from('>I',b,pos)[0];pos+=4
+                  if tok==1:
+                      e=b.index(b'\0',pos,end);stack.append(b[pos:e].decode());pos=(e+4)&~3;nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from('>II',b,pos);pos+=8;e=b.index(b'\0',strings+k,strings+ns)
+                      nodes['/'.join(stack) or '/'][b[strings+k:e].decode()]=b[pos:pos+n];pos=(pos+n+3)&~3
+                  elif tok==4:continue
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          a,b=map(parse,[o/'uart-corrected.dtb',o/'spmi-fixture.dtb'])
+          assert all(b[n]==v for n,v in a.items())
+          expected={}
+          for bus,address in enumerate(('c42d000','c432000')):
+              parent='/soc/qcom,spmi@'+address
+              assert not any(n.rsplit('/',1)[0]==parent and v.get('reg')==struct.pack('>II',15,0) for n,v in a.items())
+              expected[parent+'/rdte-fixture@f']={'compatible':b'rdte,synthetic-spmi-transaction-fixture\0','reg':struct.pack('>II',15,0),'rdte,fixture-bus':struct.pack('>I',bus),'rdte,synthetic-only':b''}
+          assert {n:v for n,v in b.items() if n not in a}==expected
+          (o/'dtb-difference.json').write_text(json.dumps({'added_nodes':list(expected),'changed_existing_nodes':0},indent=2)+'\n')
+          PY
+          python3 -m py_compile out/checktree.py
+          python3 out/checktree.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-spmi-linux-config-r18
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/initramfs.cpio.gz
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build actual Meta-source fixture kernel
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cp upstream/arch/arm64/boot/Image out/kernel
+          cp upstream/System.map out/
+          sha256sum out/kernel > out/kernel.sha256
+          grep -E ' rdte_spmi_(probe|driver)$' out/System.map | tee out/fixture-symbols.txt
+          test -s out/fixture-symbols.txt
+      - name: Boot and observe actual Linux transactions and independent host readback
+        run: |
+          set -euo pipefail
+          cat > out/probe.py <<'PY'
+          import json,os,pathlib,re,socket,struct,subprocess,time
+          o=pathlib.Path('out')
+          q=str((o/'qemu-system-aarch64').resolve())
+          tags={'initial-zero','write-eight','read-eight','partial-write','partial-readback','foreign-observer','foreign-denied','foreign-unchanged','absent-read','absent-write','boundary-read','boundary-write','boundary-unchanged','recovery'}
+          errors={'foreign-denied':-1,'absent-read':-19,'absent-write':-19,'boundary-read':-5,'boundary-write':-5}
+          rows=[]
+          for name,enabled in [('no-fixture',False),('fixture',True),('fixture-repeat',True)]:
+              env=os.environ.copy()
+              env.update(RDTE_EUREKA_AFFINITY='1',RDTE_EUREKA_GIC='1',RDTE_EUREKA_AOSS='offline',RDTE_EUREKA_PDC='1',RDTE_EUREKA_SPMI='1',RDTE_EUREKA_TSENS='1')
+              env.pop('RDTE_EUREKA_GENI_TX',None)
+              qm=pathlib.Path(name+'.qmp');qt=pathlib.Path(name+'.qt')
+              args=[q,'-machine','virt,gic-version=3,virtualization=on,secure=off','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-qmp','unix:'+str(qm)+',server=on,wait=off','-qtest','unix:'+str(qt)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel','out/kernel','-initrd','out/initramfs.cpio.gz','-dtb','out/'+('spmi-fixture.dtb' if enabled else 'uart-corrected.dtb'),'-append','console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 nokaslr ignore_loglevel printk.devkmsg=on','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[];r={'name':name,'fixture':enabled,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          if qm.exists() and qt.exists():break
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as t:
+                          s.settimeout(8);t.settimeout(8);s.connect(str(qm));t.connect(str(qt));f=s.makefile('rwb');g=t.makefile('rwb')
+                          def log(channel,d,v):events.append({'seq':len(events)+1,'channel':channel,'direction':d,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              v=json.loads(raw);log('qmp','recv',v);return v
+                          def cmd(op):
+                              ident='q'+str(len(events));v={'execute':op,'id':ident}
+                              log('qmp','send',v);f.write((json.dumps(v)+'\n').encode());f.flush()
+                              while True:
+                                  z=recv()
+                                  if z.get('id')==ident:
+                                      assert 'return' in z,z
+                                      return z['return']
+                                  assert 'event' in z,z
+                          def test(req):
+                              log('qtest','send',req);g.write((req+'\n').encode());g.flush()
+                              while True:
+                                  raw=g.readline()
+                                  if not raw:raise EOFError('QTest disconnected')
+                                  z=raw.decode().strip();log('qtest','recv',z)
+                                  if z.startswith('IRQ '):continue
+                                  assert z.startswith('OK'),z
+                                  return z.split()
+                          def rd(a):return int(test('readl '+hex(a))[1],16)
+                          def wr(a,v):test('writel '+hex(a)+' '+hex(v))
+                          assert 'QMP' in recv()
+                          cmd('qmp_capabilities');assert not cmd('query-status')['running'];cmd('cont')
+                          deadline=time.monotonic()+40
+                          while time.monotonic()<deadline:
+                              final=cmd('query-status')
+                              if not final['running']:break
+                              time.sleep(.2)
+                          if final['running']:cmd('stop');final=cmd('query-status')
+                          r['guest_shutdown']=any(e['channel']=='qmp' and e['direction']=='recv' and e['message'].get('event')=='SHUTDOWN' and e['message'].get('data',{}).get('reason')=='guest-shutdown' for e in events)
+                          r['final_status']=final
+                          assert not final['running']
+                          # Independent host-side observer-channel read of synthetic banks after guest has stopped.
+                          obs=[]
+                          for bus in range(2):
+                              for bank in (0,1):
+                                  base=0xc440000+0x20*(32*bus+bank)
+                                  wr(base,(1<<27)|(0x20<<4)|7)
+                                  status=rd(base+8)
+                                  data=struct.pack('<II',rd(base+0x18),rd(base+0x1c))
+                                  expect=bytearray(8)
+                                  if enabled and bank==0:
+                                      expect=bytearray((0x80 if bus else 0x10)+i for i in range(8))
+                                      expect[3:5]=b'\x5a\xa5'
+                                  obs.append({'bus':bus,'bank':bank,'status':status,'actual':data.hex(),'expected':expect.hex(),'pass':status==1 and data==expect})
+                          r['host_observer']=obs
+                          cmd('quit')
+                      r['exit']=p.wait(timeout=5)
+                  except Exception as e:r['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      for sock in (qm,qt):sock.unlink(missing_ok=True)
+              s=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              tx=[{'bus':int(b),'tag':tag,'rc':int(rc),'pass':ok=='1'} for b,tag,rc,ok in re.findall(r'RDTE_SPMI_TX bus=(\d+) case=([\w-]+) rc=(-?\d+) pass=([01])',s)]
+              summaries=re.findall(r'RDTE_SPMI_TX_SUMMARY bus=(\d+) pass=(\d+) total=(\d+) final=([0-9a-f]+)',s)
+              r['guest_cases']=tx;r['summaries']=summaries
+              r['boot_pass']=r.get('exit')==0 and r.get('guest_shutdown') and 'RDTE_R12_INIT_READY' in s and 'RDTE_R12_DIRECT_UART_BYTES_7A15C9' in s and 'Kernel panic - not syncing' not in s
+              if enabled:
+                  r['guest_pass']=len(tx)==28 and {(x['bus'],x['tag']) for x in tx}=={(b,t) for b in (0,1) for t in tags} and all(x['pass'] and x['rc']==errors.get(x['tag'],0) for x in tx) and set(tuple(x) for x in summaries)=={('0','14','14','1011125aa5151617'),('1','14','14','8081825aa5858687')}
+              else:r['guest_pass']=not tx and not summaries
+              r['pass']=bool(r['boot_pass'] and r['guest_pass'] and len(r.get('host_observer',[]))==4 and all(x['pass'] for x in r.get('host_observer',[])))
+              (o/(name+'.events.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(r);print(json.dumps(r),flush=True)
+          (o/'results.json').write_text(json.dumps({'scope':'Synthetic-only kernel client and original Linux SPMI APIs, two independent buses, owner and missing-device controls, boundary rejection and recovery, independent paused host observer. No physical PMIC or stock behavior.','cases':rows},indent=2)+'\n')
+          assert all(r['pass'] for r in rows),rows
+          PY
+          python3 -m py_compile out/probe.py
+          python3 out/probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-spmi-linux-transactions-r18
+          path: |
+            out/
+            !out/qemu-system-aarch64
+            !out/initramfs.cpio.gz
+          retention-days: 7
+          if-no-files-found: error
