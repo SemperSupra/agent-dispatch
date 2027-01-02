@@ -1,0 +1,89 @@
+name: ARM64 diagnostic kernel controller build J2
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-boot-b04b2-j2.yml'
+      - 'rdte/horizon/b04b2-j2/**'
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 47
+    env:
+      ARCH: arm64
+      LLVM: "1"
+      LLVM_IAS: "1"
+      CROSS_COMPILE: aarch64-linux-gnu-
+      REAL_CC: clang
+      KCFLAGS: -D__ANDROID_COMMON_KERNEL__
+      KBUILD_BUILD_TIMESTAMP: "Wed Dec 16 00:00:00 UTC 2026"
+      KBUILD_BUILD_USER: rdte
+      KBUILD_BUILD_HOST: arm64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify the original public diagnostic source and configuration
+        run: |
+          set -euo pipefail
+          mkdir out
+          d=rdte/horizon/b04b2-j2
+          # Original public #1473 diagnostic seed and #1471 GPL build adjustments.
+          echo "ce68ba5154c3d24e973f388725862ab0b74d708a37b58bf11a4692990b070d77  $d/joined.config" | sha256sum -c
+          echo "dfdff910aeb839e7062e74cfd204efa4ef0fbe29255266dc61cdcfa0b2199c23  $d/compat.patch" | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev device-tree-compiler
+          git init -q upstream
+          git -C upstream fetch -q --depth=1 https://github.com/facebookincubator/oculus-linux-kernel.git 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git -C upstream rev-parse 'HEAD^{tree}')" = ccffa3b3e4019fd3fea33913818ec1574d9f9e8c
+          git -C upstream apply --check ../$d/compat.patch
+          git -C upstream apply ../$d/compat.patch
+          cp upstream/COPYING out/
+          cp "$d/compat.patch" out/
+          { git rev-parse HEAD; git -C upstream rev-parse HEAD 'HEAD^{tree}'; clang --version; pahole --version; } | tee out/provenance
+          cp "$d/joined.config" upstream/.config
+          make -C upstream olddefconfig | tee out/baseline.log
+          cmp "$d/joined.config" upstream/.config
+      - name: Add pids, cpuset and memory controllers and check configuration
+        run: |
+          set -euo pipefail
+          d=rdte/horizon/b04b2-j2
+          upstream/scripts/config --file upstream/.config -e CGROUP_PIDS -e MEMCG -e CPUSETS
+          make -C upstream olddefconfig | tee out/configure.log
+          cp upstream/.config out/j2.config
+          make -C upstream olddefconfig
+          cmp out/j2.config upstream/.config
+          diff -u "$d/joined.config" out/j2.config > out/delta.txt || test $? = 1
+          cat out/delta.txt
+          for flag in CGROUP_PIDS MEMCG CPUSETS; do
+            grep -Fx "# CONFIG_${flag} is not set" "$d/joined.config"
+          done
+          for flag in CGROUPS CGROUP_PIDS MEMCG CPUSETS SMP BPF_SYSCALL SECURITY_SELINUX SECURITY_SELINUX_DEVELOP ANDROID_BINDER_IPC DM_VERITY UCLAMP_TASK_GROUP; do
+            grep -Fx "CONFIG_${flag}=y" out/j2.config
+          done
+          sha256sum out/j2.config
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-j2-config
+          path: out
+          retention-days: 7
+      - name: Compile the diagnostic image without changing configuration
+        run: |
+          set -euo pipefail
+          mkdir build
+          timeout 38m make -C upstream -j"$(nproc)" Image 2>&1 | tee build/build.log
+          cmp upstream/.config out/j2.config
+          cp upstream/arch/arm64/boot/Image upstream/System.map upstream/COPYING out/j2.config out/provenance out/compat.patch build/
+          sha256sum build/{Image,System.map,j2.config,compat.patch} | tee build/sha256sums
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-j2-image
+          path: build
+          retention-days: 7
+          if-no-files-found: warn
