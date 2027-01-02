@@ -1,0 +1,68 @@
+name: CRE source-built MIPS QEMU/GDB cross-vantage witness
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/cre-mips-qemu-gdb-vantage.yml'
+      - 'scripts/cre_mips_gdb_vantage.py'
+      - 'tests/test_cre_mips_gdb_vantage.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v tests/test_cre_mips_gdb_vantage.py
+      - run: python3 -m py_compile scripts/cre_mips_gdb_vantage.py tests/test_cre_mips_gdb_vantage.py
+
+  native-mips-gdb:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install public stock QEMU, cross-assembler, and GDB
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-mips-linux-gnu qemu-user-static gdb-multiarch
+      - name: Execute isolated generated MIPS with independent static and GDB oracles
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p .scratch/cre-mips-gdb
+          python3 scripts/cre_mips_gdb_vantage.py --receipt .scratch/cre-mips-gdb/receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path(".scratch/cre-mips-gdb/receipt.json").read_text())
+          assert r["schema"]=="cre.public.mips-gdb-vantage/1"
+          assert r["claimCeiling"]=="NATIVE_PUBLIC_SYNTHETIC_MIPS_GDB_ONLY"
+          assert r["observed"]["exitCode"]==7 and r["actuated"]["exitCode"]==9
+          assert r["observed"]["entryMatchesStatic"] and r["actuated"]["guardedEntryMatchesStatic"]
+          assert r["noTcpGdbSocket"] and r["qemuProcessRetired"]
+          assert not r["originalFritzBinaryExecuted"] and not r["ghidraHeadlessExecuted"]
+          assert r["mutationAuthority"]=="NONE"
+          print("CRE_CROSS_VANTAGE_SYNTHETIC_NATIVE_PASS")
+          PY
+      - name: Preserve only bounded synthetic evidence, never debugger log or ELF
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cre-source-built-mips-gdb-cross-vantage
+          path: .scratch/cre-mips-gdb/receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove scratch receipt
+        if: always()
+        run: rm -rf .scratch/cre-mips-gdb
