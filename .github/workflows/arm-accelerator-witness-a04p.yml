@@ -1,0 +1,147 @@
+name: ARM accelerator witness A04P
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm-accelerator-witness-a04p.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generation-reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [rpc, kgsl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Reproduce ABA in exact archived reference and qualify corrected synthetic protector
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > out/qualify.py <<'PY'
+          import copy,hashlib,io,json,os,pathlib,random,subprocess,zipfile
+          lane=os.environ['LANE'];out=pathlib.Path('out')
+          pins={'rpc':(15849291189,'21584946f87f813d7d45945b3400bd3d6a21f5777c327a50fabd596cc272cfe8'),'kgsl':(15850075953,'4573d5d1d2690d71d865f9b7cbeea2cf73c60a0af658db670a6379ec43697abb')}
+          def need(c,m):
+              if not c:raise RuntimeError(m)
+          aid,sha=pins[lane]
+          url=f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{aid}/zip"
+          raw=subprocess.check_output(['curl','-fLsS','--retry','2','--max-time','60','-H','Authorization: Bearer '+os.environ['GH_TOKEN'],url])
+          need(hashlib.sha256(raw).hexdigest()==sha,'prior archive identity')
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              need(z.testzip() is None,'prior CRC')
+              old=z.read('lifecycle.py').decode()
+          ns={'lane':lane,'copy':copy}
+          exec(old[old.index('class Ref:'):old.index('def check(')],ns)
+          oldref=ns['Ref']();e=oldref.epoch
+          oldresults=[oldref.apply('alloc',1,5,e),oldref.apply('free',1,5,e),oldref.apply('alloc',1,5,e),oldref.apply('free',1,5,e)]
+          need(oldresults==['OK']*4 and 5 not in oldref.objects,'expected predecessor ABA not reproduced')
+          class Protector:
+              def __init__(self):
+                  self.epoch=1;self.online=True;self.last={};self.live={};self.retired={};self.pending={};self.done={};self.watermarks={}
+              def snapshot(self):return copy.deepcopy(self.__dict__)
+              def apply(self,op,epoch,owner,key,gen,request=None,seq=None):
+                  if not self.online or epoch!=self.epoch or any(type(x)!=int or x<1 for x in (owner,key,gen)):return 'DENY'
+                  identity=(key,gen);current=self.live.get(key)
+                  if op=='alloc':
+                      if current is not None:return 'REPLAY' if current==(owner,gen) else 'DENY'
+                      if identity in self.retired:return 'REPLAY' if self.retired[identity]==owner else 'DENY'
+                      if gen!=self.last.get(key,0)+1:return 'DENY'
+                      self.last[key]=gen;self.live[key]=(owner,gen);self.watermarks[identity]=0;return 'OK'
+                  if op=='free':
+                      if current is None:return 'REPLAY' if self.retired.get(identity)==owner else 'DENY'
+                      if current!=(owner,gen) or any(v[:2]==identity for v in self.pending.values()):return 'DENY'
+                      self.retired[identity]=owner;del self.live[key];return 'OK'
+                  if current!=(owner,gen) or type(seq)!=int or seq<1:return 'DENY'
+                  payload=(key,gen,owner,seq)
+                  if op=='submit':
+                      if type(request)!=int or request<1:return 'DENY'
+                      if request in self.pending:return 'REPLAY' if self.pending[request]==payload else 'DENY'
+                      if request in self.done:return 'REPLAY' if self.done[request]==payload else 'DENY'
+                      if lane=='kgsl' and seq<=self.watermarks[identity]:return 'DENY'
+                      self.pending[request]=payload;return 'OK'
+                  if op=='complete' and lane=='rpc':
+                      if request in self.done:return 'REPLAY' if self.done[request]==payload else 'DENY'
+                      if self.pending.get(request)!=payload:return 'DENY'
+                      self.done[request]=self.pending.pop(request);return 'OK'
+                  if op=='signal' and lane=='kgsl':
+                      if seq<self.watermarks[identity]:return 'DENY'
+                      if seq==self.watermarks[identity]:return 'REPLAY'
+                      eligible=[r for r,v in self.pending.items() if v[:3]==(key,gen,owner) and v[3]<=seq]
+                      if not eligible or seq>max(v[3] for v in self.pending.values() if v[:3]==(key,gen,owner)):return 'DENY'
+                      self.watermarks[identity]=seq
+                      for r in eligible:self.done[r]=self.pending.pop(r)
+                      return 'OK'
+                  return 'DENY'
+              def disconnect(self):
+                  if not self.online:return 'REPLAY'
+                  self.online=False;self.last.clear();self.live.clear();self.retired.clear();self.pending.clear();self.done.clear();self.watermarks.clear();return 'OK'
+              def reconnect(self):
+                  if self.online:return 'DENY'
+                  self.epoch+=1;self.online=True;return 'OK'
+          count=0;negative=0;replays=0
+          def check(m,want,*args):
+              global count,negative,replays
+              before=m.snapshot();got=m.apply(*args)
+              need(got==want,(lane,args,want,got))
+              count+=1
+              if want=='DENY':negative+=1
+              if want=='REPLAY':replays+=1
+              if want in ('DENY','REPLAY'):need(m.snapshot()==before,'mutation on rejection/replay')
+              need(not set(m.pending)&set(m.done),'disjointness')
+          rng=random.Random(1204)
+          for _ in range(128):
+              m=Protector();e=m.epoch;o=rng.randrange(1,1000);foreign=o+1000;s=rng.randrange(10,10000)
+              for expected,*args in [
+                ('OK','alloc',e,o,5,1),('REPLAY','alloc',e,o,5,1),('DENY','alloc',e,foreign,5,1),
+                ('OK','free',e,o,5,1),('REPLAY','free',e,o,5,1),('REPLAY','alloc',e,o,5,1),
+                ('DENY','alloc',e,o,5,3),('OK','alloc',e,o,5,2),('DENY','free',e,o,5,1),
+                ('DENY','alloc',e,o,5,1),('DENY','submit',e,o,5,1,1,s),
+                ('DENY','submit',e,foreign,5,2,1,s),('OK','submit',e,o,5,2,1,s),
+                ('REPLAY','submit',e,o,5,2,1,s),('DENY','submit',e,o,5,2,1,s+1),
+                ('DENY','free',e,o,5,2),('OK','alloc',e,o,6,1),('OK','submit',e,o,6,1,2,s-3),
+                ('OK','submit',e,o,5,2,3,s+2)]:
+                  check(m,expected,*args)
+              if lane=='rpc':
+                  for expected,*args in [
+                    ('DENY','complete',e,o,5,1,1,s),('DENY','complete',e,o,5,2,1,s+1),
+                    ('DENY','complete',e,foreign,5,2,1,s),('DENY','complete',e,o,5,2,99,s),
+                    ('OK','complete',e,o,5,2,3,s+2),('OK','complete',e,o,6,1,2,s-3),
+                    ('OK','complete',e,o,5,2,1,s),('REPLAY','complete',e,o,5,2,1,s)]:
+                      check(m,expected,*args)
+              else:
+                  for expected,*args in [
+                    ('DENY','signal',e,o,5,1,None,s),('DENY','signal',e,foreign,5,2,None,s),
+                    ('DENY','signal',e,o,5,2,None,s+3),('OK','signal',e,o,5,2,None,s+2),
+                    ('REPLAY','signal',e,o,5,2,None,s+2),('DENY','signal',e,o,5,2,None,s),
+                    ('DENY','submit',e,o,5,2,4,s),('OK','signal',e,o,6,1,None,s-3)]:
+                      check(m,expected,*args)
+                  need(not m.pending,'cumulative fence retirement')
+              check(m,'OK','free',e,o,5,2);check(m,'OK','alloc',e,o,5,3)
+              check(m,'DENY','free',e,o,5,2);check(m,'DENY','submit',e,o,5,3,1,s)
+              need(m.disconnect()=='OK','disconnect');need(m.disconnect()=='REPLAY','repeat disconnect')
+              check(m,'DENY','alloc',e,o,5,1)
+              need(m.reconnect()=='OK','reconnect')
+              check(m,'DENY','alloc',e,o,5,1);check(m,'OK','alloc',e+1,o,5,1)
+              check(m,'OK','submit',e+1,o,5,1,1,s)
+              op='complete' if lane=='rpc' else 'signal'
+              check(m,'DENY',op,e,o,5,1,1,s)
+              check(m,'OK',op,e+1,o,5,1,1,s)
+          result={'lane':lane,'predecessor_archive':aid,'predecessor_aba_reproduced':True,'checked_operations':count,'denials':negative,'replays':replays,'seed':1204,'scope':'offline proposed protector, trusted synthetic calls; no driver execution, authentication, durable concurrency or actual GPU timeline identity','status':'PASS'}
+          (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
+          PY
+          python3 out/qualify.py
+          cp out/result.json out/normal.json
+          python3 -O out/qualify.py
+          cmp out/normal.json out/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a04p-generation-${{ matrix.lane }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
