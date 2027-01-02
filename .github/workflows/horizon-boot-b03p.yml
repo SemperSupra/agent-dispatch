@@ -1,0 +1,473 @@
+name: ARM64 Android integrated kernel and PIE differential B03P
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/horizon-boot-b03p.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  config-join:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Fetch independently pinned public feature configurations and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15983024008 cgroups.zip c105765c15ae918be20cfdb438f21673073f5669cae03e51631db78568fe9557
+          fetch 15923791109 binder.zip 81bf031cdb1947eef2f04e52b84b2230a15075e182f4b72b59c9edf566155792
+          fetch 15923486746 integrity.zip 26698dd61eaff7119f61a76f686f6b8fd8e3a746f5c375cc25ee0f88e4b058c9
+          for p in cgroups binder integrity; do
+            unzip -p "$p.zip" kernel.config > "out/$p.config"
+            unzip -p "$p.zip" baseline.config > "out/$p.baseline"
+            unzip -p "$p.zip" compat.patch > "out/$p.patch"
+            cmp out/cgroups.baseline "out/$p.baseline"
+            cmp out/cgroups.patch "out/$p.patch"
+          done
+          echo 'd086384e060d3df377e73d31b0aad978beb2537bd81ede6344f504d0a7df69aa  out/cgroups.baseline' | sha256sum -c
+          echo 'f14cccf83b8fa0e8f1c922406d16dc1e206e5e89e62ec05c0fc2e036bb7974cc  out/cgroups.config' | sha256sum -c
+          echo '3fd35091429203b9f2e344cc00e59f1a20690ff9823f1205f22bf31b2c58d8b0  out/binder.config' | sha256sum -c
+          echo '4f55a0777ce87ea44c4a2991854dc872830c3dd7623412b54377e7e126c5df59  out/integrity.config' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm flex bison bc libssl-dev libelf-dev dwarves libtinfo6 lz4 libncurses-dev device-tree-compiler qemu-system-arm libfdt1 cpio
+          git init -q upstream
+          git -C upstream fetch -q --depth=1 https://github.com/facebookincubator/oculus-linux-kernel.git 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          git -C upstream checkout -q --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 9667b2552f4ce199872b6f6cd7ae475ccc59c6ef
+          test "$(git -C upstream rev-parse 'HEAD^{tree}')" = ccffa3b3e4019fd3fea33913818ec1574d9f9e8c
+          test "$(git hash-object upstream/scripts/cc-can-link.sh)" = 6efcead3198989d2ab2ab6772c72d8bb61c89c4e
+          test "$(git hash-object upstream/scripts/pahole-version.sh)" = f8a32ab93ad12c9c2715750c87381e72a9e69c0c
+          upstream/scripts/cc-can-link.sh clang --target=aarch64-linux-gnu --gcc-toolchain=/usr -fuse-ld=lld
+          upstream/scripts/cc-can-link.sh clang --target=aarch64-linux-gnu --gcc-toolchain=/usr -fuse-ld=lld -static
+          upstream/scripts/pahole-version.sh pahole > out/pahole-version.txt
+          test "$(cat out/pahole-version.txt)" -gt 0
+          git -C upstream apply --check ../out/cgroups.patch
+          git -C upstream apply ../out/cgroups.patch
+          git -C upstream rev-parse HEAD HEAD^{tree} > out/source-identity.txt
+          clang --version > out/clang-version.txt
+      - name: Join independent changes and qualify real Kconfig fixed point
+        run: |
+          set -euo pipefail
+          cat > out/join.py <<'PY'
+          import hashlib,itertools,json,pathlib,re,subprocess
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          def config(p):
+              d={}
+              for l in p.read_text().splitlines():
+                  m=re.fullmatch(r'(CONFIG_\w+)=(.*)',l)
+                  if m:k,v=m[1],m[2]
+                  else:
+                      m=re.fullmatch(r'# (CONFIG_\w+) is not set',l)
+                      if not m:continue
+                      k,v=m[1],'n'
+                  need(k not in d or d[k]==v,'contradiction '+k);d[k]=v
+              return d
+          base=config(o/'cgroups.baseline')
+          names=['binder','integrity','cgroups'];profiles={k:config(o/(k+'.config')) for k in names}
+          def union(base,profiles):
+              u=dict(base);conflicts={};changes={}
+              for k in sorted(set(base).union(*(p.keys() for p in profiles.values()))):
+                  changed={n:p.get(k) for n,p in profiles.items() if p.get(k)!=base.get(k)}
+                  if not changed:continue
+                  changes[k]=changed
+                  if len(set(changed.values()))!=1:conflicts[k]=changed;continue
+                  v=next(iter(changed.values()))
+                  if v is None:u.pop(k,None)
+                  else:u[k]=v
+              return u,changes,conflicts
+          merged,changes,conflicts=union(base,profiles)
+          need(not conflicts,'conflicting observed profile deltas '+str(conflicts))
+          need(len(changes)==172,'observed distinct feature changes '+str(len(changes)))
+          for order in itertools.permutations(names):
+              need(union(base,{n:profiles[n] for n in order})==(merged,changes,conflicts),'order dependence')
+          u,c,f=union({'CONFIG_X':'n'},{'left':{'CONFIG_X':'y'},'right':{'CONFIG_X':'m'}})
+          need(f=={'CONFIG_X':{'left':'y','right':'m'}} and u['CONFIG_X']=='n','conflict negative')
+          old_lsm=merged['CONFIG_LSM']
+          order=json.loads(old_lsm).split(',')
+          need('selinux' not in order and 'bpf' in order,'LSM anchor')
+          order.insert(order.index('bpf'),'selinux');merged['CONFIG_LSM']=json.dumps(','.join(order))
+          def emit(d):return ''.join(('# '+k+' is not set\n') if v=='n' else (k+'='+v+'\n') for k,v in sorted(d.items()))
+          seed=o/'joined-seed.config';seed.write_text(emit(merged))
+          p=pathlib.Path('upstream/.config');p.write_bytes(seed.read_bytes())
+          args=['make','-C','upstream','ARCH=arm64','LLVM=1','LLVM_IAS=1','CROSS_COMPILE=aarch64-linux-gnu-','REAL_CC=clang','KCFLAGS=-D__ANDROID_COMMON_KERNEL__','olddefconfig']
+          with (o/'configure.log').open('wb') as log:
+              subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,check=True)
+          actual=config(p);(o/'joined.config').write_bytes(p.read_bytes())
+          # Requested capabilities and every previously observed enabled option must survive.
+          required=('ANDROID ANDROID_BINDER_IPC ANDROID_BINDERFS STAGING META HZOS_EXT CGROUPS CGROUP_SCHED FAIR_GROUP_SCHED CGROUP_CPUACCT CGROUP_FREEZER BPF_SYSCALL CGROUP_BPF ANDROID_VENDOR_HOOKS ANDROID_VENDOR_OEM_DATA CPU_FREQ_GOV_SCHEDUTIL UCLAMP_TASK UCLAMP_TASK_GROUP AUDIT SECURITY SECURITY_NETWORK SECURITYFS SECURITY_SELINUX MD BLK_DEV_DM DM_VERITY CRYPTO_SHA256 FS_ENCRYPTION FS_VERITY').split()
+          unmet=[k for k in required if actual.get('CONFIG_'+k)!='y']
+          lost=[k for k,v in merged.items() if v in ('y','m') and actual.get(k) not in (('y',) if v=='y' else ('y','m'))]
+          drift=[{'key':k,'expected':merged.get(k),'actual':actual.get(k)} for k in sorted(merged.keys()|actual.keys()) if merged.get(k)!=actual.get(k)]
+          result={'profiles':names,'unique_delta_keys':len(changes),'source_deltas':changes,'conflicts':conflicts,'permutations':6,'conflict_negative':True,'unmet':unmet,'enabled_regressions':lost,'kconfig_drift':drift,'lsm':actual.get('CONFIG_LSM'),'config_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'scope':'configuration-only candidate; combined configuration-only gate; cgroup runtime independently qualified; build and boot separate'}
+          (o/'join-result.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          need(not unmet and not lost,'combined config gate')
+          need(actual.get('CONFIG_CC_CAN_LINK')==actual.get('CONFIG_CC_CAN_LINK_STATIC')=='y','compiler link checks')
+          need(int(actual.get('CONFIG_PAHOLE_VERSION','0'))==int((o/'pahole-version.txt').read_text())>0,'pahole version')
+          need(actual.get('CONFIG_LSM')==merged['CONFIG_LSM'],'LSM preservation')
+          need(actual.get('CONFIG_ANDROID_BINDER_DEVICES')=='"binder,hwbinder,vndbinder"','binder names')
+          first=p.read_bytes()
+          with (o/'configure-repeat.log').open('wb') as log:subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,check=True)
+          need(p.read_bytes()==first,'olddefconfig fixed point')
+          print(json.dumps({k:v for k,v in result.items() if k not in ('source_deltas','kconfig_drift')}));print('KCONFIG_ADDITIONAL_DELTAS',len(drift))
+          PY
+          python3 -O out/join.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-b03p-config-join
+          path: |
+            out/join.py
+            out/join-result.json
+            out/joined.config
+            out/joined-seed.config
+            out/configure*.log
+            out/source-identity.txt
+            out/clang-version.txt
+            out/pahole-version.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Materialize independently qualified QEMU and all three native prerequisites
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15570267106 vendor.zip 3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391
+          fetch 15785309033 timer.zip 17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b
+          fetch 15786673072 provider.zip 2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35
+          fetch 15984233877 q-native.zip 939658a10db4fde7c59060ddd906a2b2bf31e6e75bb14ce406e708f54ff9e67c
+          fetch 15983473428 rpc.zip b3f565161f18cad131d9a931349c8a6b418ad967da321c3154e2851543684796
+          fetch 15983847024 selinux.zip 92947f58d202ea0b1d08a980223ae8c8f5432216f5090260bbb4ae6a63a01bce
+          unzip -p q-native.zip kernel.config > out/cgroups-native.config
+          cmp out/cgroups-native.config out/cgroups.config
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb -d out
+          unzip -q rpc.zip b02p-init.c vendor-probe.py -d out
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sha256sum out/vendor.kernel out/qemu-system-aarch64 out/composed.dtb out/b02p-init.c out/vendor-probe.py > out/materialized.sha256
+          cmp out/joined.config upstream/.config
+      - name: Compile the joined feature Image once after config gate
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 38m make -C upstream ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- REAL_CC=clang KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > out/build-exit.txt
+          test "$rc" = 0
+          cmp upstream/.config out/joined.config
+          cp upstream/arch/arm64/boot/Image out/candidate.kernel
+          cp upstream/System.map out/System.map
+          sha256sum out/candidate.kernel out/System.map > out/candidate.sha256
+      - name: Compose existing proven native guest probes without replacing implementations
+        run: |
+          set -euo pipefail
+          mkdir -p out/include/linux/android rootfs/{proc,sys,dev}
+          cp upstream/include/uapi/linux/android/{binder,binderfs}.h out/include/linux/android/
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out');s=(o/'b02p-init.c').read_text()
+          a='#if B02_PROFILE == 1\n  b02_binder();';b='#if B02_PROFILE == 4\n  b02_binder();\n  b02_cgroups();\n  b02_integrity();\n#elif B02_PROFILE == 1\n  b02_binder();'
+          if s.count(a)!=1 or s.count('  b02p_rpc();')!=1:raise ValueError('fixture anchor')
+          t=s.replace(a,b)
+          if t.replace(b,a)!=s:raise ValueError('nonlocal change')
+          (o/'joined-init.c').write_text(t)
+          p=o/'vendor-probe.py';s=p.read_text()
+          a="fw_devlink='+policy,'-d'";b="fw_devlink='+policy+(' enforcing=1' if name!='baseline' else ''),'-d'"
+          if s.count(a)!=1:raise ValueError('harness anchor')
+          t=s.replace(a,b)
+          if t.replace(b,a)!=s:raise ValueError('nonlocal harness change')
+          p.write_text(t)
+          PY
+          aarch64-linux-gnu-gcc -static -Os -Wall -Iout/include -DB02_PROFILE=4 -o rootfs/init out/joined-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/android-initramfs.cpio.gz
+          sha256sum rootfs/init out/android-initramfs.cpio.gz > out/fixture.sha256
+      - name: Observe integrated kernel actual guest effects and preserve failures
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          cat > out/joined-audit.py <<'PY'
+          import json,pathlib,re,errno
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          runs=json.loads((o/'vendor-probe-results.json').read_text())['cases']
+          need([r['name'] for r in runs]==['baseline','candidate','candidate-repeat'],'case order')
+          rows=[]
+          for r in runs:
+              raw=(o/(r['name']+'.pl011')).read_text(errors='replace');early=(o/(r['name']+'.geni')).read_text(errors='replace')
+              matches=re.findall(r'HOS_B02_CHECK name=(\w+) rc=(-?\d+) errno=(\d+)',raw)
+              c={k:[int(a),int(b)] for k,a,b in matches}
+              need(len(matches)==len(c),'duplicate check')
+              rows.append({'case':r['name'],'boot':r['boot_pass'],'checks':c,'selinux_init':bool(re.search(r'SELinux:\s+Initializing\.',early+raw)),'markers':[l for l in raw.splitlines() if 'HOS_B02' in l]})
+          result={'cases':rows,'scope':'combined source-built diagnostic kernel and synthetic IPC, cgroup, BPF, enforcing flag, verity registration; not loaded policy, full Android init, stock firmware, or cryptographic workload on combined image'}
+          (o/'joined-native-result.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          for r in rows:
+              need(r['boot'],'boot '+r['case']);c=r['checks'];raw='\n'.join(r['markers'])
+              def pos(*keys):
+                  for k in keys:need(c.get(k)==[0,0],r['case']+' positive '+k)
+              def neg(k,e):need(c.get(k)==[-1,e],r['case']+' negative '+k)
+              if r['case']=='baseline':
+                  neg('binder_mount',errno.ENODEV);neg('cgroup_mount',errno.ENODEV);neg('bpf_create',errno.ENOSYS);neg('selinux_mount',errno.ENODEV);neg('dm_control',errno.ENOENT)
+                  need('HOS_B02P_RPC_MOUNT rc=-1 errno=19' in raw,'baseline RPC denied')
+                  continue
+              pos('binder_mount','binder_control','binder_add','binder_identity','binder_version','binder_remove','binder_unmount')
+              neg('binder_duplicate',errno.EEXIST);neg('binder_absent',errno.ENOENT)
+              pos('cgroup_mount','cgroup_controllers','cgroup_create','cgroup_move','cgroup_member','cgroup_child_exit','cgroup_remove','cgroup_unmount','bpf_create','bpf_update','bpf_lookup','bpf_value')
+              neg('cgroup_busy_remove',errno.EBUSY);neg('bpf_oob',errno.ENOENT)
+              pos('selinux_mount','selinux_enforce_read','selinux_unmount','dm_control','dm_list_versions','dm_verity_registered')
+              need(r['selinux_init'] and raw.count('HOS_B02_ENFORCE=1')==1,'SELinux active')
+              need(raw.count('HOS_B02_BINDER_PROTOCOL=8 expected=8')==1 and raw.count('HOS_B02_BPF_VALUE=1234abcd9876ef01')==1 and raw.count('HOS_B02_MEMBERSHIP=0::/cre-test')==1,'values')
+              need(raw.count('HOS_B02P_RPC_EXITS server=0 client=0 missing=0')==1 and raw.count('HOS_B02P_RPC_MISSING_CONTEXT=REFUSED')==1 and raw.count('HOS_B02P_RPC_UNMOUNT=0')==1,'RPC lifecycle')
+              srv=re.findall(r'HOS_B02P_RPC_SERVER self=(\d+) peer=(\d+) code=(\d+) value=([a-f0-9]+)',raw)
+              cli=re.findall(r'HOS_B02P_RPC_CLIENT self=(\d+) value=([a-f0-9]+)',raw)
+              need(len(srv)==len(cli)==1,'unique server and client')
+              a,b,code,v=srv[0];c,w=cli[0]
+              need(a!=c and b==c and code=='77' and int(v,16)==0x573421ab and int(w,16)==(0x573421ab^0x39ac10f2),'RPC oracle')
+          print('HOS_B03P_JOINED_NATIVE_SCOPED_PASS')
+          PY
+          python3 -O out/joined-audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-b03p-joined-native
+          path: |
+            out/joined.config
+            out/build.log
+            out/build-exit.txt
+            out/candidate.kernel
+            out/System.map
+            out/candidate.sha256
+            out/materialized.sha256
+            out/fixture.sha256
+            out/joined-init.c
+            out/joined-audit.py
+            out/joined-native-result.json
+            out/vendor-probe.py
+            out/vendor-probe-results.json
+            out/*.pl011
+            out/*.geni
+            out/*.qmp.json
+            out/*.trace
+            out/*.stderr
+          retention-days: 7
+          if-no-files-found: warn
+
+  native-reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [bionic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Rehydrate exact compiled public diagnostic kernels and CRE fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out rootfs/{proc,sys,dev,fixture}
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          fetch 15570267106 vendor.zip 3131144f8c2cd9be96e13cda75a101d7ca046a472cbe020ffd9c9e03f0368391
+          fetch 15785309033 timer.zip 17684b4810bc309c51f677569b59be3793bb4e41df75777a0583f510423c860b
+          fetch 15786673072 provider.zip 2c4532e9891368fac5880b53ec21a233ba64d0bbbe8bf7a63315120745825b35
+          fetch 15878201307 b01.zip e2555c65d5058e4e704dc0b532f3a8634c66dbb846a19fa3734661f7eee33cd3
+          fetch 15924230685 retained.zip 168ab0fd2e9b3681eea9b3bbab6a4435de46c19c30cf7625be697d658162d5c7
+          k=35286f69d08241ca1c8ef89e5abdedde7415029e0b438b2397e1dd4367236ce2
+          unzip -p vendor.zip kernel > out/vendor.kernel
+          unzip -q timer.zip qemu-system-aarch64 -d out
+          unzip -q provider.zip composed.dtb console-only.dtb no-uart.dtb -d out
+          unzip -q retained.zip candidate.kernel kernel.config vendor-probe.py -d out
+          unzip -q b01.zip android-init.c -d out
+          echo "$k  out/candidate.kernel" | sha256sum -c
+          echo '96128100b4e1f0679c29b717af5e1d4470427676016615cf59c1880feb248d04  out/vendor.kernel' | sha256sum -c
+          echo 'a174f4c3bf353797d1ee3fb56c333b4435c6df20267c4d335e364aad03555531  out/qemu-system-aarch64' | sha256sum -c
+          echo '562c8c9038952abfb9bb9e8af353e1af9a29f72050df57cb0dac36c45757ae7f  out/composed.dtb' | sha256sum -c
+          chmod 755 out/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm libfdt1 cpio cryptsetup-bin
+          sha256sum out/candidate.kernel out/vendor.kernel out/kernel.config out/android-init.c out/vendor-probe.py > out/materialized.sha256
+      - name: Build original guest fixtures with real host integrity and Android NDK controls
+        run: |
+          set -euo pipefail
+          if [ "$PROFILE" = bionic ]; then
+            sdk="$ANDROID_HOME"
+            test -d "$sdk/ndk"
+            ndk="$sdk/ndk/30.0.16248370"
+            grep -Fx 'Pkg.Revision = 30.0.16248370' "$ndk/source.properties"
+            test -f "$ndk/source.properties"
+            cp "$ndk/source.properties" out/ndk-source.properties
+            cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+            test -x "$cc";"$cc" --version > out/ndk-clang.txt
+            cat > out/bionic-probe.c <<'C'
+          #include <sys/cdefs.h>
+          #include <sys/auxv.h>
+          #include <sys/socket.h>
+          #include <sys/stat.h>
+          #include <pthread.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <time.h>
+          #if !defined(__ANDROID__) || !defined(__BIONIC__) || __ANDROID_API__ != 34
+          #error expected Android Bionic API 34
+          #endif
+          static void *child(void *v){
+            int fd=*(int*)v;uint32_t a=0;
+            if(read(fd,&a,sizeof a)!=sizeof a||a!=UINT32_C(0x573421ab))return (void*)1;
+            a^=UINT32_C(0x39ac10f2);
+            return write(fd,&a,sizeof a)==sizeof a?NULL:(void*)2;
+          }
+          int main(void){
+            alarm(8);
+            int s[2];if(socketpair(AF_UNIX,SOCK_STREAM,0,s))return 11;
+            pthread_t t;if(pthread_create(&t,NULL,child,&s[1]))return 12;
+            uint32_t a=UINT32_C(0x573421ab),reply=0;
+            if(write(s[0],&a,sizeof a)!=sizeof a||read(s[0],&reply,sizeof reply)!=sizeof reply)return 13;
+            void *ret;if(pthread_join(t,&ret)||ret||reply!=(a^UINT32_C(0x39ac10f2)))return 14;
+            close(s[0]);close(s[1]);
+            int f=open("/fixture/bionic-scratch",O_CREAT|O_TRUNC|O_RDWR,0600);
+            if(f<0)return 15;
+            uint32_t observed=0;if(write(f,&reply,4)!=4||pread(f,&observed,4,0)!=4||observed!=reply)return 16;
+            if(close(f)||unlink("/fixture/bionic-scratch"))return 17;
+            struct timespec ts;if(clock_gettime(CLOCK_MONOTONIC,&ts)||!getauxval(AT_PAGESZ))return 18;
+            printf("BIONIC_ABI api=%d reply=%08x page=%lu thread=1 file=1 clock=1\n",__ANDROID_API__,reply,getauxval(AT_PAGESZ));
+            return 0;
+          }
+          C
+            "$cc" -static -no-pie -O2 -Wall -o rootfs/fixture/bionic-static out/bionic-probe.c
+            "$cc" -static-pie -O2 -Wall -o rootfs/fixture/bionic-pie out/bionic-probe.c
+            "$cc" -static-pie -O2 -Wall -Wl,--pack-dyn-relocs=none -o rootfs/fixture/bionic-pie-rela out/bionic-probe.c
+            "$cc" -static-pie -O2 -Wall -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -o rootfs/fixture/bionic-pie-4k out/bionic-probe.c
+            "$cc" -static-pie -O2 -Wall -Wl,--pack-dyn-relocs=none -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -o rootfs/fixture/bionic-pie-both out/bionic-probe.c
+            for n in bionic-static bionic-pie bionic-pie-rela bionic-pie-4k bionic-pie-both; do
+              readelf -h -l -d -n -r "rootfs/fixture/$n" > "out/$n.elf.txt"
+              grep -Eq 'Machine:.*AArch64' "out/$n.elf.txt"
+              if grep -Eq 'INTERP|NEEDED' "out/$n.elf.txt"; then echo unexpected_dynamic_dependency;exit 1;fi
+            done
+            printf 'not-an-elf\n' > rootfs/fixture/bad-elf
+            chmod 755 rootfs/fixture/bad-elf
+            sha256sum rootfs/fixture/bionic-* rootfs/fixture/bad-elf > out/bionic.sha256
+            cat > out/extension.inc <<'C'
+          #include <sys/wait.h>
+          static void exec_case(const char *name,int negative){
+            char path[128],buf[512];snprintf(path,sizeof path,"/fixture/%s",name);
+            int p[2];if(pipe(p)){report("HOS_B03_EXEC_SETUP_ERROR\n");return;}
+            pid_t pid=fork();
+            if(pid==0){
+              close(p[0]);dup2(p[1],STDOUT_FILENO);dup2(p[1],STDERR_FILENO);close(p[1]);alarm(10);
+              execl(path,path,(char*)NULL);
+              int e=errno;if(!negative)dprintf(STDERR_FILENO,"EXEC_ERRNO=%d\n",e);
+              _exit(negative&&e==ENOEXEC?77:99);
+            }
+            close(p[1]);ssize_t total=0,r;
+            while(total<(ssize_t)sizeof buf-1&&(r=read(p[0],buf+total,sizeof buf-1-total))>0)total+=r;
+            close(p[0]);buf[total]=0;buf[strcspn(buf,"\r\n")]=0;
+            int st=0;pid_t got=pid>0?waitpid(pid,&st,0):-1;
+            int code=got==pid&&WIFEXITED(st)?WEXITSTATUS(st):-1;
+            int signal=got==pid&&WIFSIGNALED(st)?WTERMSIG(st):0;
+            report("HOS_B03P_EXEC name=%s code=%d signal=%d wait_ok=%d raw_status=%d output=%s\n",name,code,signal,got==pid&&pid>0,st,buf);
+          }
+          static void extension(void){
+            exec_case("bionic-static",0);exec_case("bionic-pie",0);exec_case("bionic-pie-rela",0);exec_case("bionic-pie-4k",0);exec_case("bionic-pie-both",0);exec_case("bad-elf",1);
+            report("HOS_B03P_EXTENSION_DONE\n");
+          }
+          C
+          fi
+          python3 - <<'PY'
+          import pathlib
+          o=pathlib.Path('out');s=(o/'android-init.c').read_text();a='int main(void){';b='  android_observe();'
+          inc=(o/'extension.inc').read_text()+'\n'
+          if s.count(a)!=1 or s.count(b)!=1:raise ValueError('fixture anchor')
+          t=s.replace(a,inc+a).replace(b,b+'\n  extension();')
+          if t.replace(inc+a,a).replace(b+'\n  extension();',b)!=s:raise ValueError('nonlocal change')
+          (o/'b03-init.c').write_text(t)
+          PY
+          aarch64-linux-gnu-gcc -static -Os -Wall -Iout -o rootfs/init out/b03-init.c
+          sudo mknod rootfs/dev/console c 5 1
+          sudo mknod rootfs/dev/kmsg c 1 11
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/android-initramfs.cpio.gz
+          sha256sum rootfs/init out/android-initramfs.cpio.gz > out/fixture.sha256
+      - name: Actual CRE boot with isolated scratch workloads and strict oracle
+        run: |
+          set -euo pipefail
+          python3 out/vendor-probe.py
+          cat > out/audit.py <<'PY'
+          import json,pathlib,re
+          o=pathlib.Path('out')
+          def need(v,m):
+              if not v:raise ValueError(m)
+          runs=json.loads((o/'vendor-probe-results.json').read_text())['cases']
+          need([r['name'] for r in runs]==['baseline','candidate','candidate-repeat'],'case order')
+          names=['bionic-static','bionic-pie','bionic-pie-rela','bionic-pie-4k','bionic-pie-both','bad-elf'];rows=[]
+          for r in runs:
+              raw=(o/(r['name']+'.pl011')).read_text(errors='replace')
+              pattern=r'HOS_B03P_EXEC name=([\w-]+) code=(-?\d+) signal=(\d+) wait_ok=([01]) raw_status=(\d+) output=([^\r\n]*)'
+              m=re.findall(pattern,raw)
+              need([x[0] for x in m]==names,'ordered complete cases')
+              need(r['boot_pass'] and raw.count('HOS_B03P_EXTENSION_DONE')==1,'guest completion')
+              cases=[]
+              for n,c,s,w,st,v in m:
+                  c,s,w,st=map(int,(c,s,w,st));need(w==1,'wait status')
+                  good=(c==0 and s==0 and bool(re.fullmatch(r'BIONIC_ABI api=34 reply=6e983159 page=(4096|16384|65536) thread=1 file=1 clock=1',v)))
+                  if n=='bad-elf':need(c==77 and s==0 and not v,'negative ELF');classification='EXPECTED_REJECTION'
+                  elif n=='bionic-static':need(good,'static executable control');classification='PASS'
+                  elif good:classification='PASS'
+                  elif c==-1 and s>0:classification='SIGNALED'
+                  elif c!=0 and s==0:classification='EXIT_FAILURE'
+                  else:classification='INVALID_OUTPUT'
+                  cases.append({'name':n,'code':c,'signal':s,'wait_status':st,'output':v,'classification':classification})
+              rows.append({'case':r['name'],'cases':cases})
+          summary={n:[x['classification'] for r in rows for x in r['cases'] if x['name']==n] for n in names}
+          result={'cases':rows,'summary':summary,'scope':'actual NDK r30 API34 static executable and static PIE relocation/page alignment DOE, not Android init or stock OS'}
+          (o/'result.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n')
+          print(json.dumps(result,sort_keys=True))
+          need(all(len(v)==3 for v in summary.values()),'cohort count')
+          # Preserve valid observed failures as data; capability gate requires one repeatable PIE profile.
+          need(any(summary[n]==['PASS']*3 for n in names[1:5]),'no repeatable PIE profile qualified')
+          PY
+          python3 -O out/audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-b03p-native-${{ matrix.profile }}
+          path: |
+            out/materialized.sha256
+            out/fixture.sha256
+            out/storage.sha256
+            out/verity-format.txt
+            out/verity-params.h
+            out/ndk-*.txt
+            out/ndk-source.properties
+            out/bionic*.c
+            out/bionic*.txt
+            out/bionic.sha256
+            out/extension.inc
+            out/b03-init.c
+            out/audit.py
+            out/result.json
+            out/vendor-probe-results.json
+            out/*.pl011
+            out/*.geni
+            out/*.qmp.json
+            out/*.trace
+            out/*.stderr
+          retention-days: 7
+          if-no-files-found: warn
