@@ -38,7 +38,7 @@ def parse(raw: bytes, *, trusted_source_sha: str) -> dict:
     try:
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
                          parse_constant=lambda _value: (_ for _ in ()).throw(Denied("INVALID_NUMBER")))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise Denied("MANIFEST_JSON_INVALID") from exc
     if not isinstance(doc, dict) or set(doc) != FIELDS or doc["schema"] != SCHEMA:
         raise Denied("MANIFEST_SCHEMA_DENIED")
