@@ -1,0 +1,53 @@
+name: Quest 3 B0-E2B2 public exact Eureka root CPP DTC closure
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-b0e2b2-root-compile.yml'
+      - 'rdte/quest3/b0e2b2_eureka_root_compile.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-identity-fail-closed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate immutable source lock and negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/b0e2b2_eureka_root_compile.py
+          python3 rdte/quest3/b0e2b2_eureka_root_compile.py selftest
+  native-full-root:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public GNU CPP DTC and Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git cpp device-tree-compiler
+          git --version
+          cpp --version | head -1
+          dtc --version
+      - name: Exact Meta kernel Git tree sparse checkout and root native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 rdte/quest3/b0e2b2_eureka_root_compile.py native \
+             --out out/quest3-b0e2b2
+      - name: Retain original root/include bytes, CPP graph, FDT or first blocker
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-eureka-b0e2b2-root-originals
+          path: out/quest3-b0e2b2/
+          retention-days: 7
+          if-no-files-found: warn
