@@ -1,0 +1,90 @@
+name: CRE Quest 3 GH-N1 native Ghidra source provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quest3-ghn1-ghidra-headless.yml'
+      - 'rdte/quest3/ghn1_*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-known-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout public fixture source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Python verifier and negative identity/interval mutation controls
+        run: |
+          set -euo pipefail
+          python3 -m py_compile rdte/quest3/ghn1_verify_export.py
+          python3 -m py_compile rdte/quest3/ghn1_export_functions.py
+          python3 rdte/quest3/ghn1_verify_export.py selftest
+          cc -O0 -g -fno-pie -no-pie -fno-toplevel-reorder -Wl,--build-id=none -Wall -Wextra -Werror rdte/quest3/ghn1_public_fixture.c -o /tmp/ghn1_fixture
+          /tmp/ghn1_fixture | grep '^CRE_GH_N1:'
+          nm -n --defined-only /tmp/ghn1_fixture | grep -E ' (cre_probe|cre_transform|cre_entry|main)$'
+  real-ghidra-headless:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout original public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install public JDK 25 for Ghidra 12.2
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Compile independent public ELF original
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ghn1/out" "$RUNNER_TEMP/ghn1/ghidra"
+          cc -O0 -g -fno-pie -no-pie -fno-toplevel-reorder -Wl,--build-id=none -Wall -Wextra -Werror rdte/quest3/ghn1_public_fixture.c -o "$RUNNER_TEMP/ghn1/out/fixture.elf"
+          "$RUNNER_TEMP/ghn1/out/fixture.elf" | tee "$RUNNER_TEMP/ghn1/out/native-reference.txt"
+          nm -n --defined-only "$RUNNER_TEMP/ghn1/out/fixture.elf" > "$RUNNER_TEMP/ghn1/out/nm.txt"
+          readelf -h -l "$RUNNER_TEMP/ghn1/out/fixture.elf" > "$RUNNER_TEMP/ghn1/out/readelf.txt"
+          sha256sum "$RUNNER_TEMP/ghn1/out/fixture.elf" | tee "$RUNNER_TEMP/ghn1/out/sha256.txt"
+      - name: Acquire and verify immutable official Ghidra 12.2 public release
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 480 \
+            'https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip' \
+            --output "$RUNNER_TEMP/ghn1/ghidra.zip"
+          printf '%s  %s\n' '2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67' "$RUNNER_TEMP/ghn1/ghidra.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/ghn1/ghidra.zip" -d "$RUNNER_TEMP/ghn1/ghidra"
+          test -x "$RUNNER_TEMP/ghn1/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless"
+      - name: Run actual Ghidra headless import with source-bound function export
+        shell: bash
+        run: |
+          set -euo pipefail
+          ELF="$RUNNER_TEMP/ghn1/out/fixture.elf"
+          SHA=$(sha256sum "$ELF" | awk '{print $1}')
+          "$RUNNER_TEMP/ghn1/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless" \
+            "$RUNNER_TEMP/ghn1" CRE_GHN1 \
+            -import "$ELF" \
+            -scriptPath "$GITHUB_WORKSPACE/rdte/quest3" \
+            -postScript ghn1_export_functions.java "$RUNNER_TEMP/ghn1/out/ghidra.json" "$SHA" \
+            -analysisTimeoutPerFile 240 -deleteProject \
+            > "$RUNNER_TEMP/ghn1/out/ghidra-headless.log" 2>&1 || {
+              tail -n 120 "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
+              exit 1
+            }
+          tail -n 25 "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
+          grep -F "CRE_GHN1_NATIVE_EXPORT:PASS" "$RUNNER_TEMP/ghn1/out/ghidra-headless.log"
+          test -s "$RUNNER_TEMP/ghn1/out/ghidra.json"
+          python3 rdte/quest3/ghn1_verify_export.py verify \
+            --binary "$ELF" --export "$RUNNER_TEMP/ghn1/out/ghidra.json" \
+            --out "$RUNNER_TEMP/ghn1/out/independent-verdict.json"
+      - name: Retain original source and Ghidra results including failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quest3-ghn1-native-ghidra
+          path: ${{ runner.temp }}/ghn1/out/
+          retention-days: 7
+          if-no-files-found: warn
