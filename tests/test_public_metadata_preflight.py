@@ -1,0 +1,87 @@
+"""Synthetic, credential-free public metadata preflight qualification."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import public_metadata_preflight as m
+
+
+class PublicMetadataPreflightTests(unittest.TestCase):
+    def test_allowed_public_documentation(self):
+        for body in (
+            "Normal public link https://github.com/ExampleOrg/hello-world/pull/42",
+            "A repository can be private without disclosing its coordinate.",
+            "Sanitized markdown link [public](https://github.com/ExampleOrg/demo)",
+            "Reference generic runner capability; no physical identity.",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(m.verify("A normal title", body)["verdict"], "ALLOW")
+
+    def test_denies_conventional_and_obfuscated_private_locators(self):
+        owner = "ExampleOrg"
+        suffix = "-" + "private"
+        repository = owner + "/" + "fictional" + suffix
+        cases = (
+            repository,
+            "https://github.com/" + repository + "/issues/10",
+            "[a ref](https://github.com/" + repository + ")",
+            repository.replace("/", "%2F"),
+            repository.replace("/", "&#47;"),
+            repository.replace("/", "\\"),
+            repository.replace("/", "／"),
+            repository.replace("/", "\u2215"),
+            repository.replace("/", "\u2044"),
+            repository.replace("/", "\u29f8"),
+            repository.replace("-", "\u2010"),
+            repository.replace("-", "\u2011"),
+            repository.replace("-", "\u2013"),
+            repository.replace("-", "\u2212"),
+            repository.replace("/", "/\u200b"),
+            repository.replace("/", "/") + "%2D" + "extra",
+        )
+        for value in cases:
+            with self.subTest(value=value), self.assertRaisesRegex(m.MetadataDenied, "body-private-repository-locator"):
+                m.verify("Public title", value)
+
+    def test_denies_key_header_without_echo(self):
+        with self.assertRaisesRegex(m.MetadataDenied, "title-private-key-header"):
+            m.verify("-----BEGIN " + "OPENSSH PRIVATE KEY-----", "")
+
+    def test_rejects_nonstring_and_unbounded(self):
+        for value in (None, {}, ["test"], "a" * 160_001):
+            with self.subTest(v_type=type(value).__name__), self.assertRaises(m.MetadataDenied):
+                m.verify("A", value)
+
+    def test_cli_no_echo_and_authoritative_exit(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "candidate.json"
+            p.write_text(json.dumps({"title": "public", "body": "ExampleOrg/sample" + "-private"}), encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = m.main(["--json-file", str(p)])
+            out = stdout.getvalue()
+            self.assertEqual(code, 2)
+            self.assertNotIn("ExampleOrg", out)
+            self.assertEqual(json.loads(out)["verdict"], "DENY")
+            p.write_text(json.dumps({"title": "public", "body": "Hello"}), encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = m.main(["--json-file", str(p)])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(stdout.getvalue())["verdict"], "ALLOW")
+
+    def test_missing_and_malformed_fail_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "candidate.json"
+            for raw in ('{"title":"A"}', '["A", "B"]', 'INVALID'):
+                p.write_text(raw, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(m.main(["--json-file", str(p)]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,41 @@
+name: Public PR metadata pre-publication preflight qualification
+
+on:
+  pull_request:
+    paths:
+      - "scripts/public_metadata_preflight.py"
+      - "tests/test_public_metadata_preflight.py"
+      - ".github/workflows/qualify-public-metadata-preflight.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  public-metadata-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact review source with credentials disabled
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Offline synthetic metadata checks under normal and optimized Python
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest -v tests/test_public_metadata_preflight.py
+          python3 -O -B -m unittest -v tests/test_public_metadata_preflight.py
+
+      - name: Verify the supported pre-publication CLI returns a bounded allow decision
+        run: |
+          set -euo pipefail
+          printf '{"title":"Synthetic public metadata","body":"Public-only candidate"}\n' > "$RUNNER_TEMP/candidate.json"
+          python3 -B scripts/public_metadata_preflight.py --json-file "$RUNNER_TEMP/candidate.json" > "$RUNNER_TEMP/preflight.json"
+          python3 - "$RUNNER_TEMP/preflight.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          if result != {"schema":"public-metadata-preflight/v1","verdict":"ALLOW",
+                        "scope":"title-and-body-only","side_effects":0}:
+              raise SystemExit("PREFLIGHT_RESULT_DENIED")
+          PY
+          echo "PUBLIC_METADATA_PREFLIGHT_OFFLINE_PASS"
