@@ -1,0 +1,188 @@
+name: ARM64 silent kernel diagnostics R05
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-silent-kernel-diagnostic-r05.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire exact public emulator, kernel and board inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board emulator
+          fetch() { curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 15407503447 emulator.zip
+          fetch 15403889458 ref.zip
+          fetch 15404945639 board.zip
+          echo '011dad0607237da56e67ee89ac1c1a109ce1a3ba02d2017ca5a96cb08fe27b85  emulator.zip' | sha256sum -c
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q emulator.zip qemu-system-aarch64 -d emulator
+          unzip -q ref.zip kernel initramfs.cpio.gz -d ref
+          unzip -q board.zip eureka.dtb -d board
+          echo 'be491e7e4375a62daabfef72564184020c77fed42098504831672dd6d89c0978  emulator/qemu-system-aarch64' | sha256sum -c
+          chmod 755 emulator/qemu-system-aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gdb-multiarch libfdt1 gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Derive actual runtime symbols from identical non-randomized reference kernel
+        run: |
+          set -euo pipefail
+          cat > out/symbol-init.c <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <string.h>
+          #include <sys/mount.h>
+          #include <sys/reboot.h>
+          #include <sys/utsname.h>
+          int main(void) {
+              struct utsname u;
+              setvbuf(stdout, NULL, _IONBF, 0);
+              if(mount("proc","/proc","proc",0,NULL)!=0)return 2;
+              if(uname(&u)!=0)return 3;
+              printf("SYMBOL_KERNEL=%s\n",u.release);
+              FILE *f=fopen("/proc/kallsyms","r");
+              if(!f)return 4;
+              char line[1024],name[512],type;
+              unsigned long long addr;
+              while(fgets(line,sizeof(line),f)) {
+                  if(sscanf(line,"%llx %c %511s",&addr,&type,name)!=3)continue;
+                  if((addr>=0xffff800080f30000ULL&&addr<=0xffff800080f60000ULL) ||
+                     !strcmp(name,"_text")||!strcmp(name,"_stext")||!strcmp(name,"panic")||
+                     !strcmp(name,"machine_restart")||!strcmp(name,"emergency_restart")||
+                     !strcmp(name,"kernel_restart")||!strcmp(name,"log_buf")||
+                     !strcmp(name,"log_buf_len")||!strcmp(name,"__log_buf")||
+                     !strcmp(name,"prb")||!strcmp(name,"printk_rb_static")||
+                     !strcmp(name,"printk_rb_dynamic"))
+                      printf("SYMBOL %016llx %c %s\n",addr,type,name);
+              }
+              fclose(f);
+              puts("RDTE_SYMBOL_READY");
+              sync();
+              reboot(RB_POWER_OFF);
+              for(;;)pause();
+          }
+          EOF
+          mkdir -p rootfs/{proc,dev}
+          aarch64-linux-gnu-gcc -static -Os -o rootfs/init out/symbol-init.c
+          chmod 755 rootfs/init
+          sudo mknod rootfs/dev/console c 5 1
+          sudo chmod 600 rootfs/dev/console
+          (cd rootfs && find . -print0 | sort -z | cpio --null -o -H newc --reproducible 2>/dev/null | gzip -n) > out/symbol-initramfs.cpio.gz
+          export RDTE_EUREKA_AFFINITY=1
+          timeout 45s emulator/qemu-system-aarch64 -machine virt,gic-version=3,virtualization=on -accel tcg -cpu cortex-a57 -smp 6 -m 8192 -nographic -nic none -L /usr/share/qemu -no-reboot -kernel ref/kernel -initrd out/symbol-initramfs.cpio.gz -append 'console=ttyAMA0 rdinit=/init panic=1 nokaslr' > out/symbol-reference.serial 2>&1
+          grep -F RDTE_SYMBOL_READY out/symbol-reference.serial
+          tr -d '\r' < out/symbol-reference.serial | grep '^SYMBOL ' > out/runtime-symbols.txt
+          grep -E '^SYMBOL [1-9a-f][0-9a-f]+ . log_buf$' out/runtime-symbols.txt
+          grep -E '^SYMBOL [1-9a-f][0-9a-f]+ . log_buf_len$' out/runtime-symbols.txt
+      - name: Observe two silent reset cases and recover bounded guest diagnostic text
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,socket,subprocess,time
+          o=pathlib.Path('out')
+          symbols=[]
+          for line in (o/'runtime-symbols.txt').read_text().splitlines():
+              _,addr,kind,name=line.split()
+              if int(addr,16):symbols.append((int(addr,16),kind,name))
+          byname={name:addr for addr,_,name in symbols}
+          assert byname['log_buf'] and byname['log_buf_len']
+          q=str(pathlib.Path('emulator/qemu-system-aarch64').resolve())
+          rows=[]
+          for name,board in [('generic-control',False),('eureka-silent',True),('eureka-repeat',True)]:
+              events=[];sock=pathlib.Path('qmp-'+name+'.sock')
+              with socket.socket() as reserve:
+                  reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1]
+              args=[q,'-machine','virt,gic-version=3,virtualization=on','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','8192','-display','none','-monitor','none','-nic','none','-L','/usr/share/qemu','-serial','file:out/'+name+'.serial','-S','-gdb','tcp:127.0.0.1:'+str(port),'-qmp','unix:'+str(sock)+',server=on,wait=off','-action','reboot=shutdown,shutdown=pause','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-append','console=ttyAMA0 rdinit=/init panic=1 nokaslr','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              if board:args+=['-dtb','board/eureka.dtb']
+              env=os.environ.copy();env['RDTE_EUREKA_AFFINITY']='1'
+              result={'name':name,'board_dtb':board,'argv':args}
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,env=env,stdout=err,stderr=err)
+                  try:
+                      for _ in range(250):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(4);s.connect(str(sock));f=s.makefile('rwb')
+                          def log(direction,v):
+                              events.append({'seq':len(events)+1,'monotonic_ns':time.monotonic_ns(),'direction':direction,'message':v})
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              v=json.loads(raw);log('recv',v);return v
+                          recv()
+                          def cmd(op,arguments=None):
+                              ident='q'+str(sum(e['direction']=='send' for e in events)+1)
+                              req={'execute':op,'id':ident}
+                              if arguments is not None:req['arguments']=arguments
+                              log('send',req);f.write((json.dumps(req)+'\n').encode());f.flush()
+                              while True:
+                                  r=recv()
+                                  if r.get('id')==ident:return r
+                                  if 'event' not in r:raise RuntimeError('unpaired reply')
+                          assert 'return' in cmd('qmp_capabilities')
+                          assert not cmd('query-status')['return']['running']
+                          assert 'return' in cmd('cont')
+                          deadline=time.monotonic()+12
+                          while time.monotonic()<deadline:
+                              final=cmd('query-status')['return']
+                              if not final['running']:break
+                              time.sleep(.15)
+                          if final['running']:
+                              assert 'return' in cmd('stop')
+                              final=cmd('query-status')['return']
+                          assert not final['running']
+                          regs=cmd('human-monitor-command',{'command-line':'info registers'})['return']
+                          (o/(name+'.regs')).write_text(regs)
+                          pc=int(re.search(r'\bPC=([0-9a-fA-F]+)',regs).group(1),16)
+                          below=[x for x in symbols if x[0]<=pc and x[1] in 'tTwW']
+                          above=[x for x in symbols if x[0]>pc and x[1] in 'tTwW']
+                          result.update({'pc':hex(pc),'nearest_symbol':max(below) if below else None,'next_symbol':min(above) if above else None,'final_status':final,'shutdown_events':[e['message'] for e in events if e['message'].get('event')=='SHUTDOWN']})
+                          script=o/(name+'.gdb.py')
+                          script.write_text('import gdb,pathlib,json\n'+
+                            'inf=gdb.selected_inferior()\n'+
+                            'ptr=int.from_bytes(inf.read_memory('+str(byname['log_buf'])+',8).tobytes(),"little")\n'+
+                            'size=int.from_bytes(inf.read_memory('+str(byname['log_buf_len'])+',4).tobytes(),"little")\n'+
+                            'print("RDTE_LOGBUF",hex(ptr),size)\n'+
+                            'assert ptr>=0xffff000000000000 and 0<size<=4194304\n'+
+                            'data=inf.read_memory(ptr,size).tobytes()\n'+
+                            'pathlib.Path('+repr(str(o/(name+'.logbuf.bin')))+').write_bytes(data)\n')
+                          g=subprocess.run(['gdb-multiarch','--nx','--batch','-ex','set pagination off','-ex','set architecture aarch64','-ex','target remote 127.0.0.1:'+str(port),'-ex','info registers','-ex','source '+str(script),'-ex','disconnect'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=25)
+                          (o/(name+'.gdb')).write_bytes(g.stdout)
+                          raw=(o/(name+'.logbuf.bin')).read_bytes() if (o/(name+'.logbuf.bin')).exists() else b''
+                          lines=re.findall(rb'[\x20-\x7e]{8,}',raw)
+                          extracted=b'\n'.join(lines)
+                          (o/(name+'.logbuf-strings.txt')).write_bytes(extracted)
+                          result.update({'gdb_exit':g.returncode,'logbuf_bytes':len(raw),'contains_kernel_panic':b'Kernel panic' in raw,'contains_linux_banner':b'Linux version' in raw})
+                          assert 'return' in cmd('quit')
+                      result['exit']=p.wait(timeout=4)
+                  except Exception as e:result['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=4)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              serial=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              result['serial_bytes']=len(serial.encode());result['guest_ready']='RDTE_INIT_READY' in serial
+              result['pass']='error' not in result and result.get('gdb_exit')==0 and result.get('logbuf_bytes',0)>0 and result.get('contains_linux_banner') and (board or result['guest_ready'])
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              rows.append(result);print(result,flush=True)
+          (o/'diagnostic-results.json').write_text(json.dumps({'cases':rows,'scope':'Same public reference kernel, nokaslr, debugger memory text extraction not authenticated printk record decode or stock OS. Symbol ranges are approximate unless matched exactly.'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in rows) else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-silent-kernel-diagnostics
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
