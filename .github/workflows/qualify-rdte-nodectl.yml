@@ -27,11 +27,50 @@ jobs:
           set -euo pipefail
           go test -race -count=2 ./...
           go vet ./...
-          go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl" .
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-windows-amd64.exe" .
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/rdte-nodectl-darwin-arm64" .
-          "${RUNNER_TEMP}/rdte-nodectl" describe >/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          bundle="$RUNNER_TEMP/nodectl-product"
+          repeat="$RUNNER_TEMP/nodectl-repeat"
+          mkdir -p "$bundle" "$repeat"
+          for target in linux/amd64 windows/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            name="rdte-nodectl-$os-$arch"
+            if [ "$os" = windows ]; then name="$name.exe"; fi
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o "$bundle/$name" .
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o "$repeat/$name" .
+            cmp "$bundle/$name" "$repeat/$name"
+          done
+          "$bundle/rdte-nodectl-linux-amd64" describe > "$bundle/describe.json"
+          python3 - "$bundle/describe.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          if (d.get("schema") != "rdte-ephemeral-node-toolbelt/v1" or
+              d.get("execution") != "read-only public workflow observation and preview" or
+              d.get("write_permissions") != "none; provider client is read-only"):
+              raise SystemExit("PRODUCT_DESCRIBE_CONTRACT_DENIED")
+          PY
+          {
+            printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\nrunner_os=%s\nrunner_arch=%s\n' \
+              "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_OS" "$RUNNER_ARCH"
+            go version
+            printf 'repeat_builds=byte-identical-same-runner-and-toolchain\n'
+            printf 'native_execution=linux-amd64-only\n'
+          } > "$bundle/provenance.txt"
+          (cd "$bundle"; go version -m rdte-nodectl-linux-amd64 rdte-nodectl-windows-amd64.exe rdte-nodectl-darwin-arm64 > build-info.txt;
+            sha256sum rdte-nodectl-linux-amd64 rdte-nodectl-windows-amd64.exe rdte-nodectl-darwin-arm64 describe.json provenance.txt build-info.txt > SHA256SUMS;
+            sha256sum -c SHA256SUMS)
+          tar -C "$bundle" -czf "$RUNNER_TEMP/rdte-nodectl-candidate.tar.gz" .
+          (cd "$RUNNER_TEMP"; sha256sum rdte-nodectl-candidate.tar.gz > rdte-nodectl-candidate.tar.gz.sha256)
           echo RDT_E_NODE_TOOLBELT_HOSTED_PASS
+      - name: Retain verified candidate executables and provenance (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rdte-nodectl-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rdte-nodectl-candidate.tar.gz
+            ${{ runner.temp }}/rdte-nodectl-candidate.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
 
   live-provider-readback:
     name: Anonymous public Actions transport
