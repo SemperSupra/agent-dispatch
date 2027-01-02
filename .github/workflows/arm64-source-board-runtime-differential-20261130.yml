@@ -1,0 +1,169 @@
+name: ARM64 source board runtime differential
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-source-board-runtime-differential-20261130.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-and-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire exact prior public runner artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out ref board
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15403889458/zip" -o ref.zip
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/15404945639/zip" -o board.zip
+          echo '62f9d5a461dd26e49441416ffb99f6b9260e98a22067a1003a71fa11cf1aa3fd  ref.zip' | sha256sum -c
+          echo '136659556d9be10a52cc15fdc103d3a5214b210a795c2a3bbd2968a237c57d4f  board.zip' | sha256sum -c
+          unzip -q ref.zip kernel initramfs.cpio.gz virt.dtb -d ref
+          unzip -q board.zip eureka.dtb -d board
+          echo '0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65  ref/kernel' | sha256sum -c
+          echo '70315d270ba325e3d6bc2fccefb960da98b2aafab5f2ccc9f591c6ecbb2ef952  ref/initramfs.cpio.gz' | sha256sum -c
+          echo '3a2d0102f9ae1c0daf434a9d6e7940c90bb64fc2f71c277d87671d10d7a319e1  board/eureka.dtb' | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler
+          qemu-system-aarch64 --version > out/qemu-version.txt
+      - name: Compare exact binary device trees
+        run: |
+          set -euo pipefail
+          dtc -I dtb -O dts board/eureka.dtb > out/eureka.dts 2>out/eureka-dtc.log
+          dtc -I dtb -O dts ref/virt.dtb > out/reference.dts 2>out/reference-dtc.log
+          python3 - <<'PY'
+          import struct,json,pathlib,re
+          def fdt(path):
+              b=pathlib.Path(path).read_bytes()
+              magic,total,off,strings,_,_,_,_,ns,sz=struct.unpack_from(">10I",b)
+              assert magic==0xd00dfeed and total<=len(b)
+              assert off+sz<=total and strings+ns<=total
+              stack=[]; nodes={}; pos=off
+              def align(x):return (x+3)&~3
+              while pos<off+sz:
+                  tok=struct.unpack_from(">I",b,pos)[0];pos+=4
+                  if tok==1:
+                      end=b.index(b'\0',pos,off+sz)
+                      stack.append(b[pos:end].decode());pos=align(end+1)
+                      nodes['/'.join(stack) or '/']={}
+                  elif tok==2:stack.pop()
+                  elif tok==3:
+                      n,k=struct.unpack_from(">II",b,pos);pos+=8
+                      assert k<ns and pos+n<=off+sz
+                      e=b.index(b'\0',strings+k,strings+ns)
+                      nodes['/'.join(stack) or '/'][b[strings+k:e].decode()]=b[pos:pos+n]
+                      pos=align(pos+n)
+                  elif tok==4:pass
+                  elif tok==9:break
+                  else:raise ValueError(tok)
+              assert not stack
+              return nodes
+          def txt(b):return b.rstrip(b'\0').decode(errors='replace').split('\0')
+          def summary(nodes):
+              result=[]
+              for p,props in nodes.items():
+                  comp=txt(props.get('compatible',b''))
+                  typ=txt(props.get('device_type',b''))
+                  role=None
+                  if typ==['cpu']:role='cpu'
+                  elif typ==['memory'] or p.startswith('/memory@'):role='memory'
+                  elif p=='/chosen':role='chosen'
+                  elif 'psci' in p.lower() or any('psci' in c for c in comp):role='psci'
+                  elif any('gic' in c for c in comp) and 'interrupt-controller' in props:role='interrupt'
+                  elif any('timer' in c and c.startswith('arm,') for c in comp):role='architectural-timer'
+                  elif any(re.search(r'pl011|serial|uart',c) for c in comp):role='serial'
+                  elif any(re.search(r'ufs|virtio,mmio',c) for c in comp):role='storage-or-transport'
+                  if role:
+                      result.append({'path':p,'role':role,'compatible':comp,'status':txt(props.get('status',b'okay')),
+                          'reg_raw_be_cells':props.get('reg',b'').hex(),'interrupts_raw_be_cells':props.get('interrupts',b'').hex(),
+                          'method':txt(props.get('method',b'')),'stdout_path':txt(props.get('stdout-path',b'')),
+                          'clock_frequency_raw':props.get('clock-frequency',b'').hex()})
+              return {'node_count':len(nodes),'root_compatible':txt(nodes['/'].get('compatible',b'')),
+                      'root_model':txt(nodes['/'].get('model',b'')),'boot_nodes':result}
+          o=pathlib.Path('out')
+          result={k:summary(fdt(p)) for k,p in [('source_board','board/eureka.dtb'),('virtual_reference','ref/virt.dtb')]}
+          (o/'board-differential.json').write_text(json.dumps(result,indent=2)+'\n')
+          for k,v in result.items():
+              print(k,v['node_count'],v['root_compatible'])
+              for r in sorted(set(x['role'] for x in v['boot_nodes'])):print(r,sum(x['role']==r for x in v['boot_nodes']))
+          PY
+      - name: Execute native QMP-observed ARM64 board-profile boot repetitions
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,subprocess,socket,json,time
+          o=pathlib.Path('out')
+          results=[]
+          def boot(name,cpus,mem):
+              sock=pathlib.Path('qmp-'+name+'.sock')
+              args=['qemu-system-aarch64','-machine','virt,gic-version=3','-accel','tcg','-cpu','cortex-a57','-smp',str(cpus),'-m',str(mem),'-display','none','-monitor','none','-serial','file:out/'+name+'.serial','-nic','none','-no-reboot','-S','-qmp','unix:'+str(sock)+',server=on,wait=off','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/'+name+'.trace']
+              events=[]
+              result={'name':name,'argv':args,'cpus_requested':cpus,'memory_mib_requested':mem}
+              start=time.monotonic()
+              with (o/(name+'.stderr')).open('wb') as err:
+                  p=subprocess.Popen(args,stdout=err,stderr=err)
+                  try:
+                      for _ in range(150):
+                          if sock.exists():break
+                          if p.poll() is not None:raise RuntimeError('QEMU startup exit '+str(p.returncode))
+                          time.sleep(.02)
+                      with socket.socket(socket.AF_UNIX) as s:
+                          s.settimeout(5);s.connect(str(sock));f=s.makefile('rwb')
+                          def recv():
+                              raw=f.readline()
+                              if not raw:raise EOFError('QMP disconnected')
+                              v=json.loads(raw);events.append(v);return v
+                          recv()
+                          def cmd(op):
+                              f.write((json.dumps({'execute':op})+'\n').encode());f.flush()
+                              while True:
+                                  r=recv()
+                                  if 'return' in r or 'error' in r:return r
+                          assert 'return' in cmd('qmp_capabilities')
+                          before=cmd('query-status')['return']
+                          cpu_obs=cmd('query-cpus-fast')['return']
+                          mem_obs=cmd('query-memory-size-summary')['return']
+                          bad=cmd('rdte-intentional-unsupported-command')
+                          assert 'error' in bad and not cmd('query-status')['return']['running']
+                          assert len(cpu_obs)==cpus and mem_obs['base-memory']==mem*1024*1024 and not before['running']
+                          assert 'return' in cmd('cont')
+                          assert 'return' in cmd('stop')
+                          stopped=cmd('query-status')['return'];assert not stopped['running']
+                          assert 'return' in cmd('cont')
+                          result.update({'observed_cpus':len(cpu_obs),'observed_memory_bytes':mem_obs['base-memory'],'pause_observed':not stopped['running'],'unsupported_rejected':bad['error'].get('class')})
+                      result['exit']=p.wait(timeout=45)
+                  except Exception as e:
+                      result['error']=repr(e)
+                  finally:
+                      if p.poll() is None:p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+                      sock.unlink(missing_ok=True)
+              serial=(o/(name+'.serial')).read_text(errors='replace') if (o/(name+'.serial')).exists() else ''
+              result['ready']='RDTE_INIT_READY' in serial and 'RDTE_UNAME=' in serial and 'RDTE_MODEL=' in serial
+              result['pass']=result.get('exit')==0 and result['ready'] and result.get('pause_observed') is True and result.get('unsupported_rejected')=='CommandNotFound'
+              result['seconds']=round(time.monotonic()-start,3)
+              (o/(name+'.qmp.json')).write_text(json.dumps(events,indent=2)+'\n')
+              return result
+          for n,c,m in [('control-2cpu',2,1024),('profile-6cpu',6,1024),('profile-6cpu-repeat',6,1024),('profile-6cpu-8gib',6,8192)]:
+              r=boot(n,c,m);results.append(r);print(r,flush=True)
+          args=['qemu-system-aarch64','-machine','virt,gic-version=3','-accel','tcg','-cpu','cortex-a57','-smp','6','-m','1024','-display','none','-monitor','none','-serial','file:out/unmodified-board-negative.serial','-nic','none','-no-reboot','-kernel','ref/kernel','-initrd','ref/initramfs.cpio.gz','-dtb','board/eureka.dtb','-append','console=ttyAMA0 rdinit=/init panic=1','-d','unimp,guest_errors','-D','out/unmodified-board-negative.trace']
+          with (o/'unmodified-board-negative.stderr').open('wb') as f:
+              try:rc=subprocess.run(args,stdout=f,stderr=f,timeout=12).returncode
+              except subprocess.TimeoutExpired:rc=124
+          path=o/'unmodified-board-negative.serial';s=path.read_text(errors='replace') if path.exists() else ''
+          negative={'argv':args,'exit':rc,'ready':'RDTE_INIT_READY' in s,'scope':'unmodified board tree on incompatible generic QEMU machine; failure is not proof of any individual missing peripheral'}
+          print('negative',negative,flush=True)
+          (o/'runtime-results.json').write_text(json.dumps({'positive':results,'negative':negative,'scope':'native QMP and serial evidence, not live CRE admission, physical board, GPU, or Android'},indent=2)+'\n')
+          raise SystemExit(0 if all(r['pass'] for r in results) and not negative['ready'] else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: arm64-source-board-runtime-differential
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
