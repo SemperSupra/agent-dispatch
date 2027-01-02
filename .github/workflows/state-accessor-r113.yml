@@ -1,0 +1,85 @@
+name: Bounded original state accessor qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/state-accessor-r113.yml'
+      - 'qualification/state_accessor_r113/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state-accessor-r113-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  oracle-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned emulator and run independently authored fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=qualification/state_accessor_r113/accessor.py
+          test "$(git hash-object "$p")" = a05498c655078c5ffe11528603af97a50e9f6e16
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: unicorn==2.1.4
+          "$RUNNER_TEMP/venv/bin/python" "$p" selftest
+  original-leaf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ['7590','3000']
+    env:
+      DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          path: donor
+          persist-credentials: false
+      - name: Install public tools and pinned emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends curl squashfs-tools binutils
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: unicorn==2.1.4
+      - name: Verify source pins and execute bounded original leaf instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=qualification/state_accessor_r113/accessor.py
+          test "$(git hash-object "$p")" = a05498c655078c5ffe11528603af97a50e9f6e16
+          test "$(git -C harness rev-parse HEAD)" = 4c527ec7e8bcbcba4f41a0926231f1043faebdaf
+          test "$(git -C donor rev-parse HEAD)" = 01cf43d5a75e6c5be02172d3df6cf7ce6e966f54
+          test "$(git hash-object donor/scripts/fritz_qemu_user_probe.py)" = b144e4cf2588a93724aaae2fc01df5de3d8de71f
+          "$RUNNER_TEMP/venv/bin/python" "$p" selftest
+          mkdir -p "$RUNNER_TEMP/accessor-facts"
+          PYTHONPATH="$PWD/harness/qualification/federated_mesh_census" "$RUNNER_TEMP/venv/bin/python" "$p" "$DEVICE" "$RUNNER_TEMP/accessor-facts/receipt.json" "$PWD/donor"
+          sha256sum "$RUNNER_TEMP/accessor-facts/receipt.json"
+      - name: Retain derived fact receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: state-accessor-facts-${{ matrix.device }}
+          path: ${{ runner.temp }}/accessor-facts/receipt.json
+          retention-days: 7
+          if-no-files-found: warn
