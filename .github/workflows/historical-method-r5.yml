@@ -1,0 +1,26 @@
+name: Historical method verification R5
+on:
+  pull_request:
+    paths:
+      - "experiments/method_trials_r5/**"
+      - ".github/workflows/historical-method-r5.yml"
+permissions:
+  contents: read
+concurrency:
+  group: historical-method-r5-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  historical:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: python3 experiments/method_trials_r5/run.py
