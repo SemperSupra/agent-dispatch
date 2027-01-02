@@ -9,13 +9,15 @@ permissions:
   contents: read
 jobs:
   cpu-mesa-raster:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       GALLIUM_DRIVER: llvmpipe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Acquire public Mesa OSMesa software raster library
         run: |
           set -euo pipefail
@@ -24,7 +26,9 @@ jobs:
       - name: Compile real OSMesa/OpenGL CPU software draw
         run: |
           set -euo pipefail
-          mkdir -p out/mesa
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          mkdir -p out/mesa/repeat
           cc -std=c11 -O2 -Wall -Wextra -Werror \
             qualification/cre_gpu_r01/mesa/triangle_osmesa.c -lOSMesa -lm -o out/mesa/mesa-triangle-bin
           cc --version | head -1 > out/mesa/build.txt
@@ -36,23 +40,31 @@ jobs:
           out/mesa/mesa-triangle-bin out/mesa/triangle-mesa.ppm out/mesa/renderer.txt
           test -s out/mesa/triangle-mesa.ppm
           grep -Ei 'llvmpipe|softpipe' out/mesa/renderer.txt
+          out/mesa/mesa-triangle-bin out/mesa/repeat/triangle-mesa.ppm out/mesa/repeat/renderer.txt
+          cmp out/mesa/triangle-mesa.ppm out/mesa/repeat/triangle-mesa.ppm
+          cmp out/mesa/renderer.txt out/mesa/repeat/renderer.txt
       - name: Independently verify all core pixels and falsification controls
         run: |
           set -euo pipefail
           python3 qualification/cre_gpu_r01/mesa/verify_mesa.py out/mesa
           test -s out/mesa/triangle-mesa.png
           test -s out/mesa/independent-verdict.json
+          python3 -O qualification/cre_gpu_r01/mesa/verify_mesa.py out/mesa/repeat
+          cmp out/mesa/triangle-mesa.png out/mesa/repeat/triangle-mesa.png
+          cmp out/mesa/independent-verdict.json out/mesa/repeat/independent-verdict.json
+          printf '%s\n' 'Fresh native processes produced identical PPM/PNG and normal/optimized verifier verdicts.' > out/mesa/repeatability.txt
       - name: Retain provenance and artifact digests
         if: always()
         run: |
           mkdir -p out/mesa
           printf 'repository=%s\nref=%s\nsha=%s\nrun=%s\n' \
             "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" > out/mesa/runner-identity.txt
-          find out/mesa -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > out/mesa/file-sha256.txt
+          printf 'attempt=%s\nrunner_os=%s\nrunner_arch=%s\n' "$GITHUB_RUN_ATTEMPT" "$RUNNER_OS" "$RUNNER_ARCH" >> out/mesa/runner-identity.txt
+          (cd out/mesa; find . -type f ! -name file-sha256.txt -print0 | sort -z | xargs -0 sha256sum > file-sha256.txt; sha256sum -c file-sha256.txt)
           cat out/mesa/file-sha256.txt
       - name: Retain actual software-rendered image and evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: cre-gpu-r01-mesa-software-raster
           path: out/mesa/
